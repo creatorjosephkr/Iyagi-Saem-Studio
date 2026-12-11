@@ -206,12 +206,31 @@ export async function bringEgoBrowserToFront(): Promise<void> {
     }
     if (process.platform === 'win32') {
       const ps = [
-        '$sig = "[DllImport(\\"user32.dll\\")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow); [DllImport(\\"user32.dll\\")] public static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab); [DllImport(\\"user32.dll\\")] public static extern bool SetForegroundWindow(IntPtr hWnd);";',
-        '$u = Add-Type -MemberDefinition $sig -Name "WinFocus" -Namespace "FlowCut" -PassThru;',
-        '$p = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and ($_.ProcessName -match "ego" -or $_.MainWindowTitle -match "ego") } | Select-Object -First 1;',
-        'if ($p) { $h = $p.MainWindowHandle; $u::ShowWindow($h, 9) | Out-Null; $u::SwitchToThisWindow($h, $true); $u::SetForegroundWindow($h) | Out-Null; }',
+        '$sig = "[DllImport(\\"user32.dll\\")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow); [DllImport(\\"user32.dll\\")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags); [DllImport(\\"user32.dll\\")] public static extern bool SetForegroundWindow(IntPtr hWnd); [DllImport(\\"user32.dll\\")] public static extern bool BringWindowToTop(IntPtr hWnd); [DllImport(\\"user32.dll\\")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, IntPtr lpdwProcessId); [DllImport(\\"kernel32.dll\\")] public static extern uint GetCurrentThreadId(); [DllImport(\\"user32.dll\\")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);";',
+        '$u = Add-Type -MemberDefinition $sig -Name "WinFocus2" -Namespace "FlowCut" -PassThru;',
+        '$procs = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.ProcessName -notmatch "IyagiSaem" };',
+        '$p = $procs | Where-Object { $_.ProcessName -match "ego" -or $_.MainWindowTitle -match "ego" } | Select-Object -First 1;',
+        'if (-not $p) { $p = $procs | Where-Object { $_.MainWindowTitle -match "Google|Gemini|Flow|ChatGPT|Account" -and $_.ProcessName -match "chrome|chromium|msedge|electron|browser" } | Select-Object -First 1; }',
+        'if ($p) {',
+        '  $h = $p.MainWindowHandle;',
+        '  $fg = [IntPtr]::Zero;',
+        '  $t1 = $u::GetCurrentThreadId();',
+        '  $t2 = $u::GetWindowThreadProcessId($h, [IntPtr]::Zero);',
+        '  if ($t1 -ne $t2) { $u::AttachThreadInput($t1, $t2, $true) | Out-Null; }',
+        '  $u::ShowWindow($h, 9) | Out-Null;',
+        '  $u::SetWindowPos($h, [IntPtr](-1), 0, 0, 0, 0, 3) | Out-Null;',
+        '  $u::SetWindowPos($h, [IntPtr](-2), 0, 0, 0, 0, 3) | Out-Null;',
+        '  $u::BringWindowToTop($h) | Out-Null;',
+        '  $u::SetForegroundWindow($h) | Out-Null;',
+        '  try { (New-Object -ComObject WScript.Shell).AppActivate($p.Id) | Out-Null } catch {}',
+        '  if ($t1 -ne $t2) { $u::AttachThreadInput($t1, $t2, $false) | Out-Null; }',
+        '}',
       ].join(' ');
-      await execFileAsync('powershell', ['-NoProfile', '-NonInteractive', '-Command', ps]);
+      await execFileAsync(
+        'powershell',
+        ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', ps],
+        { windowsHide: true },
+      );
     }
   } catch {
     // Non-fatal best-effort window focus
