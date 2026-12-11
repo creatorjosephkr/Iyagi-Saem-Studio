@@ -103,10 +103,6 @@ export const PlannerView: React.FC = () => {
   const [styleSpaceId, setStyleSpaceId] = useState<number | null>(null);
   const [ttsLoadingSceneId, setTtsLoadingSceneId] = useState<string | null>(null);
   const [previewLoadingStyleId, setPreviewLoadingStyleId] = useState<string | null>(null);
-  const [batchProgress, setBatchProgress] = useState<{ current: number; total: number } | null>(
-    null,
-  );
-  const batchCancelRef = useRef(false);
   const lastCustomPreviewSceneRef = useRef<Record<string, string>>({});
   const [zoomedStyle, setZoomedStyle] = useState<ArtStylePreset | null>(null);
   const {
@@ -619,85 +615,6 @@ export const PlannerView: React.FC = () => {
     });
   };
 
-  const missingPresets = displayedArtStyles.filter((p) => !artStylePreviews[p.id]);
-
-  const handleBatchGeneratePreviews = async () => {
-    const targets = missingPresets.length > 0 ? missingPresets : displayedArtStyles;
-    if (targets.length === 0) return;
-
-    if (activeImageProvider === 'gemini-api') {
-      if (!settings?.hasGeminiApiKey) {
-        setToast('유료 Gemini API 키가 필요합니다. 무료 웹 AI(Gemini 웹/ChatGPT)를 선택하면 키 없이 생성할 수 있습니다.');
-        setSettingsOpen(true);
-        return;
-      }
-    } else if (!diagnostics?.egoBrowser.found) {
-      setToast('ego-browser가 감지되지 않았습니다.');
-      return;
-    }
-
-    batchCancelRef.current = false;
-    setBatchProgress({ current: 0, total: targets.length });
-    setStylePausedInfo(null);
-
-    let generatedCount = 0;
-    let currentSpace = styleSpaceId;
-    try {
-      for (let i = 0; i < targets.length; i++) {
-        if (batchCancelRef.current) break;
-        const preset = targets[i];
-        setBatchProgress({ current: i + 1, total: targets.length });
-        setPreviewLoadingStyleId(preset.id);
-        try {
-          const res = await window.flowcut.generateStylePreviewUnified({
-            styleId: preset.id,
-            stylePrompt: preset.prompt,
-            previewScenePrompt: getPreviewScenePromptForPreset(
-              preset,
-              Boolean(artStylePreviews[preset.id]),
-            ),
-            provider: activeImageProvider,
-            spaceId: currentSpace,
-          });
-          if (typeof res.taskSpaceId === 'number') {
-            currentSpace = res.taskSpaceId;
-            setStyleSpaceId(res.taskSpaceId);
-          }
-          if (res.status === 'needs_user_action') {
-            setStylePausedInfo({ message: res.message, preset });
-            setToast('브라우저 로그인 후 미리보기 생성을 계속할 수 있습니다.');
-            break;
-          }
-          if (res.status === 'ok' && res.filePath) {
-            setArtStylePreview(preset.id, res.filePath);
-            generatedCount++;
-          } else {
-            setToast(`${preset.name} 생성 실패: ${res.message}`);
-            if (res.message?.includes('연속 생성 시도') || res.message?.includes('비정상적인 활동')) {
-              setToast(res.message);
-              break;
-            }
-          }
-        } catch (err) {
-          setToast(
-            `${preset.name} 생성 실패: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        } finally {
-          setPreviewLoadingStyleId((cur) => (cur === preset.id ? null : cur));
-        }
-      }
-
-      if (batchCancelRef.current) {
-        setToast(`일괄 생성이 중지되었습니다 (${generatedCount}개 완료).`);
-      } else if (generatedCount > 0) {
-        setToast(`화풍 미리보기 ${generatedCount}개가 생성되어 저장되었습니다!`);
-      }
-    } finally {
-      setBatchProgress(null);
-      setPreviewLoadingStyleId(null);
-    }
-  };
-
   return (
     <div className="h-full overflow-y-auto p-6 space-y-6">
       {/* Topic Input Card */}
@@ -1071,37 +988,6 @@ export const PlannerView: React.FC = () => {
                   <option value="browser-flow">Google Flow (무료 Google 계정)</option>
                   <option value="gemini-api">Gemini API (유료 이미지 · 선택)</option>
                 </select>
-
-                {batchProgress ? (
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-medium text-indigo-300 flex items-center gap-1.5">
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      일괄 생성 중 ({batchProgress.current}/{batchProgress.total})...
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        batchCancelRef.current = true;
-                      }}
-                      className="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-500 text-xs font-semibold text-white flex items-center gap-1 cursor-pointer"
-                    >
-                      <Square className="w-3 h-3" />
-                      중지
-                    </button>
-                  </div>
-                ) : (
-                  missingPresets.length > 0 && (
-                    <button
-                      type="button"
-                      disabled={previewLoadingStyleId !== null}
-                      onClick={() => void handleBatchGeneratePreviews()}
-                      className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-indigo-600 disabled:opacity-40 text-xs font-semibold text-zinc-100 flex items-center gap-1.5 transition cursor-pointer"
-                    >
-                      <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                      미리보기 일괄 생성 ({missingPresets.length}개)
-                    </button>
-                  )
-                )}
               </div>
             </div>
 
