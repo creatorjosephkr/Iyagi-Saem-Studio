@@ -1,6 +1,7 @@
 appId: com.iyagisaem.studio
 productName: Iyagi Saem Studio
 executableName: IyagiSaemStudio
+afterPack: scripts/afterPack.cjs
 directories:
   output: release
   buildResources: build
@@ -10,9 +11,12 @@ files:
 mac:
   icon: build/icon.icns
   category: public.app-category.video
+  identity: null
+  hardenedRuntime: false
   artifactName: iyagi-saem-studio-${version}-macOS-${arch}.${ext}
   extendInfo:
-    CFBundleDisplayName: 이야기샘 스튜디오
+    CFBundleDisplayName: IyagiSaemStudio
+    CFBundleDevelopmentRegion: ko
     LSHasLocalizedDisplayName: true
   target:
     - dmg
