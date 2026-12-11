@@ -194,62 +194,109 @@ export class EgoBrowserRunner {
 }
 
 export async function bringEgoBrowserToFront(customEgoPath?: string): Promise<void> {
+  await openUrlInEgoBrowser(undefined, customEgoPath);
+}
+
+export async function openUrlInEgoBrowser(
+  url?: string,
+  customEgoPath?: string,
+  hintBrowserExePath?: string,
+): Promise<boolean> {
   try {
     if (process.platform === 'darwin') {
-      await execFileAsync('open', ['-a', 'ego lite']).catch(async () => {
-        await execFileAsync('osascript', [
-          '-e',
-          'tell application "System Events" to set frontmost of (every process whose name contains "ego") to true',
-        ]);
-      });
-      return;
+      if (url) {
+        await execFileAsync('open', ['-a', 'ego lite', url]).catch(async () => {
+          await execFileAsync('open', ['-a', 'ego lite']);
+        });
+      } else {
+        await execFileAsync('open', ['-a', 'ego lite']).catch(async () => {
+          await execFileAsync('osascript', [
+            '-e',
+            'tell application "System Events" to set frontmost of (every process whose name contains "ego") to true',
+          ]);
+        });
+      }
+      return true;
     }
     if (process.platform === 'win32') {
       const resolvedBin = await resolveEgoBrowserPath(customEgoPath).catch(() => null);
-      const binDir = resolvedBin ? path.dirname(resolvedBin).replace(/'/g, "''") : '';
+      const binDir = resolvedBin ? path.dirname(resolvedBin) : '';
       const ps = [
         '$sig = "[DllImport(\\"user32.dll\\")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow); [DllImport(\\"user32.dll\\")] public static extern bool IsIconic(IntPtr hWnd); [DllImport(\\"user32.dll\\")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags); [DllImport(\\"user32.dll\\")] public static extern bool SetForegroundWindow(IntPtr hWnd); [DllImport(\\"user32.dll\\")] public static extern bool BringWindowToTop(IntPtr hWnd); [DllImport(\\"user32.dll\\")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);";',
-        '$u = Add-Type -MemberDefinition $sig -Name "WinFocus5" -Namespace "FlowCut" -PassThru;',
-        'function Find-EgoWin {',
-        '  $procs = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -ne "" -and $_.ProcessName -notmatch "IyagiSaem" };',
-        '  $w = $procs | Where-Object { $_.MainWindowTitle -match "Account|Google|로그인|Sign in|Gemini|Flow|ChatGPT" -and $_.ProcessName -match "ego|chrome|chromium|msedge|browser" } | Select-Object -First 1;',
-        '  if (-not $w) { $w = $procs | Where-Object { $_.ProcessName -match "ego" -or $_.MainWindowTitle -match "ego" } | Select-Object -First 1; }',
-        '  return $w;',
-        '}',
-        '$p = Find-EgoWin;',
-        'if (-not $p) {',
-        '  $guiExe = $null;',
+        '$u = Add-Type -MemberDefinition $sig -Name "WinFocus6" -Namespace "FlowCut" -PassThru;',
+        '$targetUrl = $env:EGO_OPEN_URL;',
+        '$hintExe = $env:EGO_HINT_EXE;',
+        '$binDir = $env:EGO_BIN_DIR;',
+        '$excludeRe = "ego-browser|IyagiSaem|crashpad|update|uninstall|elevate|setup|installer|helper|node";',
+        '$guiExe = $null;',
+        'if ($hintExe -and (Test-Path -LiteralPath $hintExe)) { $guiExe = $hintExe; }',
+        'if (-not $guiExe) {',
         '  try {',
-        '    $cim = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -and ($_.Name -match "ego" -or $_.ExecutablePath -match "ego") -and $_.Name -notmatch "ego-browser|IyagiSaem|crashpad|update|uninstall" } | Select-Object -First 1;',
-        '    if ($cim) { $guiExe = $cim.ExecutablePath; }',
+        '    $allCim = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -and ($_.Name -match "ego" -or $_.ExecutablePath -match "ego") -and $_.Name -notmatch $excludeRe };',
+        '    $mainCim = $allCim | Where-Object { -not $_.CommandLine -or $_.CommandLine -notmatch "--type=" } | Select-Object -First 1;',
+        '    if (-not $mainCim) { $mainCim = $allCim | Select-Object -First 1; }',
+        '    if ($mainCim) { $guiExe = $mainCim.ExecutablePath; }',
         '  } catch {}',
-        `  $binDir = '${binDir}';`,
-        '  if (-not $guiExe -and $binDir -and (Test-Path $binDir)) {',
-        '    $parentDir = Split-Path -Parent $binDir;',
-        '    foreach ($d in @($binDir, $parentDir)) {',
-        '      if ($d -and (Test-Path $d)) {',
-        '        $found = Get-ChildItem -Path $d -Filter "*.exe" -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "ego" -and $_.Name -notmatch "ego-browser|uninstall|update|elevate" } | Select-Object -First 1;',
-        '        if ($found) { $guiExe = $found.FullName; break; }',
-        '      }',
-        '    }',
+        '}',
+        'if (-not $guiExe -and $binDir -and (Test-Path -LiteralPath $binDir)) {',
+        '  $cur = $binDir;',
+        '  for ($depth = 0; $depth -lt 5 -and $cur; $depth++) {',
+        '    $found = Get-ChildItem -LiteralPath $cur -Filter "*.exe" -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch $excludeRe -and ($_.Name -match "ego|chrome") } | Sort-Object { if ($_.Name -match "^ego") { 0 } else { 1 } } | Select-Object -First 1;',
+        '    if ($found) { $guiExe = $found.FullName; break; }',
+        '    $parent = Split-Path -Parent $cur;',
+        '    if ($parent -eq $cur) { break; }',
+        '    $cur = $parent;',
         '  }',
-        '  if (-not $guiExe) {',
+        '}',
+        'if (-not $guiExe) {',
+        '  try {',
         '    $sh = New-Object -ComObject WScript.Shell;',
         '    foreach ($sm in @("$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs", "$env:ProgramData\\Microsoft\\Windows\\Start Menu\\Programs")) {',
         '      if (Test-Path $sm) {',
         '        $lnk = Get-ChildItem -Path $sm -Recurse -Filter "*ego*.lnk" -ErrorAction SilentlyContinue | Select-Object -First 1;',
-        '        if ($lnk) { $tp = $sh.CreateShortcut($lnk.FullName).TargetPath; if ($tp -and (Test-Path $tp)) { $guiExe = $tp; break; } }',
+        '        if ($lnk) { $tp = $sh.CreateShortcut($lnk.FullName).TargetPath; if ($tp -and (Test-Path -LiteralPath $tp)) { $guiExe = $tp; break; } }',
         '      }',
         '    }',
+        '  } catch {}',
+        '}',
+        'if (-not $guiExe) {',
+        '  $cands = @(',
+        '    "$env:LOCALAPPDATA\\ego\\Application\\ego.exe",',
+        '    "$env:LOCALAPPDATA\\ego lite\\Application\\ego lite.exe",',
+        '    "$env:LOCALAPPDATA\\ego-lite\\Application\\ego-lite.exe",',
+        '    "$env:LOCALAPPDATA\\Programs\\ego lite\\ego lite.exe",',
+        '    "$env:LOCALAPPDATA\\Programs\\ego-lite\\ego-lite.exe",',
+        '    "$env:LOCALAPPDATA\\ego-browser\\ego lite.exe",',
+        '    "C:\\Program Files\\ego lite\\ego lite.exe"',
+        '  );',
+        '  $guiExe = $cands | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1;',
+        '}',
+        'function Find-EgoWin([string]$exePath) {',
+        '  $exeName = if ($exePath) { [System.IO.Path]::GetFileNameWithoutExtension($exePath) } else { "" };',
+        '  $procs = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -ne "" -and $_.ProcessName -notmatch "IyagiSaem" };',
+        '  if ($exePath) {',
+        '    $byPath = $procs | Where-Object { try { $_.Path -ieq $exePath } catch { $false } } | Select-Object -First 1;',
+        '    if ($byPath) { return $byPath; }',
         '  }',
-        '  if (-not $guiExe) {',
-        '    $cands = @("$env:LOCALAPPDATA\\Programs\\ego lite\\ego lite.exe", "$env:LOCALAPPDATA\\Programs\\ego-lite\\ego-lite.exe", "$env:LOCALAPPDATA\\ego-lite\\ego-lite.exe", "$env:LOCALAPPDATA\\ego-browser\\ego lite.exe", "C:\\Program Files\\ego lite\\ego lite.exe");',
-        '    $guiExe = $cands | Where-Object { Test-Path $_ } | Select-Object -First 1;',
+        '  if ($exeName) {',
+        '    $byName = $procs | Where-Object { $_.ProcessName -ieq $exeName } | Select-Object -First 1;',
+        '    if ($byName) { return $byName; }',
         '  }',
-        '  if ($guiExe) {',
-        '    Start-Process -FilePath $guiExe;',
-        '    for ($i = 0; $i -lt 15; $i++) { Start-Sleep -Milliseconds 200; $p = Find-EgoWin; if ($p) { break; } }',
-        '  }',
+        '  $byEgo = $procs | Where-Object { $_.ProcessName -match "ego" -or $_.MainWindowTitle -match "ego" } | Select-Object -First 1;',
+        '  return $byEgo;',
+        '}',
+        'if ($guiExe -and $targetUrl) {',
+        '  Start-Process -FilePath $guiExe -ArgumentList @($targetUrl);',
+        '  Start-Sleep -Milliseconds 350;',
+        '} elseif ($guiExe -and -not (Find-EgoWin $guiExe)) {',
+        '  Start-Process -FilePath $guiExe;',
+        '  Start-Sleep -Milliseconds 350;',
+        '}',
+        '$p = $null;',
+        'for ($i = 0; $i -lt 18; $i++) {',
+        '  $p = Find-EgoWin $guiExe;',
+        '  if ($p) { break; }',
+        '  Start-Sleep -Milliseconds 200;',
         '}',
         'if ($p) {',
         '  $h = $p.MainWindowHandle;',
@@ -260,15 +307,27 @@ export async function bringEgoBrowserToFront(customEgoPath?: string): Promise<vo
         '  $u::SetWindowPos($h, [IntPtr](-2), 0, 0, 0, 0, 3) | Out-Null;',
         '  $u::BringWindowToTop($h) | Out-Null;',
         '  $u::SetForegroundWindow($h) | Out-Null;',
+        '  Write-Output "FOCUSED";',
         '}',
       ].join(' ');
-      await execFileAsync(
+      const { stdout } = await execFileAsync(
         'powershell',
         ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', ps],
-        { windowsHide: true },
+        {
+          windowsHide: true,
+          env: {
+            ...process.env,
+            EGO_OPEN_URL: url || '',
+            EGO_HINT_EXE: hintBrowserExePath || '',
+            EGO_BIN_DIR: binDir,
+          },
+        },
       );
+      return stdout.includes('FOCUSED');
     }
+    return false;
   } catch {
     // Non-fatal best-effort window focus
+    return false;
   }
 }

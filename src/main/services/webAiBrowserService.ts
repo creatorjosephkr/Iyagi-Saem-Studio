@@ -14,7 +14,11 @@ import type {
   VideoGenerationProvider,
   WebAiProvider,
 } from '../../shared/types';
-import { EgoBrowserRunner, bringEgoBrowserToFront } from './egoBrowserService';
+import {
+  EgoBrowserRunner,
+  bringEgoBrowserToFront,
+  openUrlInEgoBrowser,
+} from './egoBrowserService';
 import { convertImageToKenBurnsClip, probeMedia } from './ffmpegService';
 import {
   type PlanGenerationInput,
@@ -33,6 +37,7 @@ export interface BrowserStepOutput {
   rawText?: string;
   useClipboard?: boolean;
   flowProjectUrl?: string;
+  browserExePath?: string;
   errorCode?: 'flow_activity_blocked';
 }
 
@@ -735,11 +740,32 @@ const downloadFlowVideoViaEditMenu = async (outputPath) => {
         ? '(^|\\.)flow\\.google\\.com$|(^|\\.)labs\\.google$'
         : '(^|\\.)gemini\\.google\\.com$';
 
+    const isWin = process.platform === 'win32';
+    const openTargetUrl = isGoogleSwitch ? accountChooserUrl : targetUrl;
+
     const script = this.buildGuardedScript(
       provider,
       spaceId,
       false,
       `
+const findBrowserExePath = async () => {
+  try {
+    const fsMod = await import("node:fs/promises");
+    const pathMod = await import("node:path");
+    let cur = pathMod.dirname(process.execPath);
+    const excludeRe = /ego-browser|helper|node|crashpad|update|uninstall|elevate|setup|installer|nacl/i;
+    for (let d = 0; d < 6 && cur; d++) {
+      const entries = await fsMod.readdir(cur).catch(() => []);
+      const exes = entries.filter((n) => n.toLowerCase().endsWith(".exe") && !excludeRe.test(n));
+      const egoExe = exes.find((n) => /^ego/i.test(n)) || exes.find((n) => /ego|chrome/i.test(n));
+      if (egoExe) return pathMod.join(cur, egoExe);
+      const parent = pathMod.dirname(cur);
+      if (parent === cur) break;
+      cur = parent;
+    }
+  } catch {}
+  return "";
+};
 ${
   isGoogleSwitch
     ? `
@@ -763,66 +789,85 @@ try {
     }
   }
 } catch {}
-await page.goto(${JSON.stringify(accountChooserUrl)}, { timeout: 45000 });
-await page.waitForLoadState("domcontentloaded").catch(() => {});
-await sleep(600);
-try {
-  const winInfo = await task.cdp("Browser.getWindowForTarget", { targetId: page.targetId });
-  if (winInfo && typeof winInfo.windowId === "number") {
-    await task.cdp("Browser.setWindowBounds", {
-      windowId: winInfo.windowId,
-      bounds: { windowState: "normal" },
-    }).catch(() => {});
-  }
-} catch {}
-await task.cdp("Target.activateTarget", { targetId: page.targetId }).catch(() => {});
-await page.cdp("Page.bringToFront").catch(() => {});
-await task.handOff();
-await task.cdp("Target.activateTarget", { targetId: page.targetId }).catch(() => {});
-await page.cdp("Page.bringToFront").catch(() => {});
-await page.evaluate(() => window.focus()).catch(() => {});
-emitResult({
-  status: "ok",
-  taskSpaceId: task.spaceId,
-  message: ${JSON.stringify(`${meta.shortName} Google 계정 선택 화면이 열렸습니다. 사용할 계정을 선택해 주세요.`)}
-});
+const detectedExe = ${isWin ? 'await findBrowserExePath()' : '""'};
+if (${isWin ? 'true' : 'false'}) {
+  await task.finish({ keep: [] }).catch(() => {});
+  emitResult({
+    status: "ok",
+    taskSpaceId: task.spaceId,
+    browserExePath: detectedExe,
+    message: ${JSON.stringify(`${meta.shortName} Google 계정 선택 화면이 열렸습니다. 사용할 계정을 선택해 주세요.`)}
+  });
+} else {
+  await page.goto(${JSON.stringify(accountChooserUrl)}, { timeout: 45000 });
+  await page.waitForLoadState("domcontentloaded").catch(() => {});
+  await sleep(600);
+  try {
+    const winInfo = await task.cdp("Browser.getWindowForTarget", { targetId: page.targetId });
+    if (winInfo && typeof winInfo.windowId === "number") {
+      await task.cdp("Browser.setWindowBounds", {
+        windowId: winInfo.windowId,
+        bounds: { windowState: "normal" },
+      }).catch(() => {});
+    }
+  } catch {}
+  await task.cdp("Target.activateTarget", { targetId: page.targetId }).catch(() => {});
+  await page.cdp("Page.bringToFront").catch(() => {});
+  await task.handOff();
+  await task.cdp("Target.activateTarget", { targetId: page.targetId }).catch(() => {});
+  await page.cdp("Page.bringToFront").catch(() => {});
+  await page.evaluate(() => window.focus()).catch(() => {});
+  emitResult({
+    status: "ok",
+    taskSpaceId: task.spaceId,
+    browserExePath: detectedExe,
+    message: ${JSON.stringify(`${meta.shortName} Google 계정 선택 화면이 열렸습니다. 사용할 계정을 선택해 주세요.`)}
+  });
+}
 `
     : `
-const curUrl = await page.evaluate(() => location.href);
-if (!matchesHost(curUrl)) {
-  await page.goto(${JSON.stringify(targetUrl)}, { timeout: 45000 });
-  await page.waitForLoadState("domcontentloaded");
-  await sleep(800);
-}
-try {
-  const winInfo = await task.cdp("Browser.getWindowForTarget", { targetId: page.targetId });
-  if (winInfo && typeof winInfo.windowId === "number") {
-    await task.cdp("Browser.setWindowBounds", {
-      windowId: winInfo.windowId,
-      bounds: { windowState: "normal" },
-    }).catch(() => {});
+const detectedExe = ${isWin ? 'await findBrowserExePath()' : '""'};
+if (${isWin ? 'true' : 'false'}) {
+  await task.finish({ keep: [] }).catch(() => {});
+  emitResult({
+    status: "ok",
+    taskSpaceId: task.spaceId,
+    browserExePath: detectedExe,
+    message: ${JSON.stringify(`${meta.shortName} 브라우저가 열렸습니다. 로그인 후 생성 화면을 준비해 주세요.`)}
+  });
+} else {
+  const curUrl = await page.evaluate(() => location.href);
+  if (!matchesHost(curUrl)) {
+    await page.goto(${JSON.stringify(targetUrl)}, { timeout: 45000 });
+    await page.waitForLoadState("domcontentloaded");
+    await sleep(800);
   }
-} catch {}
-await task.cdp("Target.activateTarget", { targetId: page.targetId }).catch(() => {});
-await page.cdp("Page.bringToFront").catch(() => {});
-await task.handOff();
-await task.cdp("Target.activateTarget", { targetId: page.targetId }).catch(() => {});
-await page.cdp("Page.bringToFront").catch(() => {});
-await page.evaluate(() => window.focus()).catch(() => {});
-emitResult({
-  status: "ok",
-  taskSpaceId: task.spaceId,
-  message: ${JSON.stringify(`${meta.shortName} 브라우저가 열렸습니다. 로그인 후 생성 화면을 준비해 주세요.`)}
-});
+  try {
+    const winInfo = await task.cdp("Browser.getWindowForTarget", { targetId: page.targetId });
+    if (winInfo && typeof winInfo.windowId === "number") {
+      await task.cdp("Browser.setWindowBounds", {
+        windowId: winInfo.windowId,
+        bounds: { windowState: "normal" },
+      }).catch(() => {});
+    }
+  } catch {}
+  await task.cdp("Target.activateTarget", { targetId: page.targetId }).catch(() => {});
+  await page.cdp("Page.bringToFront").catch(() => {});
+  await task.handOff();
+  await task.cdp("Target.activateTarget", { targetId: page.targetId }).catch(() => {});
+  await page.cdp("Page.bringToFront").catch(() => {});
+  await page.evaluate(() => window.focus()).catch(() => {});
+  emitResult({
+    status: "ok",
+    taskSpaceId: task.spaceId,
+    browserExePath: detectedExe,
+    message: ${JSON.stringify(`${meta.shortName} 브라우저가 열렸습니다. 로그인 후 생성 화면을 준비해 주세요.`)}
+  });
+}
 `
 }
 `,
     );
-
-    if (process.platform === 'win32') {
-      // Wake ego lite from Windows system tray before running the script if no visible window exists
-      await bringEgoBrowserToFront(customEgoPath);
-    }
 
     const res = await this.runner.runScript<BrowserStepOutput>(script, {
       customPath: customEgoPath,
@@ -835,6 +880,11 @@ emitResult({
           message: line,
         }),
     });
+
+    if (isWin) {
+      await openUrlInEgoBrowser(openTargetUrl, customEgoPath, res.data?.browserExePath);
+      return null;
+    }
 
     await bringEgoBrowserToFront(customEgoPath);
     return res.data?.taskSpaceId ?? spaceId ?? null;
