@@ -97,7 +97,7 @@ interface AppState {
   flowStatusText: string;
   flowLogs: string[];
   flowLivePreview: {
-    stage: 'characters' | 'scenes' | 'videos' | 'bridge';
+    stage: 'characters' | 'scenes' | 'videos' | 'bridge' | 'style-preview';
     itemId: string;
     path: string;
     ts: number;
@@ -1717,7 +1717,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         (ev.stage === 'characters' ||
           ev.stage === 'scenes' ||
           ev.stage === 'videos' ||
-          ev.stage === 'bridge') &&
+          ev.stage === 'bridge' ||
+          ev.stage === 'style-preview') &&
         ev.itemId &&
         ev.previewPath
       ) {

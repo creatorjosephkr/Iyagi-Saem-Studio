@@ -468,12 +468,76 @@ const downloadAssetToPath = async (mediaUrl, outputPath, allowDownloadButtonClic
           }
         } catch {}
       }
+      // Step 1b: Same-origin tab fetch (inherits browser Google session cookies, bypasses CORS)
+      if (!downloaded) {
+        for (const candidateUrl of urlCandidates) {
+          if (!candidateUrl.startsWith("http://") && !candidateUrl.startsWith("https://")) continue;
+          let dlPage = null;
+          try {
+            dlPage = await task.newPage();
+            await dlPage.goto(candidateUrl, { timeout: 30000 }).catch(() => null);
+            const fRes = await dlPage.fetch(candidateUrl, { saveAs: outputPath, timeout: 30000 }).catch(() => null);
+            if (fRes && fRes.ok !== false && (await isValidSavedAsset(outputPath))) {
+              downloaded = true;
+              break;
+            }
+            const b64 = await dlPage.evaluate(async (u) => {
+              const r = await fetch(u, { credentials: "include" });
+              if (!r.ok) return "";
+              const ct = (r.headers.get("content-type") || "").toLowerCase();
+              if (ct.includes("text/html")) return "";
+              const buf = await r.arrayBuffer();
+              const bytes = new Uint8Array(buf);
+              let binary = "";
+              const chunk = 0x8000;
+              for (let i = 0; i < bytes.length; i += chunk) {
+                binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+              }
+              return btoa(binary);
+            }, candidateUrl).catch(() => "");
+            if (b64) {
+              await fs.writeFile(outputPath, Buffer.from(b64, "base64"));
+              if (await isValidSavedAsset(outputPath)) {
+                downloaded = true;
+                break;
+              }
+            }
+          } catch {
+            // ignore and try next candidate
+          } finally {
+            if (dlPage) {
+              await dlPage.close().catch(() => {});
+            }
+          }
+        }
+      }
     }
   }
 
-  // Step 2: Only arm waitForEvent("download") when a visible download button actually exists
+  // Step 2: Hover generated image (to reveal overlay download buttons) and click download button
   if (!downloaded && allowDownloadButtonClick) {
     try {
+      if (mediaUrl) {
+        const hoverSel = await page.evaluate((targetSrc) => {
+          document.querySelectorAll("[data-flowcut-hover-img]").forEach((el) => el.removeAttribute("data-flowcut-hover-img"));
+          const imgs = [...document.querySelectorAll("img")].filter((el) => {
+            const r = el.getBoundingClientRect();
+            return r.width >= 64 && r.height >= 64;
+          });
+          const match =
+            imgs.find((el) => (el.currentSrc || el.getAttribute("src") || "") === targetSrc) ||
+            imgs[imgs.length - 1];
+          if (!match) return "";
+          match.scrollIntoView({ block: "center", inline: "center" });
+          match.setAttribute("data-flowcut-hover-img", "1");
+          return '[data-flowcut-hover-img="1"]';
+        }, mediaUrl).catch(() => "");
+        if (hoverSel) {
+          await page.hover(hoverSel).catch(() => {});
+          await new Promise((r) => setTimeout(r, 300));
+        }
+      }
+
       const dlSel = await page.evaluate((configuredList) => {
         document.querySelectorAll("[data-flowcut-dl-btn]").forEach((el) => el.removeAttribute("data-flowcut-dl-btn"));
         const isVis = (el) => {
@@ -485,8 +549,13 @@ const downloadAssetToPath = async (mediaUrl, outputPath, allowDownloadButtonClic
         const els = [...document.querySelectorAll('a[download], button, a')].filter(isVis);
         for (let i = els.length - 1; i >= 0; i--) {
           const el = els[i];
+          const testId = el.getAttribute("data-test-id") || "";
           const label = ((el.innerText || "") + " " + (el.getAttribute("aria-label") || "") + " " + (el.getAttribute("title") || "")).trim();
-          if (el.hasAttribute("download") || /Download|다운로드/i.test(label)) {
+          if (
+            el.hasAttribute("download") ||
+            testId === "download-generated-image-button" ||
+            /Download|다운로드/i.test(label)
+          ) {
             el.setAttribute("data-flowcut-dl-btn", "1");
             return '[data-flowcut-dl-btn="1"]';
           }
@@ -513,39 +582,6 @@ const downloadAssetToPath = async (mediaUrl, outputPath, allowDownloadButtonClic
             downloaded = await isValidSavedAsset(outputPath);
           }
         }
-      }
-    } catch {
-      // ignore
-    }
-  }
-
-  // Step 3: Screenshot fallback for cross-origin/cookie-protected <img> elements (e.g. Gemini Web on Windows)
-  if (!downloaded && mediaUrl && !/\\.(mp4|webm|mov)$/i.test(outputPath)) {
-    try {
-      const clipRect = await page.evaluate(async (targetSrc) => {
-        const imgs = [...document.querySelectorAll("img")].filter((el) => {
-          const r = el.getBoundingClientRect();
-          return r.width >= 64 && r.height >= 64;
-        });
-        const match =
-          imgs.find((el) => (el.currentSrc || el.getAttribute("src") || "") === targetSrc) ||
-          imgs[imgs.length - 1];
-        if (!match) return null;
-        match.scrollIntoView({ block: "center", inline: "center" });
-        await new Promise((r) => setTimeout(r, 150));
-        const r = match.getBoundingClientRect();
-        if (r.width < 64 || r.height < 64) return null;
-        return {
-          x: Math.max(0, Math.round(r.left)),
-          y: Math.max(0, Math.round(r.top)),
-          width: Math.max(1, Math.round(r.width)),
-          height: Math.max(1, Math.round(r.height)),
-        };
-      }, mediaUrl);
-
-      if (clipRect) {
-        await page.screenshot({ path: outputPath, clip: clipRect });
-        downloaded = await isValidSavedAsset(outputPath);
       }
     } catch {
       // ignore
@@ -1556,7 +1592,11 @@ emitResult({
       mode === 'video' && rawVidDur > 0 ? Math.max(3, Math.min(15, Math.round(rawVidDur))) : 0;
     const enableLivePreview =
       Boolean(itemId) &&
-      (stage === 'characters' || stage === 'scenes' || stage === 'videos' || stage === 'bridge');
+      (stage === 'characters' ||
+        stage === 'scenes' ||
+        stage === 'videos' ||
+        stage === 'bridge' ||
+        stage === 'style-preview');
     const safeProjectId = projectId.replace(/[^a-zA-Z0-9_-]/g, '_');
     const livePreviewPath = path.join(os.tmpdir(), `flowcut_live_preview_${safeProjectId}.png`);
     const livePreviewTmpPath = path.join(
@@ -3213,7 +3253,9 @@ if (${provider === 'google-flow' && mode === 'video' ? 'true' : 'false'}) {
     return;
   }
 
-  const allowEditImageDl = ${isFlow && mode === 'image' ? 'true' : 'false'} && await page.evaluate(() => location.href.includes("/edit/")).catch(() => false);
+  const allowEditImageDl =
+    ${provider === 'gemini-web' && mode === 'image' ? 'true' : 'false'} ||
+    (${isFlow && mode === 'image' ? 'true' : 'false'} && await page.evaluate(() => location.href.includes("/edit/")).catch(() => false));
   ok = await downloadAssetToPath(pickResult.src, ${JSON.stringify(outputPath)}, allowEditImageDl);
 }
 if (!ok) {

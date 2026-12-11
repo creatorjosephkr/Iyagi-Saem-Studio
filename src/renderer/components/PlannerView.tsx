@@ -21,6 +21,7 @@ import {
   AlertTriangle,
   ChevronDown,
   ChevronRight,
+  Users,
 } from 'lucide-react';
 import {
   ART_STYLE_CATEGORIES,
@@ -82,6 +83,7 @@ export const PlannerView: React.FC = () => {
     settings,
     diagnostics,
     artStylePreviews,
+    flowLivePreview,
     setArtStylePreview,
     updateProject,
     updateSettings,
@@ -101,6 +103,7 @@ export const PlannerView: React.FC = () => {
     preset: ArtStylePreset;
   } | null>(null);
   const [styleSpaceId, setStyleSpaceId] = useState<number | null>(null);
+  const [switchingAccount, setSwitchingAccount] = useState(false);
   const [ttsLoadingSceneId, setTtsLoadingSceneId] = useState<string | null>(null);
   const [previewLoadingStyleId, setPreviewLoadingStyleId] = useState<string | null>(null);
   const lastCustomPreviewSceneRef = useRef<Record<string, string>>({});
@@ -482,6 +485,36 @@ export const PlannerView: React.FC = () => {
     const picked = pickRandomCustomPreviewScene(prev);
     lastCustomPreviewSceneRef.current[preset.id] = picked;
     return picked;
+  };
+
+  const handleSwitchStyleGoogleAccount = async () => {
+    if (!diagnostics?.egoBrowser.found) {
+      setToast('ego-browser가 감지되지 않았습니다. 환경 설정을 확인해주세요.');
+      return;
+    }
+    const targetProvider: 'google-flow' | 'gemini-web' =
+      activeImageProvider === 'browser-flow' ? 'google-flow' : 'gemini-web';
+    setSwitchingAccount(true);
+    try {
+      const spaceId = await window.flowcut.openWebAiWorkspace({
+        project,
+        provider: targetProvider,
+        switchAccount: true,
+      });
+      if (typeof spaceId === 'number') {
+        setStyleSpaceId(spaceId);
+        updateProject((p) => ({
+          ...p,
+          flowTaskSpaceId: targetProvider === 'google-flow' ? spaceId : p.flowTaskSpaceId,
+          providerTaskSpaceIds: { ...(p.providerTaskSpaceIds ?? {}), [targetProvider]: spaceId },
+        }));
+      }
+      setToast('Ego 브라우저에서 사용할 Google 계정을 선택해 주세요.');
+    } catch (err) {
+      setToast(`계정 변경 창 열기 실패: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setSwitchingAccount(false);
+    }
   };
 
   const handleGenerateStylePreview = async (preset: ArtStylePreset, resumeFromUser = false) => {
@@ -988,6 +1021,19 @@ export const PlannerView: React.FC = () => {
                   <option value="browser-flow">Google Flow (무료 Google 계정)</option>
                   <option value="gemini-api">Gemini API (유료 이미지 · 선택)</option>
                 </select>
+                {(activeImageProvider === 'browser-gemini' ||
+                  activeImageProvider === 'browser-flow') && (
+                  <button
+                    type="button"
+                    disabled={switchingAccount || previewLoadingStyleId !== null}
+                    onClick={() => void handleSwitchStyleGoogleAccount()}
+                    title="다른 Google 무료 계정으로 전환"
+                    className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-xs font-medium text-amber-300 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Users className="w-3.5 h-3.5" />
+                    Google 계정 변경
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1127,6 +1173,13 @@ export const PlannerView: React.FC = () => {
                   const isSelected = trimmedArtStyle === preset.prompt.trim();
                   const previewPath = artStylePreviews[preset.id];
                   const isLoadingPreview = previewLoadingStyleId === preset.id;
+                  const livePreviewSrc =
+                    isLoadingPreview &&
+                    flowLivePreview &&
+                    flowLivePreview.stage === 'style-preview' &&
+                    flowLivePreview.itemId === preset.id
+                      ? `${toMediaUrl(flowLivePreview.path)}&v=${flowLivePreview.ts}`
+                      : null;
                   const isPreviewExpanded = Boolean(expandedPreviewIds[preset.id]);
 
                   return (
@@ -1212,17 +1265,40 @@ export const PlannerView: React.FC = () => {
                         <div
                           onClick={(e) => {
                             e.stopPropagation();
-                            if (previewPath) {
+                            if (previewPath || livePreviewSrc) {
                               setZoomedStyle(preset);
                             } else if (!isLoadingPreview) {
                               void handleGenerateStylePreview(preset);
                             }
                           }}
                           className={`relative aspect-video w-full overflow-hidden border-y border-zinc-800/80 bg-gradient-to-br ${preset.accentGradient} flex items-center justify-center ${
-                            previewPath ? 'cursor-zoom-in' : 'cursor-pointer'
+                            previewPath || livePreviewSrc ? 'cursor-zoom-in' : 'cursor-pointer'
                           }`}
                         >
-                          {previewPath ? (
+                          {livePreviewSrc ? (
+                            <>
+                              <img
+                                src={livePreviewSrc}
+                                alt={`${preset.name} 실시간 브라우저 화면`}
+                                className="w-full h-full object-cover"
+                              />
+                              <span className="ego-holo-aura" aria-hidden="true" />
+                              <span className="ego-holo-sheen" aria-hidden="true" />
+                              <span className="z-30 absolute top-1.5 left-1.5 px-2 py-0.5 rounded-md bg-black/75 border border-white/15 text-xs font-medium text-white flex items-center gap-1.5 pointer-events-none">
+                                <span className="w-2 h-2 rounded-full bg-rose-400 animate-pulse" />
+                                브라우저 실시간
+                              </span>
+                              <span className="z-30 opacity-0 group-hover:opacity-100 transition-opacity absolute bottom-1.5 right-1.5 px-2 py-0.5 rounded-md bg-black/75 border border-white/15 text-xs font-medium text-white flex items-center gap-1 pointer-events-none">
+                                <ZoomIn className="w-3.5 h-3.5" />
+                                확대
+                              </span>
+                            </>
+                          ) : isLoadingPreview ? (
+                            <div className="flex flex-col items-center gap-1.5 text-xs font-medium text-indigo-200">
+                              <Loader2 className="w-5 h-5 animate-spin text-indigo-400" />
+                              <span>샘플 생성 중...</span>
+                            </div>
+                          ) : previewPath ? (
                             <>
                               <img
                                 src={toMediaUrl(previewPath)}
@@ -1246,11 +1322,6 @@ export const PlannerView: React.FC = () => {
                                 재생성
                               </button>
                             </>
-                          ) : isLoadingPreview ? (
-                            <div className="flex flex-col items-center gap-1.5 text-xs font-medium text-indigo-200">
-                              <Loader2 className="w-5 h-5 animate-spin text-indigo-400" />
-                              <span>샘플 생성 중...</span>
-                            </div>
                           ) : (
                             <button
                               type="button"
@@ -1818,8 +1889,23 @@ export const PlannerView: React.FC = () => {
               </button>
             </div>
 
-            <div className="bg-black flex items-center justify-center p-4 min-h-[320px]">
-              {previewLoadingStyleId === zoomedStyle.id ? (
+            <div className="relative bg-black flex items-center justify-center p-4 min-h-[320px]">
+              {previewLoadingStyleId === zoomedStyle.id &&
+              flowLivePreview &&
+              flowLivePreview.stage === 'style-preview' &&
+              flowLivePreview.itemId === zoomedStyle.id ? (
+                <div className="relative w-full flex items-center justify-center">
+                  <img
+                    src={`${toMediaUrl(flowLivePreview.path)}&v=${flowLivePreview.ts}`}
+                    alt={`${zoomedStyle.name} 실시간 브라우저 화면`}
+                    className="max-h-[72vh] w-full object-contain rounded-lg"
+                  />
+                  <span className="z-30 absolute top-3 left-3 px-2.5 py-1 rounded-md bg-black/75 border border-white/15 text-xs font-medium text-white flex items-center gap-1.5 pointer-events-none">
+                    <span className="w-2 h-2 rounded-full bg-rose-400 animate-pulse" />
+                    브라우저 실시간
+                  </span>
+                </div>
+              ) : previewLoadingStyleId === zoomedStyle.id ? (
                 <div className="flex flex-col items-center gap-2 text-sm text-indigo-200 py-24">
                   <Loader2 className="w-8 h-8 animate-spin text-indigo-400" />
                   <span>화풍 미리보기 이미지 다시 생성 중...</span>
