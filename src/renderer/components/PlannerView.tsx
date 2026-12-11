@@ -213,8 +213,6 @@ export const PlannerView: React.FC = () => {
   const selectedArtStylePreset = allArtStyles.find(
     (preset) => trimmedArtStyle === preset.prompt.trim(),
   );
-  const selectedArtStyleLabel =
-    selectedArtStylePreset?.name ?? (trimmedArtStyle ? '직접 입력' : '미선택');
   const isCustomUnregisteredPrompt = Boolean(trimmedArtStyle) && !selectedArtStylePreset;
   const shouldAskToRegister =
     isCustomUnregisteredPrompt && !registerFormOpen && dismissedCustomPrompt !== trimmedArtStyle;
@@ -282,15 +280,6 @@ export const PlannerView: React.FC = () => {
   };
 
   const activeImageProvider: ImageGenerationProvider = settings?.imageProvider ?? 'browser-gemini';
-
-  const imageProviderLabel =
-    activeImageProvider === 'browser-gemini'
-      ? 'Gemini 웹(무료)'
-      : activeImageProvider === 'browser-chatgpt'
-        ? 'ChatGPT(무료)'
-        : activeImageProvider === 'browser-flow'
-          ? 'Google Flow(무료)'
-          : 'Gemini API(유료)';
 
   const applyGeneratedPlan = (generated: ProjectData['plan'], toastMsg: string) => {
     updateProject((p) => ({
@@ -556,6 +545,7 @@ export const PlannerView: React.FC = () => {
       sourcePath: picked,
     });
     setArtStylePreview(preset.id, saved);
+    setStylePausedInfo((cur) => (cur?.preset.id === preset.id ? null : cur));
     setToast(`${preset.name} 미리보기 이미지를 등록했습니다.`);
   };
 
@@ -1064,11 +1054,23 @@ export const PlannerView: React.FC = () => {
               <div className="flex flex-wrap items-center justify-end gap-2">
                 <label className="text-xs font-semibold text-zinc-300 flex items-center gap-1.5">
                   <Palette className="w-4 h-4 text-fuchsia-400" />
-                  화풍 / 비주얼 스타일 선택 (현재 이미지 엔진: {imageProviderLabel})
+                  화풍 / 비주얼 스타일 선택
                 </label>
-                <span className="px-2 py-0.5 rounded-full bg-indigo-500/15 border border-indigo-500/35 text-xs font-medium text-indigo-200">
-                  {selectedArtStyleLabel}
-                </span>
+                <select
+                  value={activeImageProvider}
+                  onChange={(e) =>
+                    void updateSettings({
+                      imageProvider: e.target.value as ImageGenerationProvider,
+                    })
+                  }
+                  title="화풍 미리보기 이미지 생성 도구 선택"
+                  className="px-2.5 py-1 rounded-lg bg-zinc-950 border border-zinc-700 text-xs font-medium text-white cursor-pointer"
+                >
+                  <option value="browser-gemini">Gemini 웹 (무료 Google 계정)</option>
+                  <option value="browser-chatgpt">ChatGPT 웹 (무료 OpenAI 계정)</option>
+                  <option value="browser-flow">Google Flow (무료 Google 계정)</option>
+                  <option value="gemini-api">Gemini API (유료 이미지 · 선택)</option>
+                </select>
 
                 {batchProgress ? (
                   <div className="flex items-center gap-2">
@@ -1140,14 +1142,25 @@ export const PlannerView: React.FC = () => {
 
             {stylePausedInfo && (
               <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/40 flex flex-wrap items-center justify-between gap-3">
-                <div className="text-sm text-amber-200">{stylePausedInfo.message}</div>
-                <button
-                  type="button"
-                  onClick={() => void handleGenerateStylePreview(stylePausedInfo.preset, true)}
-                  className="px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-bold cursor-pointer"
-                >
-                  확인 완료 · 미리보기 계속
-                </button>
+                <div className="text-sm text-amber-200 flex-1 min-w-[200px]">
+                  {stylePausedInfo.message}
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void handleGenerateStylePreview(stylePausedInfo.preset, true)}
+                    className="px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-bold cursor-pointer whitespace-nowrap"
+                  >
+                    브라우저에서 가져오기
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleImportStylePreview(stylePausedInfo.preset)}
+                    className="px-3.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-600 text-zinc-100 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                  >
+                    파일
+                  </button>
+                </div>
               </div>
             )}
 

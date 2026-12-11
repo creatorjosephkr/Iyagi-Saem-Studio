@@ -519,6 +519,39 @@ const downloadAssetToPath = async (mediaUrl, outputPath, allowDownloadButtonClic
     }
   }
 
+  // Step 3: Screenshot fallback for cross-origin/cookie-protected <img> elements (e.g. Gemini Web on Windows)
+  if (!downloaded && mediaUrl && !/\\.(mp4|webm|mov)$/i.test(outputPath)) {
+    try {
+      const clipRect = await page.evaluate(async (targetSrc) => {
+        const imgs = [...document.querySelectorAll("img")].filter((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width >= 64 && r.height >= 64;
+        });
+        const match =
+          imgs.find((el) => (el.currentSrc || el.getAttribute("src") || "") === targetSrc) ||
+          imgs[imgs.length - 1];
+        if (!match) return null;
+        match.scrollIntoView({ block: "center", inline: "center" });
+        await new Promise((r) => setTimeout(r, 150));
+        const r = match.getBoundingClientRect();
+        if (r.width < 64 || r.height < 64) return null;
+        return {
+          x: Math.max(0, Math.round(r.left)),
+          y: Math.max(0, Math.round(r.top)),
+          width: Math.max(1, Math.round(r.width)),
+          height: Math.max(1, Math.round(r.height)),
+        };
+      }, mediaUrl);
+
+      if (clipRect) {
+        await page.screenshot({ path: outputPath, clip: clipRect });
+        downloaded = await isValidSavedAsset(outputPath);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
   return downloaded;
 };
 
@@ -2866,7 +2899,7 @@ if (${isFlow && mode === 'video' ? 'true' : 'false'}) {
     await sleep(1000);
   }
 } else {
-  ok = await downloadAssetToPath(newMediaUrl, outputPath, ${isFlow ? 'true' : 'false'});
+  ok = await downloadAssetToPath(newMediaUrl, outputPath, ${isFlow || provider === 'gemini-web' ? 'true' : 'false'});
 }
 
 if (!ok) {
