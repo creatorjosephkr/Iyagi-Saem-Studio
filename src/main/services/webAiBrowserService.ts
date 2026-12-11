@@ -765,9 +765,20 @@ try {
 } catch {}
 await page.goto(${JSON.stringify(accountChooserUrl)}, { timeout: 45000 });
 await page.waitForLoadState("domcontentloaded").catch(() => {});
-await sleep(800);
+await sleep(600);
+try {
+  const winInfo = await task.cdp("Browser.getWindowForTarget", { targetId: page.targetId });
+  if (winInfo && typeof winInfo.windowId === "number") {
+    await task.cdp("Browser.setWindowBounds", {
+      windowId: winInfo.windowId,
+      bounds: { windowState: "normal" },
+    }).catch(() => {});
+  }
+} catch {}
+await task.cdp("Target.activateTarget", { targetId: page.targetId }).catch(() => {});
+await page.cdp("Page.bringToFront").catch(() => {});
 await task.handOff();
-await page.bringToFront().catch(() => {});
+await task.cdp("Target.activateTarget", { targetId: page.targetId }).catch(() => {});
 await page.cdp("Page.bringToFront").catch(() => {});
 await page.evaluate(() => window.focus()).catch(() => {});
 emitResult({
@@ -781,10 +792,21 @@ const curUrl = await page.evaluate(() => location.href);
 if (!matchesHost(curUrl)) {
   await page.goto(${JSON.stringify(targetUrl)}, { timeout: 45000 });
   await page.waitForLoadState("domcontentloaded");
-  await sleep(1000);
+  await sleep(800);
 }
+try {
+  const winInfo = await task.cdp("Browser.getWindowForTarget", { targetId: page.targetId });
+  if (winInfo && typeof winInfo.windowId === "number") {
+    await task.cdp("Browser.setWindowBounds", {
+      windowId: winInfo.windowId,
+      bounds: { windowState: "normal" },
+    }).catch(() => {});
+  }
+} catch {}
+await task.cdp("Target.activateTarget", { targetId: page.targetId }).catch(() => {});
+await page.cdp("Page.bringToFront").catch(() => {});
 await task.handOff();
-await page.bringToFront().catch(() => {});
+await task.cdp("Target.activateTarget", { targetId: page.targetId }).catch(() => {});
 await page.cdp("Page.bringToFront").catch(() => {});
 await page.evaluate(() => window.focus()).catch(() => {});
 emitResult({
@@ -796,6 +818,11 @@ emitResult({
 }
 `,
     );
+
+    if (process.platform === 'win32') {
+      // Wake ego lite from Windows system tray before running the script if no visible window exists
+      await bringEgoBrowserToFront(customEgoPath);
+    }
 
     const res = await this.runner.runScript<BrowserStepOutput>(script, {
       customPath: customEgoPath,
@@ -809,7 +836,7 @@ emitResult({
         }),
     });
 
-    await bringEgoBrowserToFront();
+    await bringEgoBrowserToFront(customEgoPath);
     return res.data?.taskSpaceId ?? spaceId ?? null;
   }
 

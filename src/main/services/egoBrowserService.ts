@@ -193,7 +193,7 @@ export class EgoBrowserRunner {
   }
 }
 
-export async function bringEgoBrowserToFront(): Promise<void> {
+export async function bringEgoBrowserToFront(customEgoPath?: string): Promise<void> {
   try {
     if (process.platform === 'darwin') {
       await execFileAsync('open', ['-a', 'ego lite']).catch(async () => {
@@ -205,9 +205,11 @@ export async function bringEgoBrowserToFront(): Promise<void> {
       return;
     }
     if (process.platform === 'win32') {
+      const resolvedBin = await resolveEgoBrowserPath(customEgoPath).catch(() => null);
+      const binDir = resolvedBin ? path.dirname(resolvedBin).replace(/'/g, "''") : '';
       const ps = [
         '$sig = "[DllImport(\\"user32.dll\\")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow); [DllImport(\\"user32.dll\\")] public static extern bool IsIconic(IntPtr hWnd); [DllImport(\\"user32.dll\\")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags); [DllImport(\\"user32.dll\\")] public static extern bool SetForegroundWindow(IntPtr hWnd); [DllImport(\\"user32.dll\\")] public static extern bool BringWindowToTop(IntPtr hWnd); [DllImport(\\"user32.dll\\")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);";',
-        '$u = Add-Type -MemberDefinition $sig -Name "WinFocus4" -Namespace "FlowCut" -PassThru;',
+        '$u = Add-Type -MemberDefinition $sig -Name "WinFocus5" -Namespace "FlowCut" -PassThru;',
         'function Find-EgoWin {',
         '  $procs = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -ne "" -and $_.ProcessName -notmatch "IyagiSaem" };',
         '  $w = $procs | Where-Object { $_.MainWindowTitle -match "Account|Google|로그인|Sign in|Gemini|Flow|ChatGPT" -and $_.ProcessName -match "ego|chrome|chromium|msedge|browser" } | Select-Object -First 1;',
@@ -216,19 +218,37 @@ export async function bringEgoBrowserToFront(): Promise<void> {
         '}',
         '$p = Find-EgoWin;',
         'if (-not $p) {',
-        '  $guiExe = (Get-Process | Where-Object { $_.ProcessName -match "ego" -and $_.Path -and $_.Path -notmatch "ego-browser\\.exe$" } | Select-Object -First 1).Path;',
+        '  $guiExe = $null;',
+        '  try {',
+        '    $cim = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -and ($_.Name -match "ego" -or $_.ExecutablePath -match "ego") -and $_.Name -notmatch "ego-browser|IyagiSaem|crashpad|update|uninstall" } | Select-Object -First 1;',
+        '    if ($cim) { $guiExe = $cim.ExecutablePath; }',
+        '  } catch {}',
+        `  $binDir = '${binDir}';`,
+        '  if (-not $guiExe -and $binDir -and (Test-Path $binDir)) {',
+        '    $parentDir = Split-Path -Parent $binDir;',
+        '    foreach ($d in @($binDir, $parentDir)) {',
+        '      if ($d -and (Test-Path $d)) {',
+        '        $found = Get-ChildItem -Path $d -Filter "*.exe" -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "ego" -and $_.Name -notmatch "ego-browser|uninstall|update|elevate" } | Select-Object -First 1;',
+        '        if ($found) { $guiExe = $found.FullName; break; }',
+        '      }',
+        '    }',
+        '  }',
         '  if (-not $guiExe) {',
-        '    $cands = @(',
-        '      "$env:LOCALAPPDATA\\Programs\\ego lite\\ego lite.exe",',
-        '      "$env:LOCALAPPDATA\\Programs\\ego-lite\\ego-lite.exe",',
-        '      "$env:LOCALAPPDATA\\ego-lite\\ego-lite.exe",',
-        '      "$env:LOCALAPPDATA\\ego-browser\\ego lite.exe"',
-        '    );',
+        '    $sh = New-Object -ComObject WScript.Shell;',
+        '    foreach ($sm in @("$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs", "$env:ProgramData\\Microsoft\\Windows\\Start Menu\\Programs")) {',
+        '      if (Test-Path $sm) {',
+        '        $lnk = Get-ChildItem -Path $sm -Recurse -Filter "*ego*.lnk" -ErrorAction SilentlyContinue | Select-Object -First 1;',
+        '        if ($lnk) { $tp = $sh.CreateShortcut($lnk.FullName).TargetPath; if ($tp -and (Test-Path $tp)) { $guiExe = $tp; break; } }',
+        '      }',
+        '    }',
+        '  }',
+        '  if (-not $guiExe) {',
+        '    $cands = @("$env:LOCALAPPDATA\\Programs\\ego lite\\ego lite.exe", "$env:LOCALAPPDATA\\Programs\\ego-lite\\ego-lite.exe", "$env:LOCALAPPDATA\\ego-lite\\ego-lite.exe", "$env:LOCALAPPDATA\\ego-browser\\ego lite.exe", "C:\\Program Files\\ego lite\\ego lite.exe");',
         '    $guiExe = $cands | Where-Object { Test-Path $_ } | Select-Object -First 1;',
         '  }',
         '  if ($guiExe) {',
         '    Start-Process -FilePath $guiExe;',
-        '    for ($i = 0; $i -lt 10; $i++) { Start-Sleep -Milliseconds 200; $p = Find-EgoWin; if ($p) { break; } }',
+        '    for ($i = 0; $i -lt 15; $i++) { Start-Sleep -Milliseconds 200; $p = Find-EgoWin; if ($p) { break; } }',
         '  }',
         '}',
         'if ($p) {',

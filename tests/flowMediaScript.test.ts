@@ -161,6 +161,8 @@ describe('Google Flow media generation script', () => {
     expect(clearIdx).toBeGreaterThan(-1);
     expect(chooserIdx).toBeGreaterThan(clearIdx);
     expect(captured).toContain('await task.handOff()');
+    expect(captured).toContain('Target.activateTarget');
+    expect(captured).toContain('Browser.setWindowBounds');
     expect(captured).toContain('Page.bringToFront');
   });
 
