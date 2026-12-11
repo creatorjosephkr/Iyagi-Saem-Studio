@@ -1,0 +1,32 @@
+appId: com.iyagisaem.studio
+productName: Iyagi Saem Studio
+executableName: IyagiSaemStudio
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**/*
+  - package.json
+mac:
+  icon: build/icon.icns
+  category: public.app-category.video
+  artifactName: iyagi-saem-studio-${version}-macOS-${arch}.${ext}
+  extendInfo:
+    CFBundleDisplayName: 이야기샘 스튜디오
+    LSHasLocalizedDisplayName: true
+  target:
+    - dmg
+dmg:
+  title: Iyagi Saem Studio ${version}
+win:
+  icon: build/icon.ico
+  artifactName: iyagi-saem-studio-${version}-windows.${ext}
+  target:
+    - target: nsis
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  shortcutName: 이야기샘 스튜디오
+  uninstallDisplayName: 이야기샘 스튜디오 (Iyagi Saem Studio)

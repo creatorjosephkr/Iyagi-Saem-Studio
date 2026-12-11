@@ -1,0 +1,3728 @@
+import { clipboard } from 'electron';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { WEB_AI_PROVIDERS } from '../../shared/presets';
+import { buildAssetFilename } from '../../shared/projectUtils';
+import type {
+  ContentPlan,
+  FlowGenerationConfig,
+  FlowJobEvent,
+  FlowSelectorConfig,
+  ImageGenerationProvider,
+  ProjectData,
+  VideoGenerationProvider,
+  WebAiProvider,
+} from '../../shared/types';
+import { EgoBrowserRunner } from './egoBrowserService';
+import { convertImageToKenBurnsClip, probeMedia } from './ffmpegService';
+import {
+  type PlanGenerationInput,
+  generateImageWithGeminiApi,
+  parsePlanJsonFromText,
+} from './geminiService';
+
+export const FLOW_ACTIVITY_BLOCK_MESSAGE =
+  'Google Flow에서 연속 생성 시도로 인해 생성이 거부되었으나 안심하시고 잠시 후 다시 시도하여 보세요.';
+
+export interface BrowserStepOutput {
+  status: 'ok' | 'needs_user_action' | 'failed';
+  taskSpaceId: number;
+  message: string;
+  savedPath?: string;
+  rawText?: string;
+  useClipboard?: boolean;
+  flowProjectUrl?: string;
+  errorCode?: 'flow_activity_blocked';
+}
+
+function getSpaceTitle(provider: WebAiProvider): string {
+  switch (provider) {
+    case 'chatgpt':
+      return '이야기샘 스튜디오 — ChatGPT';
+    case 'gemini-web':
+      return '이야기샘 스튜디오 — Gemini 웹';
+    case 'google-flow':
+      return '이야기샘 스튜디오 — Google Flow';
+  }
+}
+
+export function resolveProviderTaskSpaceId(
+  project: ProjectData,
+  provider: WebAiProvider,
+): number | null {
+  const fromMap = project.providerTaskSpaceIds?.[provider];
+  if (typeof fromMap === 'number') return fromMap;
+  if (provider === 'google-flow' && typeof project.flowTaskSpaceId === 'number') {
+    return project.flowTaskSpaceId;
+  }
+  return null;
+}
+
+/** Allowed host substrings for each web AI provider. */
+export function getProviderHostHints(provider: WebAiProvider): string[] {
+  switch (provider) {
+    case 'chatgpt':
+      return ['chatgpt.com'];
+    case 'gemini-web':
+      return ['gemini.google.com'];
+    case 'google-flow':
+      return ['flow.google.com', 'labs.google'];
+  }
+}
+
+/** Upgrade Google Flow grid thumbnail URLs (=s512-rw) to full-resolution original (=s0). */
+export function upgradeFlowMediaUrl(url: string): string {
+  if (!url || !url.includes('flow.google.com/asb/')) return url;
+  return url.replace(/=s\d+[^/?#]*$/i, '=s0');
+}
+
+/** Check whether a URL belongs to the expected web AI provider domain. */
+export function matchesProviderUrl(url: string, provider: WebAiProvider): boolean {
+  const lower = (url || '').toLowerCase();
+  return getProviderHostHints(provider).some((hint) => lower.includes(hint));
+}
+
+const WEB_AI_ERROR_PATTERN_SRC =
+  "오류가 발생|문제가 발생|다시 시도해|처리할 수 없|도와드릴 수 없|요청을 완료할 수 없|응답을 생성할 수 없|Something went wrong|There was an error|unable to process|can't help with|couldn't complete|usage limit|한도에 도달";
+const WEB_AI_ERROR_REGEX = new RegExp(WEB_AI_ERROR_PATTERN_SRC, 'i');
+
+export function isWebAiErrorResponse(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (trimmed.includes('"scenes"') && trimmed.includes('{') && trimmed.includes('}')) {
+    return false;
+  }
+  return WEB_AI_ERROR_REGEX.test(trimmed);
+}
+
+export function classifyBrowserError(msg: string): {
+  isUserAction: boolean;
+  friendlyMessage: string;
+} {
+  const isControlOrPermission =
+    /permission prompt|user now controls|Wait for the user|takeOverTaskSpace|delegated to user|ownership/i.test(
+      msg,
+    );
+  if (!isControlOrPermission) {
+    return { isUserAction: false, friendlyMessage: msg };
+  }
+
+  if (/notification/i.test(msg)) {
+    return {
+      isUserAction: true,
+      friendlyMessage:
+        'Ego 브라우저 상단에 "알림 권한" 팝업이 떴습니다. 브라우저 창에서 [차단] 또는 [허용]을 누른 뒤 아래 [확인 완료] 버튼을 눌러주세요.',
+    };
+  }
+
+  return {
+    isUserAction: true,
+    friendlyMessage:
+      `Ego 브라우저 창에서 사용자 확인(권한 팝업·로그인 등)이 필요합니다. 브라우저에서 확인을 마친 뒤 [완료 후 계속하기]를 눌러주세요. (상세: ${msg.slice(0, 140)})`,
+  };
+}
+
+export function mapImageProviderToWeb(
+  provider: ImageGenerationProvider,
+): WebAiProvider | null {
+  switch (provider) {
+    case 'browser-chatgpt':
+      return 'chatgpt';
+    case 'browser-gemini':
+      return 'gemini-web';
+    case 'browser-flow':
+      return 'google-flow';
+    case 'gemini-api':
+      return null;
+  }
+}
+
+export function mapVideoProviderToWeb(
+  provider: VideoGenerationProvider,
+): WebAiProvider | null {
+  switch (provider) {
+    case 'browser-flow':
+      return 'google-flow';
+    case 'browser-gemini':
+      return 'gemini-web';
+    case 'ken-burns-local':
+      return null;
+  }
+}
+
+export class WebAiBrowserService {
+  private runner = new EgoBrowserRunner();
+  private cancelled = false;
+
+  cancel(): void {
+    this.cancelled = true;
+    this.runner.cancelActive();
+  }
+
+  private buildGuardedScript(
+    provider: WebAiProvider,
+    spaceId: number | null | undefined,
+    resumeFromUser: boolean,
+    body: string,
+  ): string {
+    return `
+const SPACE_ID = ${spaceId ?? 'null'};
+const RESUME_FROM_USER = ${resumeFromUser ? 'true' : 'false'};
+const SPACE_TITLE = ${JSON.stringify(getSpaceTitle(provider))};
+const HOST_HINTS = ${JSON.stringify(getProviderHostHints(provider))};
+const matchesHost = (u) => {
+  const lower = (u || "").toLowerCase();
+  return HOST_HINTS.some((h) => lower.includes(h));
+};
+const IS_FLOW_PROVIDER = ${provider === 'google-flow' ? 'true' : 'false'};
+const emitResult = (obj) => console.log("__FLOWCUT_RESULT__:" + JSON.stringify(obj));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let activeSpaceId = SPACE_ID;
+let task = null;
+let page = null;
+const finishKeepPage = async () => {
+  if (task && page) {
+    try {
+      await task.finish({ keep: [page.label] });
+    } catch {}
+  }
+};
+
+try {
+  const spaces = await listTaskSpaces();
+  const entry =
+    (SPACE_ID !== null ? spaces.find((s) => s.id === SPACE_ID) : undefined) ??
+    spaces.find((s) => s.name === SPACE_TITLE);
+  if (entry) activeSpaceId = entry.id;
+
+  if (!entry) {
+    task = await taskSpace(SPACE_TITLE);
+  } else if (entry.ownership === "user") {
+    task = await claimTaskSpace(entry.id);
+  } else if (entry.ownership === "agentDelegatedToUser") {
+    task = await takeOverTaskSpace(entry.id);
+  } else {
+    task = await taskSpace(entry.id);
+  }
+  activeSpaceId = task.spaceId;
+
+  const existingPages = await task.pages();
+  const tabs = await task.tabs();
+  if (tabs.length > 0) {
+    const isRealTab = (t) => Boolean(t.url) && !t.url.startsWith("chrome://newtab") && t.url !== "about:blank";
+    const preferredTab =
+      (IS_FLOW_PROVIDER
+        ? tabs.find((t) => t.active && matchesHost(t.url) && (t.url || "").includes("/project/")) ??
+          tabs.find((t) => matchesHost(t.url) && (t.url || "").includes("/project/"))
+        : undefined) ??
+      tabs.find((t) => t.active && matchesHost(t.url)) ??
+      tabs.find((t) => matchesHost(t.url)) ??
+      tabs.find((t) => t.active && isRealTab(t)) ??
+      tabs[0];
+    page = preferredTab.label
+      ? task.page(preferredTab.label)
+      : await task.adopt(preferredTab.page);
+  }
+  if (!page) {
+    page = existingPages[0] ?? (await task.newPage());
+  }
+
+${body}
+} catch (err) {
+  const rawMsg = err instanceof Error ? err.message : String(err);
+  const isControlOrPermission = /permission prompt|user now controls|Wait for the user|takeOverTaskSpace|delegated to user|ownership/i.test(rawMsg);
+  if (isControlOrPermission) {
+    console.log("[flowcut-control-or-permission]", rawMsg);
+    let caughtFlowProjectUrl = undefined;
+    if (IS_FLOW_PROVIDER && page) {
+      try {
+        const u = await page.evaluate(() =>
+          location.href.includes("/project/")
+            ? location.href.replace(/\\/edit\\/.*$/, "").replace(/[?#].*$/, "")
+            : ""
+        );
+        if (u) caughtFlowProjectUrl = u;
+      } catch {}
+    }
+    await finishKeepPage();
+    const isNotif = /notification/i.test(rawMsg);
+    const shortDetail = rawMsg.replace(/\\s+/g, " ").trim().slice(0, 140);
+    emitResult({
+      status: "needs_user_action",
+      taskSpaceId: activeSpaceId ?? 0,
+      flowProjectUrl: caughtFlowProjectUrl,
+      message: isNotif
+        ? 'Ego 브라우저 상단에 "알림 권한" 팝업이 떴습니다. 브라우저 창에서 [차단] 또는 [허용]을 누른 뒤 아래 [확인 완료] 버튼을 눌러주세요.'
+        : 'Ego 브라우저 창에서 사용자 확인(권한 팝업·로그인 등)이 필요합니다. 브라우저에서 확인을 마친 뒤 아래 [확인 완료] 버튼을 눌러주세요. (상세: ' + shortDetail + ')'
+    });
+  } else {
+    await finishKeepPage();
+    emitResult({
+      status: "failed",
+      taskSpaceId: activeSpaceId ?? 0,
+      message: rawMsg
+    });
+  }
+}
+`;
+  }
+
+  private buildAuthCheckSnippet(provider: WebAiProvider, flowUrl?: string): string {
+    const targetUrl =
+      provider === 'google-flow'
+        ? flowUrl || WEB_AI_PROVIDERS['google-flow'].url
+        : WEB_AI_PROVIDERS[provider].url;
+
+    const captchaHelperSnippet = `
+  const isNodeVisibleAndInView = (el) => {
+    let cur = el;
+    while (cur && cur.nodeType === 1) {
+      const st = getComputedStyle(cur);
+      if (st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity || "1") === 0) {
+        return false;
+      }
+      if (cur === document.body) break;
+      cur = cur.parentElement;
+    }
+    const r = el.getBoundingClientRect();
+    return (
+      r.width >= 60 &&
+      r.height >= 60 &&
+      r.right > 0 &&
+      r.bottom > 0 &&
+      r.left < window.innerWidth &&
+      r.top < window.innerHeight
+    );
+  };
+  const hasVisibleCaptchaChallenge = () => {
+    const cfChallenge = document.querySelector("#challenge-running");
+    if (cfChallenge && isNodeVisibleAndInView(cfChallenge)) return true;
+    const frames = [...document.querySelectorAll('iframe[src*="recaptcha"], iframe[src*="turnstile"], iframe[src*="hcaptcha"]')];
+    return frames.some((el) => {
+      const src = (el.getAttribute("src") || "").toLowerCase();
+      if (src.includes("size=invisible") || el.closest(".grecaptcha-badge")) return false;
+      if (!isNodeVisibleAndInView(el)) return false;
+      const r = el.getBoundingClientRect();
+      if (src.includes("recaptcha") && src.includes("/anchor") && r.height < 100) return false;
+      return true;
+    });
+  };`;
+
+    const authEvalBody =
+      provider === 'chatgpt'
+        ? `
+  ${captchaHelperSnippet}
+  const href = location.href;
+  const text = document.body?.innerText || "";
+  const isAuthPage = href.includes("auth.openai.com") || href.includes("/auth/login");
+  const hasPromptBox = Boolean(document.querySelector('#prompt-textarea, textarea, [contenteditable="true"]'));
+  const hasLoginBtn = /Log in|Sign up|로그인|회원가입/i.test(text) && !hasPromptBox;
+  const hasCaptcha = hasVisibleCaptchaChallenge();
+  return { isAuthPage, hasLoginBtn, hasCaptcha, href };`
+        : provider === 'gemini-web'
+          ? `
+  ${captchaHelperSnippet}
+  const href = location.href;
+  const text = document.body?.innerText || "";
+  const isAuthPage = href.includes("accounts.google.com") || href.includes("consent.google.com");
+  const hasPromptBox = Boolean(document.querySelector('rich-textarea .ql-editor, [role="textbox"][contenteditable="true"], textarea'));
+  const hasLoginBtn = /Sign in|로그인/i.test(text) && !hasPromptBox;
+  const hasCaptcha = hasVisibleCaptchaChallenge();
+  return { isAuthPage, hasLoginBtn, hasCaptcha, href };`
+          : `
+  ${captchaHelperSnippet}
+  const href = location.href;
+  const text = document.body?.innerText || "";
+  const isAuthPage = href.includes("accounts.google.com") || href.includes("signin");
+  const isProjectUrl = href.includes("/project/");
+  const isVis = (el) => {
+    const st = getComputedStyle(el);
+    if (st.display === "none" || st.visibility === "hidden" || st.opacity === "0") return false;
+    const r = el.getBoundingClientRect();
+    return r.width >= 20 && r.height >= 12;
+  };
+  const hasVisiblePrompt = [...document.querySelectorAll('.ProseMirror, textarea, [contenteditable="true"], [role="textbox"]')].some(isVis);
+  const hasNewProjBtn = [...document.querySelectorAll('button, a, [role="button"]')].some((el) => {
+    if (!isVis(el)) return false;
+    const t = ((el.innerText || "") + " " + (el.getAttribute("aria-label") || "")).trim();
+    return /새 프로젝트|New project|프로젝트 만들기|Create project/i.test(t);
+  });
+  const hasLoginBtn = /Sign in|로그인|Get started/i.test(text) && !isProjectUrl && !hasVisiblePrompt && !hasNewProjBtn;
+  const hasCaptcha = hasVisibleCaptchaChallenge();
+  return { isAuthPage, hasLoginBtn, hasCaptcha, href };`;
+
+    const handoffMessage =
+      provider === 'chatgpt'
+        ? 'Ego 브라우저에서 ChatGPT 무료 계정 로그인(또는 보안 확인)을 완료한 뒤 [완료 후 계속하기]를 눌러주세요.'
+        : provider === 'gemini-web'
+          ? 'Ego 브라우저에서 Google 계정 로그인을 완료해 Gemini 화면이 보이면 [완료 후 계속하기]를 눌러주세요.'
+          : 'Ego 브라우저에서 Google Flow 로그인(또는 보안 확인)을 완료한 뒤 [완료 후 계속하기]를 눌러주세요.';
+
+    return `
+const currentUrl = await page.evaluate(() => location.href);
+if (!matchesHost(currentUrl)) {
+  await page.goto(${JSON.stringify(targetUrl)}, { timeout: 45000 });
+  await page.waitForLoadState("domcontentloaded");
+  await sleep(1500);
+}
+const authState = await page.evaluate(() => {
+  ${authEvalBody}
+});
+if (authState.isAuthPage || authState.hasLoginBtn || authState.hasCaptcha) {
+  await task.handOff();
+  emitResult({
+    status: "needs_user_action",
+    taskSpaceId: task.spaceId,
+    message: ${JSON.stringify(handoffMessage)}
+  });
+  return;
+}
+`;
+  }
+
+  private buildDownloadHelpersSnippet(downloadButtonSelectors: string): string {
+    return `
+const tryClickAny = async (selectorList, label) => {
+  for (const sel of selectorList.split(",").map((s) => s.trim()).filter(Boolean)) {
+    try {
+      await page.click(sel, { label, timeout: 3000 });
+      return true;
+    } catch {
+      // try next
+    }
+  }
+  return false;
+};
+
+const downloadAssetToPath = async (mediaUrl, outputPath, allowDownloadButtonClick) => {
+  const fs = await import("node:fs/promises");
+  let downloaded = false;
+
+  const isValidSavedAsset = async (filePath) => {
+    const st = await fs.stat(filePath).catch(() => null);
+    if (!st || st.size <= 1024) return false;
+    try {
+      const fh = await fs.open(filePath, "r");
+      const buf = Buffer.alloc(64);
+      const { bytesRead } = await fh.read(buf, 0, 64, 0);
+      await fh.close();
+      const head = buf.subarray(0, bytesRead).toString("utf8").trimStart().toLowerCase();
+      if (head.startsWith("<!doctype") || head.startsWith("<html")) return false;
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  // Step 1: Direct URL download first (upgrading Flow grid =s512-rw thumbnails to full-res =s0)
+  if (mediaUrl) {
+    if (mediaUrl.startsWith("data:")) {
+      const idx = mediaUrl.indexOf(",");
+      if (idx !== -1) {
+        const b64 = mediaUrl.slice(idx + 1);
+        await fs.writeFile(outputPath, Buffer.from(b64, "base64"));
+        downloaded = await isValidSavedAsset(outputPath);
+      }
+    } else if (mediaUrl.startsWith("blob:")) {
+      try {
+        const b64 = await page.evaluate(async (blobUrl) => {
+          const res = await fetch(blobUrl);
+          const buf = await res.arrayBuffer();
+          const bytes = new Uint8Array(buf);
+          let binary = "";
+          const chunk = 0x8000;
+          for (let i = 0; i < bytes.length; i += chunk) {
+            binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+          }
+          return btoa(binary);
+        }, mediaUrl);
+        await fs.writeFile(outputPath, Buffer.from(b64, "base64"));
+        downloaded = await isValidSavedAsset(outputPath);
+      } catch {}
+    } else {
+      const upgraded = mediaUrl.includes("flow.google.com/asb/")
+        ? mediaUrl.replace(/=s\\d+[^/?#]*$/i, "=s0")
+        : mediaUrl;
+      const urlCandidates = upgraded !== mediaUrl ? [upgraded, mediaUrl] : [mediaUrl];
+
+      for (const candidateUrl of urlCandidates) {
+        try {
+          const fetchRes = await page.fetch(candidateUrl, { saveAs: outputPath, timeout: 60000 }).catch(() => null);
+          if (fetchRes && fetchRes.ok !== false && (await isValidSavedAsset(outputPath))) {
+            downloaded = true;
+            break;
+          }
+        } catch {}
+
+        // Fallback: Node fetch for public/signed CDN URLs blocked by page CORS
+        try {
+          const resp = await fetch(candidateUrl);
+          if (resp.ok) {
+            const arr = await resp.arrayBuffer();
+            await fs.writeFile(outputPath, Buffer.from(arr));
+            if (await isValidSavedAsset(outputPath)) {
+              downloaded = true;
+              break;
+            }
+          }
+        } catch {}
+      }
+    }
+  }
+
+  // Step 2: Only arm waitForEvent("download") when a visible download button actually exists
+  if (!downloaded && allowDownloadButtonClick) {
+    try {
+      const dlSel = await page.evaluate((configuredList) => {
+        document.querySelectorAll("[data-flowcut-dl-btn]").forEach((el) => el.removeAttribute("data-flowcut-dl-btn"));
+        const isVis = (el) => {
+          const st = getComputedStyle(el);
+          if (st.display === "none" || st.visibility === "hidden" || st.opacity === "0") return false;
+          const r = el.getBoundingClientRect();
+          return r.width >= 8 && r.height >= 8;
+        };
+        const els = [...document.querySelectorAll('a[download], button, a')].filter(isVis);
+        for (let i = els.length - 1; i >= 0; i--) {
+          const el = els[i];
+          const label = ((el.innerText || "") + " " + (el.getAttribute("aria-label") || "") + " " + (el.getAttribute("title") || "")).trim();
+          if (el.hasAttribute("download") || /Download|다운로드/i.test(label)) {
+            el.setAttribute("data-flowcut-dl-btn", "1");
+            return '[data-flowcut-dl-btn="1"]';
+          }
+        }
+        for (const sel of configuredList.split(",").map((s) => s.trim()).filter(Boolean)) {
+          try {
+            const match = [...document.querySelectorAll(sel)].find(isVis);
+            if (match) {
+              match.setAttribute("data-flowcut-dl-btn", "1");
+              return '[data-flowcut-dl-btn="1"]';
+            }
+          } catch {}
+        }
+        return "";
+      }, ${JSON.stringify(downloadButtonSelectors)});
+
+      if (dlSel) {
+        const downloadPromise = page.waitForEvent("download", { timeout: 12000 }).catch(() => null);
+        const clickedDl = await page.click(dlSel, { label: "download generated asset", timeout: 3000 }).then(() => true).catch(() => false);
+        if (clickedDl) {
+          const dl = await downloadPromise;
+          if (dl) {
+            await dl.saveAs(outputPath);
+            downloaded = await isValidSavedAsset(outputPath);
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  return downloaded;
+};
+
+const downloadFlowVideoViaEditMenu = async (outputPath) => {
+  const fs = await import("node:fs/promises");
+  const isValidSavedVideo = async (filePath) => {
+    const st = await fs.stat(filePath).catch(() => null);
+    if (!st || st.size <= 1024) return false;
+    try {
+      const fh = await fs.open(filePath, "r");
+      const buf = Buffer.alloc(64);
+      const { bytesRead } = await fh.read(buf, 0, 64, 0);
+      await fh.close();
+      const head = buf.subarray(0, bytesRead).toString("utf8").trimStart().toLowerCase();
+      return !head.startsWith("<!doctype") && !head.startsWith("<html");
+    } catch {
+      return false;
+    }
+  };
+
+  try {
+    const dlBtnSel = await page.evaluate(() => {
+      document.querySelectorAll("[data-flowcut-vdl-btn]").forEach((el) => el.removeAttribute("data-flowcut-vdl-btn"));
+      const btns = [...document.querySelectorAll('button[aria-label="미디어 다운로드"], button[aria-label*="다운로드"], button[aria-label*="Download"]')].filter((el) => {
+        const st = getComputedStyle(el);
+        const r = el.getBoundingClientRect();
+        return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0" && r.width >= 8 && r.height >= 8;
+      });
+      if (btns.length === 0) return "";
+      btns[0].setAttribute("data-flowcut-vdl-btn", "1");
+      return '[data-flowcut-vdl-btn="1"]';
+    });
+    if (!dlBtnSel) return false;
+
+    await page.click(dlBtnSel, { label: "open Flow video download menu", timeout: 4000 });
+    await sleep(800);
+
+    const optSel = await page.evaluate(() => {
+      document.querySelectorAll("[data-flowcut-vdl-opt]").forEach((el) => el.removeAttribute("data-flowcut-vdl-opt"));
+      const items = [...document.querySelectorAll('[role="menuitem"], [role="option"]')].filter((el) => {
+        const st = getComputedStyle(el);
+        const r = el.getBoundingClientRect();
+        return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0" && r.width >= 8 && r.height >= 8;
+      });
+      const nonGif = items.filter((el) => !/gif/i.test(el.innerText || ""));
+      const preferred =
+        nonGif.find((el) => /720p|원본\\s*크기|original/i.test(el.innerText || "")) ||
+        nonGif[0] ||
+        items[0];
+      if (!preferred) return "";
+      preferred.setAttribute("data-flowcut-vdl-opt", "1");
+      return '[data-flowcut-vdl-opt="1"]';
+    });
+    if (!optSel) {
+      await page.keyboard.press("Escape").catch(() => {});
+      return false;
+    }
+
+    const dlPromise = page.waitForEvent("download", { timeout: 30000 }).catch(() => null);
+    await page.click(optSel, { label: "download 720p original Flow MP4", timeout: 4000 });
+    const dl = await dlPromise;
+    if (!dl) return false;
+    await dl.saveAs(outputPath);
+    return await isValidSavedVideo(outputPath);
+  } catch {
+    return false;
+  }
+};
+`;
+  }
+
+  private getPromptSelectors(provider: WebAiProvider, flowSelectors?: FlowSelectorConfig): string[] {
+    if (provider === 'chatgpt') {
+      return ['#prompt-textarea', 'textarea[data-id]', '[contenteditable="true"]'];
+    }
+    if (provider === 'gemini-web') {
+      return [
+        'rich-textarea .ql-editor',
+        '[role="textbox"][contenteditable="true"]',
+        'textarea',
+        '[contenteditable="true"]',
+      ];
+    }
+    return (flowSelectors?.promptTextarea || 'textarea, [contenteditable="true"]')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+
+  private getSubmitButtonSelectors(
+    provider: WebAiProvider,
+    flowSelectors?: FlowSelectorConfig,
+  ): string {
+    if (provider === 'chatgpt') {
+      return 'button[data-testid="send-button"], button[aria-label*="Send"], button[aria-label*="보내기"]';
+    }
+    if (provider === 'gemini-web') {
+      return 'button[aria-label*="Send"], button[aria-label*="보내기"], button[aria-label*="전송"], button.send-button';
+    }
+    return (
+      flowSelectors?.generateButton ||
+      'button[aria-label*="생성 시작"], button[aria-label*="Generate"], button[type="submit"]'
+    );
+  }
+
+  private getDownloadButtonSelectors(
+    provider: WebAiProvider,
+    flowSelectors?: FlowSelectorConfig,
+  ): string {
+    if (provider === 'chatgpt') {
+      return 'button[aria-label*="Download"], button[aria-label*="다운로드"], a[download]';
+    }
+    if (provider === 'gemini-web') {
+      return 'button[aria-label*="Download"], button[aria-label*="다운로드"], button[data-test-id*="download"], a[download]';
+    }
+    return (
+      flowSelectors?.downloadButton ||
+      'a[download], button[aria-label*="Download"], button[aria-label*="다운로드"]'
+    );
+  }
+
+  async openWorkspace(options: {
+    projectId: string;
+    provider: WebAiProvider;
+    spaceId?: number | null;
+    flowUrl?: string;
+    switchAccount?: boolean;
+    customEgoPath?: string;
+    onEvent: (ev: FlowJobEvent) => void;
+  }): Promise<number | null> {
+    const { projectId, provider, spaceId, flowUrl, switchAccount, customEgoPath, onEvent } = options;
+    const meta = WEB_AI_PROVIDERS[provider];
+    const targetUrl = provider === 'google-flow' && flowUrl ? flowUrl : meta.url;
+    const isGoogleSwitch =
+      Boolean(switchAccount) && (provider === 'google-flow' || provider === 'gemini-web');
+    const accountChooserUrl = isGoogleSwitch
+      ? `https://accounts.google.com/AccountChooser?continue=${encodeURIComponent(targetUrl)}`
+      : '';
+    const switchOrigins =
+      provider === 'google-flow'
+        ? ['https://flow.google.com', 'https://labs.google']
+        : ['https://gemini.google.com'];
+    const switchDomainPattern =
+      provider === 'google-flow'
+        ? '(^|\\.)flow\\.google\\.com$|(^|\\.)labs\\.google$'
+        : '(^|\\.)gemini\\.google\\.com$';
+
+    const script = this.buildGuardedScript(
+      provider,
+      spaceId,
+      false,
+      `
+${
+  isGoogleSwitch
+    ? `
+for (const origin of ${JSON.stringify(switchOrigins)}) {
+  await page.cdp("Storage.clearDataForOrigin", {
+    origin,
+    storageTypes: "cookies,local_storage",
+  }).catch(() => {});
+}
+try {
+  const cookieRes = await page.cdp("Network.getAllCookies");
+  const targetDomainRe = new RegExp(${JSON.stringify(switchDomainPattern)}, "i");
+  const allCookies = Array.isArray(cookieRes?.cookies) ? cookieRes.cookies : [];
+  for (const c of allCookies) {
+    if (c && typeof c.domain === "string" && targetDomainRe.test(c.domain)) {
+      await page.cdp("Network.deleteCookies", {
+        name: c.name,
+        domain: c.domain,
+        path: c.path,
+      }).catch(() => {});
+    }
+  }
+} catch {}
+await page.goto(${JSON.stringify(accountChooserUrl)}, { timeout: 45000 });
+await page.waitForLoadState("domcontentloaded").catch(() => {});
+await sleep(1200);
+await task.finish({ keep: [page.label] });
+emitResult({
+  status: "ok",
+  taskSpaceId: task.spaceId,
+  message: ${JSON.stringify(`${meta.shortName} Google 계정 선택 화면이 열렸습니다. 사용할 계정을 선택해 주세요.`)}
+});
+`
+    : `
+const curUrl = await page.evaluate(() => location.href);
+if (!matchesHost(curUrl)) {
+  await page.goto(${JSON.stringify(targetUrl)}, { timeout: 45000 });
+  await page.waitForLoadState("domcontentloaded");
+  await sleep(1500);
+}
+await task.finish({ keep: [page.label] });
+emitResult({
+  status: "ok",
+  taskSpaceId: task.spaceId,
+  message: ${JSON.stringify(`${meta.shortName} 브라우저가 열렸습니다. 로그인 후 생성 화면을 준비해 주세요.`)}
+});
+`
+}
+`,
+    );
+
+    const res = await this.runner.runScript<BrowserStepOutput>(script, {
+      customPath: customEgoPath,
+      onLog: (line) =>
+        onEvent({
+          projectId,
+          provider,
+          stage: 'idle',
+          status: 'log',
+          message: line,
+        }),
+    });
+
+    return res.data?.taskSpaceId ?? spaceId ?? null;
+  }
+
+  async resumeAfterUserAction(options: {
+    projectId: string;
+    provider: WebAiProvider;
+    spaceId?: number | null;
+    customEgoPath?: string;
+    onEvent: (ev: FlowJobEvent) => void;
+  }): Promise<number | null> {
+    const { projectId, provider, spaceId, customEgoPath, onEvent } = options;
+    const script = this.buildGuardedScript(
+      provider,
+      spaceId,
+      true,
+      `
+emitResult({
+  status: "ok",
+  taskSpaceId: task.spaceId,
+  message: "사용자 로그인 확인 완료"
+});
+`,
+    );
+    const res = await this.runner.runScript<BrowserStepOutput>(script, {
+      customPath: customEgoPath,
+      onLog: (line) =>
+        onEvent({
+          projectId,
+          provider,
+          stage: 'idle',
+          status: 'log',
+          message: line,
+        }),
+    });
+    return res.data?.taskSpaceId ?? spaceId ?? null;
+  }
+
+  private buildPlanExtractionHelpersSnippet(isGeminiWeb: boolean): string {
+    return `
+const readLatestTurnState = async () => {
+  return page.evaluate((geminiMode) => {
+    const extractFullText = (container) => {
+      if (!container) return "";
+      const cmNodes = [...container.querySelectorAll(".cm-content, .cm-editor")];
+      const cmTexts = [];
+      for (const cm of cmNodes) {
+        const docStr =
+          cm?.cmView?.view?.state?.doc?.toString?.() ||
+          cm?.cmTile?.view?.state?.doc?.toString?.() ||
+          cm?.closest?.(".cm-editor")?.cmView?.view?.state?.doc?.toString?.() ||
+          "";
+        if (docStr && docStr.trim()) cmTexts.push(docStr.trim());
+      }
+      if (cmTexts.length > 0) {
+        const jsonMatch = cmTexts.find((t) => t.includes('"scenes"') && t.includes("{"));
+        return jsonMatch || cmTexts[cmTexts.length - 1];
+      }
+      const pres = [...container.querySelectorAll("pre")];
+      for (let i = pres.length - 1; i >= 0; i--) {
+        const pTxt = (pres[i].textContent || pres[i].innerText || "").trim();
+        if (pTxt.includes('"scenes"') && pTxt.includes("{")) return pTxt;
+      }
+      return (container.innerText || container.textContent || "").trim();
+    };
+
+    const hasGlobalStop = Boolean(
+      document.querySelector(
+        'button[data-testid="stop-button"], button[aria-label*="Stop"], button[aria-label*="중지"], mat-icon[fonticon="stop"], .stop-icon'
+      )
+    );
+    if (geminiMode) {
+      const nodes = [...document.querySelectorAll("model-response")];
+      const latest = nodes[nodes.length - 1];
+      if (!latest) return { count: 0, isGenerating: hasGlobalStop, txt: "", hasCodeBlock: false, rawLen: 0 };
+      const msgEl = latest.querySelector("message-content") || latest;
+      const thoughtsEl = latest.querySelector('model-thoughts, [class*="thought"], [data-test-id*="thought"]');
+      const hasLocalSpinner = Boolean(
+        latest.querySelector('mat-progress-bar, mat-spinner, [class*="loading"], [class*="thinking"], .avatar_spinner_animation')
+      );
+      const txt = extractFullText(msgEl);
+      const rawLen = ((msgEl.innerText || msgEl.textContent || "").trim()).length;
+      const hasCodeBlock = Boolean(msgEl.querySelector(".cm-editor, .cm-content, pre, code"));
+      const thoughtsLen = (thoughtsEl ? (thoughtsEl.innerText || thoughtsEl.textContent || "") : "").trim().length;
+      const isGenerating = hasGlobalStop || hasLocalSpinner || (thoughtsLen > 0 && txt.length === 0);
+      return { count: nodes.length, isGenerating, txt, hasCodeBlock, rawLen };
+    }
+
+    const preNodes = [...document.querySelectorAll("main pre, pre")];
+    const cmNodes = [...document.querySelectorAll("main .cm-content, main .cm-editor, .cm-content, .cm-editor")];
+    let mdNodes = [...document.querySelectorAll('[data-message-author-role="assistant"]')];
+    if (mdNodes.length === 0) {
+      mdNodes = [...document.querySelectorAll('main .markdown, main [class*="markdown"], article[data-testid*="conversation-turn"]')];
+    }
+    const count = preNodes.length + mdNodes.length;
+    let txt = "";
+    let rawLen = 0;
+
+    for (let i = preNodes.length - 1; i >= 0; i--) {
+      const pTxt = (preNodes[i].textContent || preNodes[i].innerText || "").trim();
+      if (pTxt.includes('"scenes"') && pTxt.includes("{")) {
+        txt = pTxt;
+        rawLen = pTxt.length;
+        break;
+      }
+    }
+
+    if (!txt && cmNodes.length > 0) {
+      for (let i = cmNodes.length - 1; i >= 0; i--) {
+        const cm = cmNodes[i];
+        const docStr =
+          cm?.cmView?.view?.state?.doc?.toString?.() ||
+          cm?.cmTile?.view?.state?.doc?.toString?.() ||
+          cm?.closest?.(".cm-editor")?.cmView?.view?.state?.doc?.toString?.() ||
+          "";
+        if (docStr && docStr.trim()) {
+          txt = docStr.trim();
+          rawLen = txt.length;
+          break;
+        }
+      }
+    }
+
+    if (!txt) {
+      const fallbackEl = mdNodes[mdNodes.length - 1] || preNodes[preNodes.length - 1];
+      if (fallbackEl) {
+        txt = extractFullText(fallbackEl);
+        rawLen = ((fallbackEl.innerText || fallbackEl.textContent || "").trim()).length;
+      }
+    }
+
+    const hasCodeBlock = preNodes.length > 0 || cmNodes.length > 0;
+    return { count, isGenerating: hasGlobalStop, txt, hasCodeBlock, rawLen };
+  }, ${isGeminiWeb ? 'true' : 'false'});
+};
+
+const clickLatestCodeCopyButton = async () => {
+  try {
+    const sel = await page.evaluate((geminiMode) => {
+      document.querySelectorAll("[data-flowcut-copy-target]").forEach((el) => el.removeAttribute("data-flowcut-copy-target"));
+
+      if (!geminiMode) {
+        const directCodeCopy = [
+          ...document.querySelectorAll(
+            'button[aria-label="코드 복사"], button[aria-label*="코드 복사"], button[aria-label="Copy code"], button[aria-label*="Copy code"]'
+          )
+        ];
+        if (directCodeCopy.length > 0) {
+          directCodeCopy[directCodeCopy.length - 1].setAttribute("data-flowcut-copy-target", "1");
+          return '[data-flowcut-copy-target="1"]';
+        }
+      }
+
+      let nodes = geminiMode
+        ? [...document.querySelectorAll("model-response")]
+        : [...document.querySelectorAll('[data-message-author-role="assistant"], main .markdown, article[data-testid*="conversation-turn"]')];
+      const latest = nodes[nodes.length - 1];
+      if (!latest) {
+        const anyCopy = [...document.querySelectorAll('button[aria-label*="복사"], button[aria-label*="Copy"], button[data-testid*="copy"]')];
+        if (anyCopy.length > 0) {
+          anyCopy[anyCopy.length - 1].setAttribute("data-flowcut-copy-target", "1");
+          return '[data-flowcut-copy-target="1"]';
+        }
+        return "";
+      }
+
+      const codeBlocks = [...latest.querySelectorAll("pre, .cm-editor")];
+      if (codeBlocks.length > 0) {
+        const lastBlock = codeBlocks[codeBlocks.length - 1];
+        let wrapper = lastBlock;
+        for (let up = 0; up < 4 && wrapper && wrapper !== latest; up++) {
+          const explicitCopy = wrapper.querySelector('button[aria-label*="복사"], button[aria-label*="Copy"], button[data-testid*="copy"]');
+          if (explicitCopy) {
+            explicitCopy.setAttribute("data-flowcut-copy-target", "1");
+            return '[data-flowcut-copy-target="1"]';
+          }
+          const btns = [...wrapper.querySelectorAll("button")].filter((b) => {
+            const label = ((b.innerText || "") + " " + (b.getAttribute("aria-label") || "")).trim();
+            return !/실행|run|edit|편집/i.test(label);
+          });
+          if (btns.length > 0) {
+            btns[btns.length - 1].setAttribute("data-flowcut-copy-target", "1");
+            return '[data-flowcut-copy-target="1"]';
+          }
+          wrapper = wrapper.parentElement;
+        }
+      }
+
+      const fallbackCopy = latest.querySelector('button[aria-label*="복사"], button[aria-label*="Copy"], button[data-testid*="copy"]');
+      if (fallbackCopy) {
+        fallbackCopy.setAttribute("data-flowcut-copy-target", "1");
+        return '[data-flowcut-copy-target="1"]';
+      }
+      return "";
+    }, ${isGeminiWeb ? 'true' : 'false'});
+
+    if (sel) {
+      await page.click(sel, { label: "copy generated JSON", timeout: 2500 });
+      await sleep(400);
+      return true;
+    }
+  } catch {}
+  return false;
+};
+`;
+  }
+
+  private resolvePlanFromBrowserOutput(
+    provider: 'chatgpt' | 'gemini-web',
+    data: BrowserStepOutput,
+    input: PlanGenerationInput,
+    sentPromptText?: string,
+  ): {
+    status: 'ok' | 'needs_user_action' | 'failed';
+    plan?: ContentPlan;
+    taskSpaceId: number | null;
+    message: string;
+  } {
+    const clipText = clipboard.readText().trim();
+    const sentTrimmed = (sentPromptText || '').trim();
+    const usableClipboard = clipText && clipText !== sentTrimmed ? clipText : '';
+
+    const candidates: string[] = [];
+    if (data.useClipboard && usableClipboard) candidates.push(usableClipboard);
+    if (data.rawText) candidates.push(data.rawText);
+    if (!data.useClipboard && usableClipboard) candidates.push(usableClipboard);
+
+    let lastErr: unknown = null;
+    for (const cand of candidates) {
+      if (isWebAiErrorResponse(cand)) continue;
+      try {
+        const plan = parsePlanJsonFromText(cand, input);
+        if (plan.scenes.length > 0) {
+          return {
+            status: 'ok',
+            plan,
+            taskSpaceId: data.taskSpaceId,
+            message: `${WEB_AI_PROVIDERS[provider].shortName} 기획안이 생성되었습니다!`,
+          };
+        }
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+
+    if (data.rawText && isWebAiErrorResponse(data.rawText)) {
+      return {
+        status: 'failed',
+        taskSpaceId: data.taskSpaceId,
+        message: `${WEB_AI_PROVIDERS[provider].shortName} 마지막 답변이 오류 안내 메시지입니다. [다시 시도]하거나 다른 무료 AI로 전환해 보세요.`,
+      };
+    }
+
+    return {
+      status: 'failed',
+      taskSpaceId: data.taskSpaceId,
+      message: `기획 JSON 해석 실패: ${lastErr instanceof Error ? lastErr.message : '완전한 JSON 응답을 찾지 못했습니다.'}`,
+    };
+  }
+
+  async generatePlanViaBrowser(options: {
+    projectId: string;
+    provider: 'chatgpt' | 'gemini-web';
+    input: PlanGenerationInput;
+    spaceId?: number | null;
+    customEgoPath?: string;
+    resumeFromUser?: boolean;
+    onEvent: (ev: FlowJobEvent) => void;
+  }): Promise<{
+    status: 'ok' | 'needs_user_action' | 'failed';
+    plan?: ContentPlan;
+    taskSpaceId: number | null;
+    message: string;
+  }> {
+    const { projectId, provider, input, spaceId, customEgoPath, resumeFromUser, onEvent } = options;
+    const isShorts = input.format === 'shorts';
+    const hasExplicitSceneCount = typeof input.sceneCount === 'number' && input.sceneCount > 0;
+    const suggestedScenes =
+      input.sceneCount ?? (isShorts ? Math.max(3, Math.min(5, Math.round(input.targetDurationSec / 6))) : 6);
+    const avgSceneSec = Math.max(3, Math.min(15, Math.round(input.targetDurationSec / suggestedScenes)));
+
+    const hasCustomTone = Boolean(input.tone?.trim());
+    const promptText = [
+      `유튜브 ${isShorts ? '쇼츠(세로 9:16)' : '롱폼(가로 16:9)'} 짧은 영상 대본과 장면 아이디어를 짜주세요.`,
+      `- 주제: ${input.topic}`,
+      `- 전체 길이: 약 ${input.targetDurationSec}초 (${
+        hasExplicitSceneCount
+          ? `장면 정확히 ${suggestedScenes}개, 장면당 평균 약 ${avgSceneSec}초`
+          : `장면 ${suggestedScenes}개 내외, 장면당 4~7초`
+      })`,
+      `- 분위기(톤앤매너): ${
+        hasCustomTone
+          ? input.tone.trim()
+          : '자동 설정 (주제에 가장 잘 어울리는 톤앤매너를 정해 JSON의 tone 필드에 한국어로 작성하고 전체 대본에 반영)'
+      }`,
+      `- 그림 스타일(화풍): ${input.artStyle}`,
+      '',
+      '아래 항목이 들어간 하나의 JSON 코드 블록(```json ... ```)으로 정리해 주세요:',
+      '- titleCandidates: 제목 후보 2개 배열',
+      '- selectedTitle: 대표 제목 문자열',
+      '- tone: 주제에 어울리는 톤앤매너 한 줄 (한국어)',
+      '- hook: 첫 2초 시선 집중 한국어 멘트',
+      '- summary: 영상 전체 한 줄 요약 (한국어)',
+      '- characters: [{ "key": "char1", "name": "캐릭터 이름", "description": "한국어 설명", "visualPrompt": "English visual prompt with art style" }]',
+      `- scenes: ${
+        hasExplicitSceneCount ? `정확히 ${suggestedScenes}개 장면 ` : ''
+      }[{ "title": "장면 제목", "narration": "한국어 내레이션", "cameraMovement": "Gentle zoom in", "durationSec": ${avgSceneSec}, "characterKeys": ["char1"], "imagePrompt": "English scene image prompt with art style", "videoPrompt": "English video motion prompt", "bgmMood": "Warm acoustic" }]`,
+      `  * 중요(음성·영상 길이 일치): 각 장면의 narration은 해당 장면 durationSec 안에 ~0.3초 여유를 두고 TTS가 끝나도록 한국어 공백 제외 초당 약 3.1~3.8자(${Math.max(6, Math.round(avgSceneSec * 3.1))}~${Math.max(10, Math.round(avgSceneSec * 3.8))}자 내외, 간결한 1문장)로 맞춰 작성해 주세요.`,
+      '- thumbnailPlan: { "copyText": "썸네일 큰 글씨", "subText": "보조 글씨", "visualPrompt": "English thumbnail prompt" }',
+      '- youtubeMeta: { "title": "유튜브 제목", "description": "설명글", "tags": ["쇼츠", "이야기"], "categoryId": "24" }',
+    ].join('\n');
+
+    clipboard.writeText(promptText);
+
+    const freshChatUrl = WEB_AI_PROVIDERS[provider].url;
+    const providerName = WEB_AI_PROVIDERS[provider].shortName;
+    const promptSelectors = this.getPromptSelectors(provider);
+    const submitSelectors = this.getSubmitButtonSelectors(provider);
+    const isGeminiWeb = provider === 'gemini-web';
+
+    const script = this.buildGuardedScript(
+      provider,
+      spaceId,
+      Boolean(resumeFromUser),
+      `
+${this.buildAuthCheckSnippet(provider)}
+${this.buildPlanExtractionHelpersSnippet(isGeminiWeb)}
+
+const tryClickAny = async (selectorList, label) => {
+  for (const sel of selectorList.split(",").map((s) => s.trim()).filter(Boolean)) {
+    try {
+      await page.click(sel, { label, timeout: 2500 });
+      return true;
+    } catch {}
+  }
+  return false;
+};
+
+const errorRegex = new RegExp(${JSON.stringify(WEB_AI_ERROR_PATTERN_SRC)}, "i");
+const isCompletePlanJson = (raw) => {
+  const trimmed = (raw || "").trim();
+  if (!trimmed) return false;
+  const fence = /\`\`\`(?:json)?\\s*([\\s\\S]*?)\`\`\`/i.exec(trimmed);
+  const candidate = fence ? fence[1].trim() : trimmed;
+  const first = candidate.indexOf("{");
+  const last = candidate.lastIndexOf("}");
+  if (first === -1 || last <= first) return false;
+  try {
+    const parsed = JSON.parse(candidate.slice(first, last + 1));
+    return Boolean(parsed && Array.isArray(parsed.scenes) && parsed.scenes.length > 0);
+  } catch {
+    return false;
+  }
+};
+const isErrorReply = (txt) => {
+  const t = (txt || "").trim();
+  if (!t || isCompletePlanJson(t)) return false;
+  return errorRegex.test(t);
+};
+
+const startFreshChat = async () => {
+  const hostTarget = ${JSON.stringify(isGeminiWeb ? 'gemini.google.com' : 'chatgpt.com')};
+  const onSite = await page.evaluate((h) => location.href.includes(h), hostTarget);
+  if (onSite) {
+    const newChatSelectors = ${JSON.stringify(
+      isGeminiWeb
+        ? 'a[aria-label*="새 채팅"], button[aria-label*="새 채팅"], a[aria-label*="New chat"], button[aria-label*="New chat"], [data-test-id="new-chat-button"]'
+        : 'a[aria-label*="새 채팅"], button[aria-label*="새 채팅"], a[aria-label*="New chat"], button[aria-label*="New chat"], [data-testid="create-new-chat-button"]',
+    )};
+    const clickedNew = await tryClickAny(newChatSelectors, "start new chat");
+    if (clickedNew) {
+      await sleep(2000);
+      return;
+    }
+  }
+  await page.goto(${JSON.stringify(freshChatUrl)}, { timeout: 45000 });
+  await page.waitForLoadState("load");
+  await sleep(3000);
+};
+
+const trySwitchGeminiFastMode = async () => {
+  if (!${isGeminiWeb ? 'true' : 'false'}) return;
+  try {
+    const modeInfo = await page.evaluate(() => {
+      const btn = document.querySelector('button[data-test-id="bard-mode-menu-button"]');
+      if (!btn) return { found: false, isFast: false };
+      const txt = ((btn.innerText || "") + " " + (btn.getAttribute("aria-label") || "")).trim();
+      return { found: true, isFast: /빠른|Fast|Flash/i.test(txt) };
+    });
+    if (!modeInfo.found || modeInfo.isFast) return;
+    await page.click('button[data-test-id="bard-mode-menu-button"]', { label: "open Gemini mode menu", timeout: 2500 });
+    await sleep(500);
+    const fastSel = await page.evaluate(() => {
+      const items = [...document.querySelectorAll('[role="menuitem"], [role="option"], [role="menuitemradio"], button')];
+      for (const el of items) {
+        const t = ((el.innerText || "") + " " + (el.getAttribute("aria-label") || "")).trim();
+        if (/^(빠른|Fast|Flash)/i.test(t) || /빠른 모드|Fast mode|2\.5 Flash|Flash/i.test(t)) {
+          if (el.getAttribute("data-test-id") === "bard-mode-menu-button") continue;
+          el.setAttribute("data-flowcut-fast-option", "1");
+          return '[data-flowcut-fast-option="1"]';
+        }
+      }
+      return "";
+    });
+    if (fastSel) {
+      await page.click(fastSel, { label: "select Gemini Fast mode", timeout: 2500 });
+      await sleep(500);
+    } else {
+      await page.keyboard.press("Escape");
+      await sleep(300);
+    }
+  } catch {}
+};
+
+// Always start a fresh chat unless resuming from user intervention
+if (!RESUME_FROM_USER) {
+  await startFreshChat();
+  await trySwitchGeminiFastMode();
+}
+
+let finalText = "";
+let sawInlineError = false;
+
+for (let attempt = 0; attempt < 2; attempt++) {
+  if (attempt > 0) {
+    await sleep(3000);
+    await startFreshChat();
+    await trySwitchGeminiFastMode();
+  }
+
+  const initState = await readLatestTurnState();
+  let beforeCount = initState.count;
+  let shouldSendPrompt = true;
+
+  if (attempt === 0 && RESUME_FROM_USER && initState.count > 0) {
+    if (isCompletePlanJson(initState.txt)) {
+      if (!initState.isGenerating) {
+        await finishKeepPage();
+        emitResult({
+          status: "ok",
+          taskSpaceId: activeSpaceId,
+          rawText: initState.txt,
+          message: "웹 AI 기획 생성 완료"
+        });
+        return;
+      }
+      shouldSendPrompt = false;
+      beforeCount = Math.max(0, initState.count - 1);
+    } else if (initState.isGenerating) {
+      shouldSendPrompt = false;
+      beforeCount = Math.max(0, initState.count - 1);
+    }
+  }
+
+  if (shouldSendPrompt) {
+    let filled = false;
+    for (const sel of ${JSON.stringify(promptSelectors)}) {
+      try {
+        await page.click(sel, { label: "focus AI prompt input", timeout: 3000 });
+        await sleep(200);
+        await page.keyboard.paste(${JSON.stringify(promptText)});
+        await sleep(600);
+        const hasText = await page.evaluate((s) => {
+          const el = document.querySelector(s);
+          return Boolean(el && ((el.value || el.innerText || "").trim().length > 10));
+        }, sel);
+        if (hasText) {
+          filled = true;
+          break;
+        }
+      } catch {}
+    }
+
+    if (!filled) {
+      await task.handOff();
+      emitResult({
+        status: "needs_user_action",
+        taskSpaceId: task.spaceId,
+        message: "프롬프트 입력창을 자동으로 찾지 못했습니다. 클립보드에 기획 요청문을 복사해 두었으니 붙여넣기(Ctrl/Cmd+V) 후 전송한 다음 [확인 완료]를 눌러주세요."
+      });
+      return;
+    }
+
+    const clickedSend = await tryClickAny(${JSON.stringify(submitSelectors)}, "send plan prompt");
+    if (!clickedSend) {
+      await page.keyboard.press("Enter");
+    }
+  }
+
+  const startTime = Date.now();
+  const maxWaitMs = 210_000;
+  let lastText = "";
+  let stableSince = 0;
+  let codeStableSince = 0;
+  sawInlineError = false;
+
+  while (Date.now() - startTime < maxWaitMs) {
+    await sleep(1500);
+    const state = await readLatestTurnState();
+
+    if (state.count > beforeCount) {
+      if (!state.isGenerating && isErrorReply(state.txt)) {
+        sawInlineError = true;
+        break;
+      }
+      if (isCompletePlanJson(state.txt)) {
+        if (state.txt === lastText) {
+          if (!stableSince) stableSince = Date.now();
+          const elapsedStable = Date.now() - stableSince;
+          if ((!state.isGenerating && elapsedStable >= 2000) || elapsedStable >= 6000) {
+            finalText = state.txt;
+            break;
+          }
+        } else {
+          lastText = state.txt;
+          stableSince = Date.now();
+        }
+      } else {
+        if (state.txt === lastText && !state.isGenerating && state.hasCodeBlock && state.rawLen > 120) {
+          if (!codeStableSince) codeStableSince = Date.now();
+          if (Date.now() - codeStableSince >= 4000) {
+            const copied = await clickLatestCodeCopyButton();
+            if (copied) {
+              await finishKeepPage();
+              emitResult({
+                status: "ok",
+                taskSpaceId: activeSpaceId,
+                useClipboard: true,
+                rawText: state.txt,
+                message: "웹 AI 기획 생성 완료"
+              });
+              return;
+            }
+          }
+        } else {
+          codeStableSince = 0;
+        }
+        lastText = state.txt;
+        stableSince = 0;
+      }
+    }
+  }
+
+  if (!finalText && !sawInlineError && isCompletePlanJson(lastText)) {
+    finalText = lastText;
+  }
+
+  if (finalText) break;
+  if (!sawInlineError) break;
+}
+
+if (!finalText) {
+  await finishKeepPage();
+  emitResult({
+    status: "failed",
+    taskSpaceId: activeSpaceId,
+    message: sawInlineError
+      ? ${JSON.stringify(`${providerName}에서 요청 처리 오류 또는 응답 거부 메시지가 반환되었습니다. 아래 [ChatGPT 웹으로 바로 시도] 또는 [다시 시도]를 눌러보세요.`)}
+      : "웹 AI 응답 대기 시간(3분 30초)을 초과했거나 완전한 JSON 기획안을 찾지 못했습니다. 브라우저에 답변이 완성되었다면 [브라우저에서 완성된 기획 가져오기]를 눌러보세요."
+  });
+  return;
+}
+
+await finishKeepPage();
+emitResult({
+  status: "ok",
+  taskSpaceId: activeSpaceId,
+  rawText: finalText,
+  message: "웹 AI 기획 생성 완료"
+});
+`,
+    );
+
+    onEvent({
+      projectId,
+      provider,
+      stage: 'plan',
+      status: 'running',
+      message: `${WEB_AI_PROVIDERS[provider].shortName}에서 무료로 영상 기획을 작성 중... (생각이 길어지면 최대 3~4분까지 안전하게 기다립니다)`,
+    });
+
+    const res = await this.runner.runScript<BrowserStepOutput>(script, {
+      customPath: customEgoPath,
+      timeoutMs: 460_000,
+      onLog: (line) =>
+        onEvent({
+          projectId,
+          provider,
+          stage: 'plan',
+          status: 'log',
+          message: line,
+        }),
+    });
+
+    const data = res.data;
+    if (!data) {
+      const rawErr =
+        res.stderr.trim() || res.stdout.trim() || 'ego-browser에서 응답을 받지 못했습니다.';
+      const classified = classifyBrowserError(rawErr);
+      return {
+        status: classified.isUserAction ? 'needs_user_action' : 'failed',
+        taskSpaceId: spaceId ?? null,
+        message: classified.friendlyMessage,
+      };
+    }
+
+    if (data.status === 'needs_user_action') {
+      return {
+        status: 'needs_user_action',
+        taskSpaceId: data.taskSpaceId || spaceId || null,
+        message: data.message,
+      };
+    }
+
+    if (data.status !== 'ok' || (!data.rawText && !data.useClipboard)) {
+      return {
+        status: 'failed',
+        taskSpaceId: data.taskSpaceId || spaceId || null,
+        message: data.message,
+      };
+    }
+
+    return this.resolvePlanFromBrowserOutput(provider, data, input, promptText);
+  }
+
+  async grabLatestPlanFromBrowser(options: {
+    projectId: string;
+    provider: 'chatgpt' | 'gemini-web';
+    input: PlanGenerationInput;
+    spaceId?: number | null;
+    customEgoPath?: string;
+    onEvent: (ev: FlowJobEvent) => void;
+  }): Promise<{
+    status: 'ok' | 'needs_user_action' | 'failed';
+    plan?: ContentPlan;
+    taskSpaceId: number | null;
+    message: string;
+  }> {
+    const { projectId, provider, input, spaceId, customEgoPath, onEvent } = options;
+    const isGeminiWeb = provider === 'gemini-web';
+
+    const script = this.buildGuardedScript(
+      provider,
+      spaceId,
+      true,
+      `
+${this.buildPlanExtractionHelpersSnippet(isGeminiWeb)}
+
+const state = await readLatestTurnState();
+let useClipboard = false;
+
+if (!state.txt && !state.hasCodeBlock) {
+  await finishKeepPage();
+  emitResult({
+    status: "failed",
+    taskSpaceId: activeSpaceId,
+    message: "열린 브라우저 창에서 AI 답변을 찾지 못했습니다."
+  });
+  return;
+}
+
+const isCompleteQuick = (() => {
+  const trimmed = (state.txt || "").trim();
+  const fence = /\`\`\`(?:json)?\\s*([\\s\\S]*?)\`\`\`/i.exec(trimmed);
+  const candidate = fence ? fence[1].trim() : trimmed;
+  const first = candidate.indexOf("{");
+  const last = candidate.lastIndexOf("}");
+  if (first === -1 || last <= first) return false;
+  try {
+    const p = JSON.parse(candidate.slice(first, last + 1));
+    return Boolean(p && Array.isArray(p.scenes) && p.scenes.length > 0);
+  } catch {
+    return false;
+  }
+})();
+
+if (!isCompleteQuick && state.hasCodeBlock) {
+  useClipboard = await clickLatestCodeCopyButton();
+}
+
+await finishKeepPage();
+
+emitResult({
+  status: "ok",
+  taskSpaceId: activeSpaceId,
+  useClipboard,
+  rawText: state.txt,
+  message: "브라우저에서 기획안을 가져왔습니다!"
+});
+`,
+    );
+
+    const res = await this.runner.runScript<BrowserStepOutput>(script, {
+      customPath: customEgoPath,
+      timeoutMs: 45_000,
+      onLog: (line) =>
+        onEvent({
+          projectId,
+          provider,
+          stage: 'plan',
+          status: 'log',
+          message: line,
+        }),
+    });
+
+    const data = res.data;
+    if (!data) {
+      const rawErr =
+        res.stderr.trim() || res.stdout.trim() || 'ego-browser에서 응답을 받지 못했습니다.';
+      const classified = classifyBrowserError(rawErr);
+      return {
+        status: classified.isUserAction ? 'needs_user_action' : 'failed',
+        taskSpaceId: spaceId ?? null,
+        message: classified.friendlyMessage,
+      };
+    }
+
+    if (data.status !== 'ok' || (!data.rawText && !data.useClipboard)) {
+      return {
+        status: data.status,
+        taskSpaceId: data.taskSpaceId || spaceId || null,
+        message: data.message,
+      };
+    }
+
+    const resolved = this.resolvePlanFromBrowserOutput(provider, data, input);
+    if (resolved.status === 'ok') {
+      return {
+        ...resolved,
+        message: `${WEB_AI_PROVIDERS[provider].shortName}에서 완성된 기획안을 가져왔습니다!`,
+      };
+    }
+    return resolved;
+  }
+
+  async generateMediaViaBrowser(options: {
+    projectId: string;
+    provider: WebAiProvider;
+    stage: FlowJobEvent['stage'];
+    itemId?: string;
+    mode: 'image' | 'video';
+    prompt: string;
+    aspectRatio: '9:16' | '16:9';
+    referenceFiles: string[];
+    endFrameFile?: string;
+    outputPath: string;
+    spaceId?: number | null;
+    flowProjectUrl?: string | null;
+    flowSelectors: FlowSelectorConfig;
+    flowGenConfig?: Partial<FlowGenerationConfig>;
+    customEgoPath?: string;
+    resumeFromUser?: boolean;
+    onEvent: (ev: FlowJobEvent) => void;
+  }): Promise<BrowserStepOutput> {
+    const {
+      projectId,
+      provider,
+      stage,
+      itemId,
+      mode,
+      prompt,
+      aspectRatio,
+      referenceFiles,
+      endFrameFile,
+      outputPath,
+      spaceId,
+      flowProjectUrl,
+      flowSelectors,
+      flowGenConfig,
+      customEgoPath,
+      resumeFromUser,
+      onEvent,
+    } = options;
+
+    const resolvedFlowConfig: FlowGenerationConfig = {
+      imageModel: flowGenConfig?.imageModel ?? 'Nano Banana 2.1',
+      videoModel: flowGenConfig?.videoModel ?? 'Omni 1.2 Flash',
+      videoResolution: flowGenConfig?.videoResolution ?? '360p',
+      videoDurationSec: flowGenConfig?.videoDurationSec ?? 0,
+      outputCount: flowGenConfig?.outputCount ?? 1,
+    };
+    const targetFlowModel =
+      mode === 'image' ? resolvedFlowConfig.imageModel : resolvedFlowConfig.videoModel;
+    const targetFlowResolution = resolvedFlowConfig.videoResolution;
+    const targetFlowCount = resolvedFlowConfig.outputCount;
+    const rawVidDur = resolvedFlowConfig.videoDurationSec ?? 0;
+    const targetFlowVideoDurationSec =
+      mode === 'video' && rawVidDur > 0 ? Math.max(3, Math.min(15, Math.round(rawVidDur))) : 0;
+    const enableLivePreview =
+      Boolean(itemId) &&
+      (stage === 'characters' || stage === 'scenes' || stage === 'videos' || stage === 'bridge');
+    const safeProjectId = projectId.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const livePreviewPath = path.join(os.tmpdir(), `flowcut_live_preview_${safeProjectId}.png`);
+    const livePreviewTmpPath = path.join(
+      os.tmpdir(),
+      `flowcut_live_preview_${safeProjectId}_tmp.png`,
+    );
+
+    if (enableLivePreview) {
+      await fs.unlink(livePreviewPath).catch(() => {});
+      await fs.unlink(livePreviewTmpPath).catch(() => {});
+    }
+
+    await fs.mkdir(path.dirname(outputPath), { recursive: true });
+    const existingRefs: string[] = [];
+    for (const refPath of referenceFiles) {
+      try {
+        await fs.access(refPath);
+        existingRefs.push(refPath);
+      } catch {
+        // skip missing
+      }
+    }
+    let existingEndFrame: string | null = null;
+    if (endFrameFile) {
+      try {
+        await fs.access(endFrameFile);
+        existingEndFrame = endFrameFile;
+      } catch {
+        // skip missing
+      }
+    }
+
+    const formattedPrompt =
+      provider === 'google-flow'
+        ? `${prompt} Aspect ratio ${aspectRatio}.`
+        : mode === 'image'
+          ? `Create a high-quality ${aspectRatio} image (no text, no watermarks): ${prompt}`
+          : `Create a ${aspectRatio} short video clip: ${prompt}`;
+
+    clipboard.writeText(formattedPrompt);
+
+    const promptSelectors = this.getPromptSelectors(provider, flowSelectors);
+    const submitSelectors = this.getSubmitButtonSelectors(provider, flowSelectors);
+    const dlSelectors = this.getDownloadButtonSelectors(provider, flowSelectors);
+
+    const isFlow = provider === 'google-flow';
+    const targetFlowProjectUrl =
+      isFlow && stage !== 'style-preview' ? (flowProjectUrl || '').trim() : '';
+    const requireNewFlowProject = isFlow && stage !== 'style-preview' && !targetFlowProjectUrl;
+    const freshMediaUrl =
+      provider === 'google-flow' ? flowSelectors.url : WEB_AI_PROVIDERS[provider].url;
+    const providerName = WEB_AI_PROVIDERS[provider].shortName;
+    const responseSelector =
+      provider === 'chatgpt'
+        ? '[data-message-author-role="assistant"], article[data-testid*="conversation-turn"]'
+        : 'model-response, message-content, .model-response-text';
+    const stopSelector =
+      provider === 'chatgpt'
+        ? 'button[data-testid="stop-button"], button[aria-label*="Stop"]'
+        : 'button[aria-label*="Stop"], button[aria-label*="중지"]';
+    const modeTabSel =
+      mode === 'image' ? flowSelectors.imageModeTab : flowSelectors.videoModeTab;
+
+    const script = this.buildGuardedScript(
+      provider,
+      spaceId,
+      Boolean(resumeFromUser),
+      `
+${this.buildAuthCheckSnippet(provider, flowSelectors.url)}
+${this.buildDownloadHelpersSnippet(dlSelectors)}
+
+const LIVE_PREVIEW_ENABLED = ${enableLivePreview ? 'true' : 'false'};
+const LIVE_PREVIEW_PATH = ${JSON.stringify(livePreviewPath)};
+const LIVE_PREVIEW_TMP = ${JSON.stringify(livePreviewTmpPath)};
+let previewFailures = 0;
+const captureLivePreview = async () => {
+  if (!LIVE_PREVIEW_ENABLED || previewFailures >= 2) return;
+  try {
+    const fsp = await import("node:fs/promises");
+    await page.screenshot({ path: LIVE_PREVIEW_TMP });
+    await fsp.rename(LIVE_PREVIEW_TMP, LIVE_PREVIEW_PATH);
+    previewFailures = 0;
+  } catch {
+    previewFailures++;
+  }
+};
+
+await captureLivePreview();
+
+const errorRegex = new RegExp(${JSON.stringify(WEB_AI_ERROR_PATTERN_SRC)} + "|이미지를 생성할 수 없|unable to generate", "i");
+let newMediaUrl = "";
+let sawInlineError = false;
+let sawFlowActivityBlock = false;
+
+const findAndTagVisiblePromptBox = async () => {
+  return page.evaluate((preferredList) => {
+    document.querySelectorAll("[data-flowcut-prompt]").forEach((el) => el.removeAttribute("data-flowcut-prompt"));
+    const isSearchInput = (el) => {
+      if (el.classList?.contains("search-input") || el.getAttribute("type") === "search") return true;
+      if (el.tagName === "INPUT") {
+        const hint = (el.getAttribute("aria-label") || "") + " " + (el.getAttribute("placeholder") || "");
+        if (/검색|search/i.test(hint)) return true;
+      }
+      return false;
+    };
+    const isVisible = (el) => {
+      if (!el || el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true") return false;
+      if (isSearchInput(el)) return false;
+      const st = getComputedStyle(el);
+      if (st.display === "none" || st.visibility === "hidden" || st.opacity === "0") return false;
+      const r = el.getBoundingClientRect();
+      return r.width >= 100 && r.height >= 14;
+    };
+
+    for (const sel of preferredList) {
+      try {
+        const candidates = [...document.querySelectorAll(sel)].filter(isVisible);
+        if (candidates.length > 0) {
+          // Prefer largest / bottom-most input (skip top search bars)
+          candidates.sort((a, b) => {
+            const ra = a.getBoundingClientRect();
+            const rb = b.getBoundingClientRect();
+            const scoreA = ra.top + ra.width * 0.25 + ra.height;
+            const scoreB = rb.top + rb.width * 0.25 + rb.height;
+            return scoreB - scoreA;
+          });
+          candidates[0].setAttribute("data-flowcut-prompt", "1");
+          return true;
+        }
+      } catch {}
+    }
+
+    const fallback = [
+      ...document.querySelectorAll(
+        '.ProseMirror[contenteditable="true"], [contenteditable="plaintext-only"], [contenteditable=""], textarea, [contenteditable="true"], [role="textbox"]'
+      ),
+    ].filter(isVisible);
+    if (fallback.length > 0) {
+      fallback.sort((a, b) => {
+        const ra = a.getBoundingClientRect();
+        const rb = b.getBoundingClientRect();
+        return (rb.top + rb.width * 0.25) - (ra.top + ra.width * 0.25);
+      });
+      fallback[0].setAttribute("data-flowcut-prompt", "1");
+      return true;
+    }
+    return false;
+  }, ${JSON.stringify(promptSelectors)});
+};
+
+const clickButtonByPattern = async (patternSrc, excludePatternSrc, label, attrTag, skipIfActive, opts = {}) => {
+  const { allowLinks = false, nearPrompt = false } = opts;
+  try {
+    const sel = await page.evaluate(({ pat, exc, tag, checkActive, includeLinks, matchNearPrompt }) => {
+      const attr = "data-flowcut-btn-" + tag;
+      document.querySelectorAll("[" + attr + "]").forEach((el) => el.removeAttribute(attr));
+      const re = new RegExp(pat, "i");
+      const exRe = exc ? new RegExp(exc, "i") : null;
+      const promptRect = matchNearPrompt
+        ? (document.querySelector('[data-flowcut-prompt="1"]')?.getBoundingClientRect() ?? null)
+        : null;
+      const isVisible = (el) => {
+        if (!el || el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true") return false;
+        const st = getComputedStyle(el);
+        if (st.display === "none" || st.visibility === "hidden" || st.opacity === "0") return false;
+        const r = el.getBoundingClientRect();
+        return r.width >= 8 && r.height >= 8;
+      };
+      const query = includeLinks
+        ? 'button, a, [role="button"], [role="tab"]'
+        : 'button, [role="button"], [role="tab"]';
+      const els = [...document.querySelectorAll(query)].filter(isVisible);
+      const matches = [];
+      for (const el of els) {
+        const txt = (el.innerText || "").trim();
+        const aria = (el.getAttribute("aria-label") || "").trim();
+        const title = (el.getAttribute("title") || "").trim();
+        const combined = (txt + " " + aria + " " + title).trim();
+        if (!combined || !re.test(combined)) continue;
+        if (exRe && exRe.test(combined)) continue;
+        if (checkActive) {
+          const active =
+            el.getAttribute("aria-selected") === "true" ||
+            el.getAttribute("aria-pressed") === "true" ||
+            el.getAttribute("aria-checked") === "true" ||
+            el.getAttribute("data-state") === "active";
+          if (active) return "__ALREADY_ACTIVE__";
+        }
+        const rect = el.getBoundingClientRect();
+        const dist = promptRect ? Math.abs(rect.top - promptRect.top) : rect.top;
+        if (matchNearPrompt && promptRect && dist >= 120) continue;
+        matches.push({ el, dist });
+      }
+      if (matches.length === 0) return "";
+      if (matchNearPrompt && promptRect) {
+        matches.sort((a, b) => a.dist - b.dist);
+      }
+      matches[0].el.setAttribute(attr, "1");
+      return "[" + attr + '="1"]';
+    }, {
+      pat: patternSrc,
+      exc: excludePatternSrc || "",
+      tag: attrTag,
+      checkActive: Boolean(skipIfActive),
+      includeLinks: Boolean(allowLinks),
+      matchNearPrompt: Boolean(nearPrompt),
+    });
+
+    if (sel === "__ALREADY_ACTIVE__") return true;
+    if (sel) {
+      await page.click(sel, { label, timeout: 3000 });
+      return true;
+    }
+  } catch {}
+  return false;
+};
+
+const closeFlowAssetModal = async () => {
+  if (!${isFlow ? 'true' : 'false'}) return;
+  const isModalOpen = () => page.evaluate(() =>
+    Boolean([...document.querySelectorAll("button")].find((b) => {
+      const st = getComputedStyle(b);
+      const r = b.getBoundingClientRect();
+      return st.display !== "none" && st.visibility !== "hidden" && r.width > 10 && /미디어 업로드|Upload media/i.test(b.innerText || "");
+    }))
+  );
+  if (await isModalOpen()) {
+    const closeBtnSel = await page.evaluate(() => {
+      document.querySelectorAll("[data-flowcut-modal-close]").forEach((el) => el.removeAttribute("data-flowcut-modal-close"));
+      const btns = [...document.querySelectorAll('button[aria-label="닫기"], button[aria-label="Close"]')].filter((b) => {
+        const st = getComputedStyle(b);
+        const r = b.getBoundingClientRect();
+        return st.display !== "none" && st.visibility !== "hidden" && r.width >= 10 && r.height >= 10;
+      });
+      if (btns.length === 0) return "";
+      btns[btns.length - 1].setAttribute("data-flowcut-modal-close", "1");
+      return '[data-flowcut-modal-close="1"]';
+    });
+    if (closeBtnSel) {
+      await page.click(closeBtnSel, { label: "close Flow asset modal button", timeout: 2000 }).catch(() => {});
+      await sleep(350);
+    }
+  }
+  if (await isModalOpen()) {
+    await page.mouse.click(20, 20, { label: "dismiss Flow asset modal" }).catch(() => {});
+    await sleep(350);
+  }
+  if (await isModalOpen()) {
+    await page.keyboard.press("Escape").catch(() => {});
+    await sleep(250);
+  }
+};
+
+// Flow project URL helpers live outside the attempt loop so they stay in scope for the final result emits.
+const TRACK_FLOW_PROJECT_URL = ${isFlow && stage !== 'style-preview' ? 'true' : 'false'};
+const getNormalizedFlowProjectUrl = async () => {
+  try {
+    return await page.evaluate(() =>
+      location.href.includes("/project/")
+        ? location.href.replace(/\\/edit\\/.*$/, "").replace(/[?#].*$/, "")
+        : ""
+    );
+  } catch {
+    return "";
+  }
+};
+const getResolvedFlowProjectUrl = async () => {
+  if (!TRACK_FLOW_PROJECT_URL) return undefined;
+  const u = await getNormalizedFlowProjectUrl();
+  return u || undefined;
+};
+
+for (let attempt = 0; attempt < (${isFlow ? 1 : 2}); attempt++) {
+  if (attempt > 0 && !${isFlow ? 'true' : 'false'}) {
+    await page.goto(${JSON.stringify(freshMediaUrl)}, { timeout: 45000 });
+    await page.waitForLoadState("domcontentloaded");
+    await sleep(2000);
+  }
+
+${
+  isFlow
+    ? `
+// Google Flow: Ensure we are in the dedicated Flow project for this content project.
+// - If targetFlowProjectUrl is set, navigate to it when on a different Flow project (e.g. style-preview).
+// - If requireNewFlowProject is true (first generation for this content project), leave any existing /project/
+//   (such as art style previews) and create a brand-new Flow project via "새 프로젝트".
+const TARGET_FLOW_PROJECT_URL = ${JSON.stringify(targetFlowProjectUrl)};
+const REQUIRE_NEW_FLOW_PROJECT = ${requireNewFlowProject ? 'true' : 'false'};
+
+const dismissFlowAnnouncementDialogs = async () => {
+  for (let pass = 0; pass < 3; pass++) {
+    const dismissSel = await page.evaluate(() => {
+      document.querySelectorAll("[data-flowcut-dialog-dismiss]").forEach((el) => el.removeAttribute("data-flowcut-dialog-dismiss"));
+      const isVis = (el) => {
+        const st = getComputedStyle(el);
+        const r = el.getBoundingClientRect();
+        return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0" && r.width >= 16 && r.height >= 16;
+      };
+      const dialogs = [...document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')].filter(isVis);
+      const acceptRe = /^(확인|알겠습니다|계속|계속하기|동의|동의함|동의하고\\s*계속|시작하기|건너뛰기|나중에|닫기|배너\\s*닫기|OK|Got it|Continue|Agree|I agree|Accept|Accept all|Get started|Skip|Not now|Dismiss|Close)$/i;
+      const partialAcceptRe = /(확인|알겠습니다|동의하고\\s*계속|시작하기|건너뛰기|나중에|배너\\s*닫기|Got it|I agree|Accept all|Get started|Not now|Dismiss)/i;
+      const excludeRe = /삭제|Delete|Remove|로그아웃|Sign out|Log out|초기화|Reset/i;
+      for (const dlg of dialogs) {
+        const dlgText = (dlg.innerText || "").trim();
+        if (/미디어\\s*업로드|Upload\\s*media|프롬프트에\\s*추가|Add\\s*to\\s*prompt/i.test(dlgText)) continue;
+        if (dlg.querySelector('button[aria-label*="모델 제품군 선택"], button[aria-label*="Select model"]')) continue;
+        if (/captcha|recaptcha|turnstile|보안\\s*문자|로봇이\\s*아닙니다/i.test(dlgText)) continue;
+
+        const btns = [...dlg.querySelectorAll("button")].filter((b) => {
+          if (b.hasAttribute("disabled") || b.getAttribute("aria-disabled") === "true") return false;
+          return isVis(b);
+        });
+        let target = null;
+        for (const b of btns) {
+          const txt = (b.innerText || "").trim().replace(/\\s+/g, " ");
+          const aria = (b.getAttribute("aria-label") || "").trim().replace(/\\s+/g, " ");
+          if (excludeRe.test(txt) || excludeRe.test(aria)) continue;
+          if (acceptRe.test(txt) || acceptRe.test(aria)) {
+            target = b;
+            break;
+          }
+        }
+        if (!target) {
+          for (const b of btns) {
+            const txt = (b.innerText || "").trim().replace(/\\s+/g, " ");
+            const aria = (b.getAttribute("aria-label") || "").trim().replace(/\\s+/g, " ");
+            if (excludeRe.test(txt) || excludeRe.test(aria)) continue;
+            if (partialAcceptRe.test(txt) || partialAcceptRe.test(aria)) {
+              target = b;
+              break;
+            }
+          }
+        }
+        if (target) {
+          target.setAttribute("data-flowcut-dialog-dismiss", "1");
+          return '[data-flowcut-dialog-dismiss="1"]';
+        }
+      }
+      return "";
+    }).catch(() => "");
+    if (!dismissSel) break;
+    await page.click(dismissSel, { label: "dismiss Flow notice or consent dialog", timeout: 3000 }).catch(() => {});
+    await sleep(500);
+  }
+};
+
+if (TARGET_FLOW_PROJECT_URL) {
+  const curProjUrl = await getNormalizedFlowProjectUrl();
+  if (curProjUrl !== TARGET_FLOW_PROJECT_URL) {
+    await page.goto(TARGET_FLOW_PROJECT_URL, { timeout: 45000 }).catch(() => {});
+    await page.waitForLoadState("domcontentloaded").catch(() => {});
+    await sleep(1500);
+  }
+} else if (REQUIRE_NEW_FLOW_PROJECT) {
+  const curProjUrl = await getNormalizedFlowProjectUrl();
+  if (curProjUrl) {
+    await page.goto(${JSON.stringify(freshMediaUrl)}, { timeout: 45000 }).catch(() => {});
+    await page.waitForLoadState("domcontentloaded").catch(() => {});
+    await sleep(1200);
+  }
+}
+
+// If left on an /edit/ subpage, return to /project/<id> grid; only click "새 프로젝트" on landing page!
+const editBackUrl = await page.evaluate(() =>
+  /\\/project\\/[^/]+\\/edit\\//.test(location.href) ? location.href.replace(/\\/edit\\/.*$/, "") : ""
+);
+if (editBackUrl) {
+  await page.goto(editBackUrl, { timeout: 30000 }).catch(() => {});
+  await page.waitForLoadState("domcontentloaded").catch(() => {});
+  await sleep(1200);
+}
+await dismissFlowAnnouncementDialogs();
+const isInFlowProject = await page.evaluate(() => location.href.includes("/project/"));
+let promptAlreadyOpen = await findAndTagVisiblePromptBox();
+if (isInFlowProject && !promptAlreadyOpen) {
+  for (let w = 0; w < 10; w++) {
+    await sleep(500);
+    promptAlreadyOpen = await findAndTagVisiblePromptBox();
+    if (promptAlreadyOpen) break;
+  }
+} else if (!isInFlowProject && (!promptAlreadyOpen || REQUIRE_NEW_FLOW_PROJECT)) {
+  let clickedNewProj = await clickButtonByPattern(
+    "새 프로젝트|New project|프로젝트 만들기|Create project",
+    "",
+    "click Flow New project button",
+    "newproj",
+    false,
+    { allowLinks: false, nearPrompt: false }
+  );
+  if (!clickedNewProj) {
+    clickedNewProj = await tryClickAny(${JSON.stringify(flowSelectors.newProjectButton)}, "open or create Flow project");
+  }
+  if (clickedNewProj) {
+    for (let w = 0; w < 20; w++) {
+      await sleep(500);
+      const enteredProject = await page.evaluate(() => location.href.includes("/project/"));
+      promptAlreadyOpen = await findAndTagVisiblePromptBox();
+      if (promptAlreadyOpen || enteredProject) {
+        if (!promptAlreadyOpen) await sleep(800);
+        promptAlreadyOpen = await findAndTagVisiblePromptBox();
+        if (promptAlreadyOpen) break;
+      }
+    }
+  }
+}
+
+// Step A: Close Flow Agent side panel if open (right_panel_close / 닫기 next to 에이전트 설정)
+await dismissFlowAnnouncementDialogs();
+const agentCloseSel = await page.evaluate(() => {
+  document.querySelectorAll("[data-flowcut-agent-close]").forEach((el) => el.removeAttribute("data-flowcut-agent-close"));
+  const isVis = (el) => {
+    const st = getComputedStyle(el);
+    const r = el.getBoundingClientRect();
+    return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0" && r.width >= 8 && r.height >= 8;
+  };
+  const btns = [...document.querySelectorAll("button")].filter(isVis);
+  const byIcon = btns.find((el) => (el.innerText || "").trim() === "right_panel_close");
+  if (byIcon) {
+    byIcon.setAttribute("data-flowcut-agent-close", "1");
+    return '[data-flowcut-agent-close="1"]';
+  }
+  const hasAgentSettings = btns.some((el) => /에이전트 설정|Agent settings/i.test(el.getAttribute("aria-label") || ""));
+  if (hasAgentSettings) {
+    const closeBtn = btns.find((el) => /^(닫기|Close)$/i.test((el.getAttribute("aria-label") || "").trim()) && el.getBoundingClientRect().x > 500);
+    if (closeBtn) {
+      closeBtn.setAttribute("data-flowcut-agent-close", "1");
+      return '[data-flowcut-agent-close="1"]';
+    }
+  }
+  return "";
+});
+if (agentCloseSel) {
+  await page.click(agentCloseSel, { label: "close Flow Agent side panel", timeout: 3000 }).catch(() => {});
+  await sleep(600);
+}
+
+// Step B: Ensure Flow Agent mode ("Flow 에이전트") toggle is turned OFF so Flow runs in individual generation mode
+const agentToggleSel = await page.evaluate(() => {
+  document.querySelectorAll("[data-flowcut-agent-toggle]").forEach((el) => el.removeAttribute("data-flowcut-agent-toggle"));
+  const btns = [...document.querySelectorAll('button[aria-label="Flow 에이전트"], button[aria-label*="Flow 에이전트"], button[aria-label*="Flow Agent"]')];
+  const vis = btns.find((el) => {
+    const st = getComputedStyle(el);
+    const r = el.getBoundingClientRect();
+    return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0" && r.width >= 8 && r.height >= 8;
+  });
+  if (!vis) return "";
+  const pressed = vis.getAttribute("aria-pressed") === "true" || vis.getAttribute("aria-checked") === "true";
+  const txt = (vis.innerText || "").trim().toLowerCase();
+  const iconOn = txt === "spark" || (txt.includes("spark") && !txt.includes("spark_off"));
+  if (!pressed && !iconOn) return "";
+  vis.setAttribute("data-flowcut-agent-toggle", "1");
+  return '[data-flowcut-agent-toggle="1"]';
+});
+if (agentToggleSel) {
+  await page.click(agentToggleSel, { label: "disable Flow Agent mode", timeout: 3000 }).catch(() => {});
+  await sleep(500);
+  await findAndTagVisiblePromptBox();
+}
+
+// Apply all Google Flow settings: Mode (image/video), Aspect ratio, Model, Resolution, Video duration, Output count (x1..x4)
+let configuredViaPopover = false;
+const hasSettingsTrigger = await page.evaluate(() =>
+  Boolean(document.querySelector('button[aria-label="설정 트리거"], button[aria-label*="Settings trigger"]'))
+);
+
+if (hasSettingsTrigger) {
+  const isSettingsPopoverOpen = () => page.evaluate(() => {
+    const isVis = (el) => {
+      const st = getComputedStyle(el);
+      const r = el.getBoundingClientRect();
+      return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0" && r.width >= 8 && r.height >= 8;
+    };
+    const hasCountRadio = [...document.querySelectorAll('button[role="radio"]')].some(
+      (el) => isVis(el) && /^x[1-4]$/i.test((el.innerText || "").trim())
+    );
+    const hasModelBtn = [...document.querySelectorAll('button[aria-label*="모델 제품군 선택"], button[aria-label*="Select model"]')].some(isVis);
+    return hasCountRadio || hasModelBtn;
+  });
+
+  const ensureSettingsPopoverOpen = async () => {
+    if (await isSettingsPopoverOpen()) return true;
+    const trigSel = await page.evaluate(() => {
+      document.querySelectorAll("[data-flowcut-settings-trigger]").forEach((el) => el.removeAttribute("data-flowcut-settings-trigger"));
+      const btns = [...document.querySelectorAll('button[aria-label="설정 트리거"], button[aria-label*="Settings trigger"]')];
+      const vis = btns.find((el) => {
+        const st = getComputedStyle(el);
+        const r = el.getBoundingClientRect();
+        return st.display !== "none" && st.visibility !== "hidden" && r.width >= 10 && r.height >= 10;
+      });
+      if (!vis) return "";
+      vis.setAttribute("data-flowcut-settings-trigger", "1");
+      return '[data-flowcut-settings-trigger="1"]';
+    });
+    if (!trigSel) return false;
+    await page.click(trigSel, { label: "open Flow settings popover", timeout: 3000 });
+    await sleep(500);
+    return isSettingsPopoverOpen();
+  };
+
+  try {
+    if (await ensureSettingsPopoverOpen()) {
+      // 1) Mode: Image vs Video
+      const modeAction = await page.evaluate((targetPat) => {
+        document.querySelectorAll("[data-flowcut-flow-mode]").forEach((el) => el.removeAttribute("data-flowcut-flow-mode"));
+        const re = new RegExp(targetPat, "i");
+        const els = [...document.querySelectorAll('button[role="radio"], [role="tab"]')].filter((el) => {
+          const st = getComputedStyle(el);
+          const r = el.getBoundingClientRect();
+          return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0" && r.width >= 8 && r.height >= 8;
+        });
+        for (const el of els) {
+          const combined = ((el.innerText || "") + " " + (el.getAttribute("aria-label") || "")).trim();
+          if (!re.test(combined) || /설정|트리거|Settings/i.test(combined)) continue;
+          const active = el.getAttribute("aria-checked") === "true" || el.getAttribute("aria-selected") === "true";
+          if (active) return "ALREADY_ACTIVE";
+          el.setAttribute("data-flowcut-flow-mode", "1");
+          return '[data-flowcut-flow-mode="1"]';
+        }
+        return "";
+      }, ${JSON.stringify(mode === 'image' ? '이미지|Image' : '동영상|영상|Video')});
+
+      if (modeAction && modeAction !== "ALREADY_ACTIVE") {
+        await page.click(modeAction, { label: "select Flow media mode", timeout: 3000 });
+        await sleep(450);
+      }
+
+      ${
+        mode === 'video' && (existingRefs.length > 0 || Boolean(existingEndFrame))
+          ? `
+      // Video with scene image (and optional end frame): switch sub-mode to "프레임" (Frames)
+      await ensureSettingsPopoverOpen();
+      const frameModeSel = await page.evaluate(() => {
+        document.querySelectorAll("[data-flowcut-flow-frames]").forEach((el) => el.removeAttribute("data-flowcut-flow-frames"));
+        const els = [...document.querySelectorAll('button[role="radio"]')].filter((el) => {
+          const st = getComputedStyle(el);
+          const r = el.getBoundingClientRect();
+          return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0" && r.width >= 8 && r.height >= 8;
+        });
+        for (const el of els) {
+          const combined = ((el.innerText || "") + " " + (el.getAttribute("aria-label") || "")).trim();
+          if (!/프레임|Frames/i.test(combined)) continue;
+          if (el.getAttribute("aria-checked") === "true") return "ALREADY_ACTIVE";
+          el.setAttribute("data-flowcut-flow-frames", "1");
+          return '[data-flowcut-flow-frames="1"]';
+        }
+        return "";
+      });
+      if (frameModeSel && frameModeSel !== "ALREADY_ACTIVE") {
+        await page.click(frameModeSel, { label: "select Flow Frames video mode", timeout: 3000 });
+        await sleep(450);
+      }
+      `
+          : ''
+      }
+
+      // 2) Output count (default x1)
+      await ensureSettingsPopoverOpen();
+      const countAction = await page.evaluate((targetCount) => {
+        document.querySelectorAll("[data-flowcut-flow-count]").forEach((el) => el.removeAttribute("data-flowcut-flow-count"));
+        const re = new RegExp("^x" + targetCount + "$", "i");
+        const els = [...document.querySelectorAll('button[role="radio"]')].filter((el) => {
+          const st = getComputedStyle(el);
+          const r = el.getBoundingClientRect();
+          return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0" && r.width >= 8 && r.height >= 8;
+        });
+        for (const el of els) {
+          const txt = (el.innerText || "").trim();
+          if (!re.test(txt)) continue;
+          if (el.getAttribute("aria-checked") === "true") return "ALREADY_ACTIVE";
+          el.setAttribute("data-flowcut-flow-count", "1");
+          return '[data-flowcut-flow-count="1"]';
+        }
+        return "";
+      }, ${JSON.stringify(targetFlowCount)});
+
+      if (countAction && countAction !== "ALREADY_ACTIVE") {
+        await page.click(countAction, { label: "select Flow output count", timeout: 3000 });
+        await sleep(250);
+      }
+
+      // 3) Aspect ratio (9:16 or 16:9): direct radio (video) OR dropdown (image)
+      await ensureSettingsPopoverOpen();
+      const ratioState = await page.evaluate((ratio) => {
+        document.querySelectorAll("[data-flowcut-flow-ratio], [data-flowcut-ratio-trigger]").forEach((el) => {
+          el.removeAttribute("data-flowcut-flow-ratio");
+          el.removeAttribute("data-flowcut-ratio-trigger");
+        });
+        const isVis = (el) => {
+          const st = getComputedStyle(el);
+          const r = el.getBoundingClientRect();
+          return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0" && r.width >= 8 && r.height >= 8;
+        };
+        const ratioRe = new RegExp("(^|\\\\b)" + ratio + "(\\\\b|$)");
+        const radios = [...document.querySelectorAll('button[role="radio"]')].filter(isVis);
+        for (const el of radios) {
+          const txt = ((el.innerText || "") + " " + (el.getAttribute("aria-label") || "")).trim();
+          if (ratioRe.test(txt)) {
+            if (el.getAttribute("aria-checked") === "true") return { kind: "already" };
+            el.setAttribute("data-flowcut-flow-ratio", "1");
+            return { kind: "radio", sel: '[data-flowcut-flow-ratio="1"]' };
+          }
+        }
+        const trig = [...document.querySelectorAll('button[aria-label*="가로세로 비율"], button[aria-label*="Aspect ratio"]')].find(isVis);
+        if (!trig) return { kind: "none" };
+        const trigText = ((trig.innerText || "") + " " + (trig.getAttribute("aria-label") || "")).trim();
+        if (trigText.includes(ratio)) return { kind: "already" };
+        trig.setAttribute("data-flowcut-ratio-trigger", "1");
+        return { kind: "dropdown", sel: '[data-flowcut-ratio-trigger="1"]' };
+      }, ${JSON.stringify(aspectRatio)});
+
+      if (ratioState.kind === "radio" && ratioState.sel) {
+        await page.click(ratioState.sel, { label: "select Flow video aspect ratio", timeout: 3000 });
+        await sleep(250);
+      } else if (ratioState.kind === "dropdown" && ratioState.sel) {
+        await page.click(ratioState.sel, { label: "open Flow aspect ratio menu", timeout: 3000 });
+        await sleep(450);
+        const optSel = await page.evaluate((ratio) => {
+          document.querySelectorAll("[data-flowcut-ratio-opt]").forEach((el) => el.removeAttribute("data-flowcut-ratio-opt"));
+          const re = new RegExp("(^|[^0-9])" + ratio + "([^0-9]|$)");
+          const els = [...document.querySelectorAll('[role="menuitemradio"], [role="option"], [role="menuitem"]')].filter((el) => {
+            const st = getComputedStyle(el);
+            const r = el.getBoundingClientRect();
+            return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0" && r.width >= 8 && r.height >= 8;
+          });
+          for (const el of els) {
+            const txt = (el.innerText || "").trim().replace(/\\s+/g, " ");
+            if (!re.test(txt)) continue;
+            el.setAttribute("data-flowcut-ratio-opt", "1");
+            return '[data-flowcut-ratio-opt="1"]';
+          }
+          return "";
+        }, ${JSON.stringify(aspectRatio)});
+        if (optSel) {
+          await page.click(optSel, { label: "select Flow image aspect ratio", timeout: 3000 });
+          await sleep(400);
+        } else {
+          await page.keyboard.press("Escape").catch(() => {});
+          await sleep(250);
+        }
+      }
+
+      // 4) Model selection (e.g. Nano Banana 2.1 / Omni 1.2 Flash)
+      await ensureSettingsPopoverOpen();
+      const modelTrigState = await page.evaluate((targetModel) => {
+        document.querySelectorAll("[data-flowcut-model-trigger]").forEach((el) => el.removeAttribute("data-flowcut-model-trigger"));
+        const isVis = (el) => {
+          const st = getComputedStyle(el);
+          const r = el.getBoundingClientRect();
+          return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0" && r.width >= 8 && r.height >= 8;
+        };
+        const trig = [...document.querySelectorAll('button[aria-label*="모델 제품군 선택"], button[aria-label*="Select model"]')].find(isVis);
+        if (!trig) return { kind: "none" };
+        const txt = (trig.innerText || "").trim().toLowerCase();
+        if (txt.includes(targetModel.toLowerCase())) return { kind: "already" };
+        trig.setAttribute("data-flowcut-model-trigger", "1");
+        return { kind: "dropdown", sel: '[data-flowcut-model-trigger="1"]' };
+      }, ${JSON.stringify(targetFlowModel)});
+
+      if (modelTrigState.kind === "dropdown" && modelTrigState.sel) {
+        await page.click(modelTrigState.sel, { label: "open Flow model menu", timeout: 3000 });
+        await sleep(450);
+        const modelOptSel = await page.evaluate((targetModel) => {
+          document.querySelectorAll("[data-flowcut-model-opt]").forEach((el) => el.removeAttribute("data-flowcut-model-opt"));
+          const needle = targetModel.toLowerCase();
+          const els = [...document.querySelectorAll('[role="menuitem"], [role="menuitemradio"], [role="option"]')].filter((el) => {
+            const st = getComputedStyle(el);
+            const r = el.getBoundingClientRect();
+            return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0" && r.width >= 8 && r.height >= 8;
+          });
+          const candidates = els
+            .map((el) => ({ el, txt: (el.innerText || "").trim().replace(/\\s+/g, " ") }))
+            .filter((x) => x.txt.toLowerCase().includes(needle))
+            .sort((a, b) => {
+              const aDep = /중단|deprecated/i.test(a.txt) ? 1 : 0;
+              const bDep = /중단|deprecated/i.test(b.txt) ? 1 : 0;
+              if (aDep !== bDep) return aDep - bDep;
+              return a.txt.length - b.txt.length;
+            });
+          if (candidates.length === 0) return "";
+          candidates[0].el.setAttribute("data-flowcut-model-opt", "1");
+          return '[data-flowcut-model-opt="1"]';
+        }, ${JSON.stringify(targetFlowModel)});
+        if (modelOptSel) {
+          await page.click(modelOptSel, { label: "select Flow model", timeout: 3000 });
+          await sleep(400);
+        } else {
+          await page.keyboard.press("Escape").catch(() => {});
+          await sleep(250);
+        }
+      }
+
+      ${
+        mode === 'video' && resolvedFlowConfig.videoModel === 'Omni 1.2 Flash'
+          ? `
+      // 5) Video resolution selection (360p / 720p for Omni)
+      await ensureSettingsPopoverOpen();
+      const resState = await page.evaluate((targetResolution) => {
+        document.querySelectorAll("[data-flowcut-flow-res], [data-flowcut-res-trigger]").forEach((el) => {
+          el.removeAttribute("data-flowcut-flow-res");
+          el.removeAttribute("data-flowcut-res-trigger");
+        });
+        const isVis = (el) => {
+          const st = getComputedStyle(el);
+          const r = el.getBoundingClientRect();
+          return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0" && r.width >= 8 && r.height >= 8;
+        };
+        const needle = targetResolution.toLowerCase();
+        const resRe = /\\b(360p|720p|1080p)\\b/i;
+
+        // A) Radio toggle inside popover
+        const radios = [...document.querySelectorAll('button[role="radio"]')].filter(isVis);
+        for (const el of radios) {
+          const txt = ((el.innerText || "") + " " + (el.getAttribute("aria-label") || "")).trim();
+          if (!resRe.test(txt)) continue;
+          if (!txt.toLowerCase().includes(needle)) continue;
+          if (el.getAttribute("aria-checked") === "true") return { kind: "already" };
+          el.setAttribute("data-flowcut-flow-res", "1");
+          return { kind: "radio", sel: '[data-flowcut-flow-res="1"]' };
+        }
+
+        // B) Dropdown trigger inside popover
+        const specificTrig = [...document.querySelectorAll(
+          'button[aria-label*="해상도"], button[aria-label*="화질"], button[aria-label*="규격"], button[aria-label*="Resolution"], button[aria-label*="Quality"]'
+        )].find(isVis);
+        const fallbackTrig = specificTrig || [...document.querySelectorAll("button")].filter(isVis).find((el) => {
+          const aria = el.getAttribute("aria-label") || "";
+          if (/설정 트리거|Settings trigger/i.test(aria)) return false;
+          const txt = ((el.innerText || "") + " " + aria).trim();
+          return resRe.test(txt) && !el.closest('[role="menu"], [role="listbox"]');
+        });
+        if (!fallbackTrig) return { kind: "none" };
+        const trigText = ((fallbackTrig.innerText || "") + " " + (fallbackTrig.getAttribute("aria-label") || "")).trim().toLowerCase();
+        if (trigText.includes(needle)) return { kind: "already" };
+        fallbackTrig.setAttribute("data-flowcut-res-trigger", "1");
+        return { kind: "dropdown", sel: '[data-flowcut-res-trigger="1"]' };
+      }, ${JSON.stringify(targetFlowResolution)});
+
+      if (resState.kind === "radio" && resState.sel) {
+        await page.click(resState.sel, { label: "select Flow video resolution", timeout: 3000 });
+        await sleep(250);
+      } else if (resState.kind === "dropdown" && resState.sel) {
+        await page.click(resState.sel, { label: "open Flow video resolution menu", timeout: 3000 });
+        await sleep(450);
+        const resOptSel = await page.evaluate((targetResolution) => {
+          document.querySelectorAll("[data-flowcut-res-opt]").forEach((el) => el.removeAttribute("data-flowcut-res-opt"));
+          const needle = targetResolution.toLowerCase();
+          const els = [...document.querySelectorAll('[role="menuitemradio"], [role="option"], [role="menuitem"]')].filter((el) => {
+            const st = getComputedStyle(el);
+            const r = el.getBoundingClientRect();
+            return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0" && r.width >= 8 && r.height >= 8;
+          });
+          const match = els.find((el) => {
+            const txt = (el.innerText || "").trim().toLowerCase();
+            return txt.includes(needle);
+          });
+          if (!match) return "";
+          match.setAttribute("data-flowcut-res-opt", "1");
+          return '[data-flowcut-res-opt="1"]';
+        }, ${JSON.stringify(targetFlowResolution)});
+        if (resOptSel) {
+          await page.click(resOptSel, { label: "select Flow video resolution option", timeout: 3000 });
+          await sleep(400);
+        } else {
+          await page.keyboard.press("Escape").catch(() => {});
+          await sleep(250);
+        }
+      }
+      `
+          : ''
+      }
+
+      ${
+        mode === 'video' && targetFlowVideoDurationSec > 0
+          ? `
+      // 6) Video duration slider ("길이", 3~15s)
+      await ensureSettingsPopoverOpen();
+      const readFlowVideoDurationInfo = () => page.evaluate(() => {
+        document.querySelectorAll("[data-flowcut-dur-slider]").forEach((el) => el.removeAttribute("data-flowcut-dur-slider"));
+        const isVis = (el) => {
+          const st = getComputedStyle(el);
+          const r = el.getBoundingClientRect();
+          return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0" && r.width >= 8 && r.height >= 8;
+        };
+        const slider = [...document.querySelectorAll('input[type="range"][aria-label*="길이"], input[type="range"][aria-label*="Duration" i]')].find(isVis);
+        if (!slider) return { found: false, sel: "", sec: null };
+        slider.setAttribute("data-flowcut-dur-slider", "1");
+        let pop = slider.parentElement;
+        for (let i = 0; i < 6 && pop && pop.parentElement && pop.parentElement !== document.body; i++) {
+          if ((pop.innerText || "").includes("x4")) break;
+          pop = pop.parentElement;
+        }
+        const popText = (pop?.innerText || "").replace(/\\s+/g, " ");
+        const m = /길이\\s*(\\d+)\\s*초|(\\d+)\\s*s\\b/i.exec(popText);
+        const sec = m ? Number(m[1] || m[2]) : null;
+        return { found: true, sel: '[data-flowcut-dur-slider="1"]', sec: Number.isFinite(sec) ? sec : null };
+      });
+      const initDurInfo = await readFlowVideoDurationInfo();
+      if (initDurInfo.found && initDurInfo.sel && initDurInfo.sec !== null && initDurInfo.sec !== ${targetFlowVideoDurationSec}) {
+        await page.focus(initDurInfo.sel).catch(() => {});
+        let curSec = initDurInfo.sec;
+        for (let step = 0; step < 15 && curSec !== ${targetFlowVideoDurationSec}; step++) {
+          const key = curSec < ${targetFlowVideoDurationSec} ? "ArrowRight" : "ArrowLeft";
+          await page.keyboard.press(key).catch(() => {});
+          await sleep(120);
+          const nextInfo = await readFlowVideoDurationInfo();
+          if (!nextInfo.found || nextInfo.sec === null || nextInfo.sec === curSec) break;
+          curSec = nextInfo.sec;
+        }
+      }
+      `
+          : ''
+      }
+
+      // 7) Confirm output count (x1..x4) after model/mode/resolution changes
+      await ensureSettingsPopoverOpen();
+      const finalCountAction = await page.evaluate((targetCount) => {
+        document.querySelectorAll("[data-flowcut-flow-count]").forEach((el) => el.removeAttribute("data-flowcut-flow-count"));
+        const re = new RegExp("^x" + targetCount + "$", "i");
+        const els = [...document.querySelectorAll('button[role="radio"]')].filter((el) => {
+          const st = getComputedStyle(el);
+          const r = el.getBoundingClientRect();
+          return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0" && r.width >= 8 && r.height >= 8;
+        });
+        for (const el of els) {
+          const txt = (el.innerText || "").trim();
+          if (!re.test(txt)) continue;
+          if (el.getAttribute("aria-checked") === "true") return "ALREADY_ACTIVE";
+          el.setAttribute("data-flowcut-flow-count", "1");
+          return '[data-flowcut-flow-count="1"]';
+        }
+        return "";
+      }, ${JSON.stringify(targetFlowCount)});
+      if (finalCountAction && finalCountAction !== "ALREADY_ACTIVE") {
+        await page.click(finalCountAction, { label: "confirm Flow output count", timeout: 3000 });
+        await sleep(250);
+      }
+
+      // Close popover cleanly
+      for (let c = 0; c < 2; c++) {
+        if (!(await isSettingsPopoverOpen())) break;
+        await page.keyboard.press("Escape").catch(() => {});
+        await sleep(250);
+      }
+      if (await isSettingsPopoverOpen()) {
+        await page.click('button[aria-label="설정 트리거"], button[aria-label*="Settings trigger"]', {
+          label: "close Flow settings popover",
+          timeout: 2000
+        }).catch(() => {});
+        await sleep(200);
+      }
+      const summary = await page.evaluate(() => {
+        const b = document.querySelector('button[aria-label="설정 트리거"], button[aria-label*="Settings trigger"]');
+        return b ? (b.innerText || "").trim().replace(/\\s+/g, " ") : "";
+      });
+      if (summary) console.log("FLOW_SETTINGS_SUMMARY:", summary);
+      configuredViaPopover = true;
+    }
+  } catch {
+    await page.keyboard.press("Escape").catch(() => {});
+  }
+}
+
+if (!configuredViaPopover) {
+  await clickButtonByPattern(
+    ${JSON.stringify(mode === 'image' ? '^(이미지|Images?|Imagen)$|이미지 생성|Text to Image|Image' : '동영상|영상|Frames to Video|Image to Video|Text to Video|Video')},
+    "새 프로젝트|New project|다운로드|Download|설정|트리거|Settings",
+    "switch Flow generation mode",
+    "mode",
+    true,
+    { allowLinks: false, nearPrompt: false }
+  );
+  await sleep(400);
+}
+`
+    : ''
+}
+
+// Optional reference / start & end frame upload
+const refFiles = ${JSON.stringify(existingRefs)};
+const flowAttachItems = ${JSON.stringify(
+      isFlow
+        ? mode === 'video'
+          ? [
+              ...(existingRefs[0]
+                ? [{ slot: 'start', filePath: existingRefs[0], fileName: path.basename(existingRefs[0]) }]
+                : []),
+              ...(existingEndFrame
+                ? [{ slot: 'end', filePath: existingEndFrame, fileName: path.basename(existingEndFrame) }]
+                : []),
+            ]
+          : existingRefs.slice(0, 2).map((filePath) => ({
+              slot: 'asset',
+              filePath,
+              fileName: path.basename(filePath),
+            }))
+        : [],
+    )};
+
+if (${isFlow ? 'flowAttachItems.length > 0' : 'refFiles.length > 0'}) {
+  let uploaded = false;
+  ${
+    !isFlow
+      ? `
+  const uploadSelectors = 'input[type="file"]';
+  for (const sel of uploadSelectors.split(",").map((s) => s.trim()).filter(Boolean)) {
+    try {
+      await page.setInputFiles(sel, refFiles);
+      uploaded = true;
+      break;
+    } catch {}
+  }
+  `
+      : `
+  // Clear any leftover attached asset/frame chips from an earlier scene before attaching this step's frames
+  for (let c = 0; c < 4; c++) {
+    const clearSel = await page.evaluate(() => {
+      document.querySelectorAll("[data-flowcut-clear-chip]").forEach((el) => el.removeAttribute("data-flowcut-clear-chip"));
+      const btn = document.querySelector('button[aria-label="이미지 소재"]');
+      if (!btn) return "";
+      const st = getComputedStyle(btn);
+      const r = btn.getBoundingClientRect();
+      if (st.display === "none" || st.visibility === "hidden" || r.width < 6 || r.height < 6) return "";
+      btn.setAttribute("data-flowcut-clear-chip", "1");
+      return '[data-flowcut-clear-chip="1"]';
+    });
+    if (!clearSel) break;
+    await page.click(clearSel, { label: "clear previous Flow frame chip", timeout: 2000 }).catch(() => {});
+    await sleep(250);
+  }
+
+  const attachedSlots = [];
+  for (const refItem of flowAttachItems) {
+    try {
+      await findAndTagVisiblePromptBox();
+      const triggerSel = await page.evaluate((slotKind) => {
+        document.querySelectorAll("[data-flowcut-btn-ref]").forEach((el) => el.removeAttribute("data-flowcut-btn-ref"));
+        const isVis = (el) => {
+          if (!el || el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true") return false;
+          const st = getComputedStyle(el);
+          const r = el.getBoundingClientRect();
+          return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0" && r.width >= 8 && r.height >= 8;
+        };
+        const buttons = [...document.querySelectorAll('button, [role="button"]')].filter(isVis);
+        if (slotKind === "start") {
+          const startBtn =
+            buttons.find((b) => /^(시작|Start)$/i.test((b.innerText || "").trim()) && b.getBoundingClientRect().top > 520) ||
+            buttons.find((b) => /첫 번째 프레임|Start frame/i.test(b.getAttribute("aria-label") || ""));
+          if (startBtn) {
+            startBtn.setAttribute("data-flowcut-btn-ref", "1");
+            return { sel: '[data-flowcut-btn-ref="1"]', isClose: false };
+          }
+        } else if (slotKind === "end") {
+          const endBtn =
+            buttons.find((b) => /^(종료|End)$/i.test((b.innerText || "").trim()) && b.getBoundingClientRect().top > 520) ||
+            buttons.find((b) => /마지막 프레임|End frame/i.test(b.getAttribute("aria-label") || ""));
+          if (endBtn) {
+            endBtn.setAttribute("data-flowcut-btn-ref", "1");
+            return { sel: '[data-flowcut-btn-ref="1"]', isClose: false };
+          }
+          return { sel: "", isClose: false };
+        }
+        const assetBtn = document.querySelector('button[aria-label="프롬프트 상자에 소재 추가"], button[aria-label*="소재 추가"], button[aria-label*="Add to prompt"]');
+        if (assetBtn && isVis(assetBtn)) {
+          assetBtn.setAttribute("data-flowcut-btn-ref", "1");
+          return { sel: '[data-flowcut-btn-ref="1"]', isClose: (assetBtn.innerText || "").trim() === "close" };
+        }
+        return { sel: "", isClose: false };
+      }, refItem.slot);
+
+      if (triggerSel.sel && !triggerSel.isClose) {
+        await page.click(triggerSel.sel, {
+          label: refItem.slot === "start" ? "open Flow start frame modal" : refItem.slot === "end" ? "open Flow end frame modal" : "open Flow asset modal",
+          timeout: 3000
+        });
+        await sleep(600);
+        await captureLivePreview();
+      } else if (!triggerSel.sel) {
+        continue;
+      }
+
+      // Check if this exact filename already exists inside the opened project asset modal
+      const selectFileInModal = (targetName) => page.evaluate((fname) => {
+        document.querySelectorAll("[data-flowcut-pick-asset]").forEach((el) => el.removeAttribute("data-flowcut-pick-asset"));
+        const isVis = (el) => {
+          const st = getComputedStyle(el);
+          const r = el.getBoundingClientRect();
+          return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0" && r.width >= 8 && r.height >= 8;
+        };
+        const previewShown = [...document.querySelectorAll("img")].some(
+          (img) => isVis(img) && (img.getAttribute("alt") || "").includes(fname)
+        );
+        const textMatches = [...document.querySelectorAll("button, span, div, p")].filter((el) => {
+          if (!isVis(el)) return false;
+          const txt = (el.innerText || "").trim();
+          if (txt !== fname && !(txt.includes(fname) && txt.length < fname.length + 40)) return false;
+          if (/업로드 중|Uploading/i.test(txt)) return false;
+          return true;
+        });
+        // Prefer innermost matching element
+        const leaf = textMatches.find((el) => !textMatches.some((other) => other !== el && el.contains(other)));
+        if (!leaf) return { found: previewShown, clickedSel: "" };
+        leaf.setAttribute("data-flowcut-pick-asset", "1");
+        return { found: true, clickedSel: '[data-flowcut-pick-asset="1"]' };
+      }, targetName);
+
+      let assetState = await selectFileInModal(refItem.fileName);
+      if (!assetState.found) {
+        const uploadBtnSel = await page.evaluate(() => {
+          document.querySelectorAll("[data-flowcut-modal-upload]").forEach((el) => el.removeAttribute("data-flowcut-modal-upload"));
+          const btn = [...document.querySelectorAll("button")].find((b) => {
+            if (b.hasAttribute("disabled")) return false;
+            const st = getComputedStyle(b);
+            const r = b.getBoundingClientRect();
+            return st.display !== "none" && st.visibility !== "hidden" && r.width > 10 && /미디어 업로드|Upload media/i.test(b.innerText || "");
+          });
+          if (!btn) return "";
+          btn.setAttribute("data-flowcut-modal-upload", "1");
+          return '[data-flowcut-modal-upload="1"]';
+        });
+        if (uploadBtnSel) {
+          const chooserPromise = page.waitForFileChooser({ timeout: 5000 }).catch(() => null);
+          await page.click(uploadBtnSel, { label: "trigger Flow media upload chooser", timeout: 3000 });
+          const chooser = await chooserPromise;
+          if (chooser) {
+            await chooser.setFiles([refItem.filePath]);
+            for (let w = 0; w < 60; w++) {
+              await sleep(500);
+              if (w % 4 === 0) await captureLivePreview();
+              if (w < 2) continue;
+              const upStatus = await page.evaluate((fname) => {
+                const isVis = (el) => {
+                  const st = getComputedStyle(el);
+                  const r = el.getBoundingClientRect();
+                  return st.display !== "none" && st.visibility !== "hidden" && r.width >= 8 && r.height >= 8;
+                };
+                const modalText = (document.body?.innerText || "");
+                const isUploading = /업로드 중|Uploading/i.test(modalText);
+                const hasTargetText = [...document.querySelectorAll("button, span, div, p, img")].some((el) =>
+                  isVis(el) && ((el.innerText || "").includes(fname) || (el.getAttribute("alt") || "").includes(fname))
+                );
+                const addEnabled = [...document.querySelectorAll("button")].some((b) =>
+                  isVis(b) &&
+                  !b.hasAttribute("disabled") &&
+                  b.getAttribute("aria-disabled") !== "true" &&
+                  /프롬프트에 추가|Add to prompt/i.test(b.innerText || "")
+                );
+                return { isUploading, hasTargetText, addEnabled };
+              }, refItem.fileName);
+              if (!upStatus.isUploading && (upStatus.hasTargetText || w >= 12)) {
+                await sleep(400);
+                break;
+              }
+            }
+            assetState = await selectFileInModal(refItem.fileName);
+          }
+        }
+      }
+
+      if (assetState.clickedSel) {
+        await page.click(assetState.clickedSel, { label: "select uploaded frame image in modal", timeout: 3000 }).catch(() => {});
+        await sleep(450);
+      }
+
+      const addToPromptSel = await page.evaluate(() => {
+        document.querySelectorAll("[data-flowcut-add-to-prompt]").forEach((el) => el.removeAttribute("data-flowcut-add-to-prompt"));
+        const btn = [...document.querySelectorAll("button")].find((b) => {
+          if (b.hasAttribute("disabled") || b.getAttribute("aria-disabled") === "true") return false;
+          const st = getComputedStyle(b);
+          const r = b.getBoundingClientRect();
+          return st.display !== "none" && st.visibility !== "hidden" && r.width > 10 && /프롬프트에 추가|Add to prompt/i.test(b.innerText || "");
+        });
+        if (!btn) return "";
+        btn.setAttribute("data-flowcut-add-to-prompt", "1");
+        return '[data-flowcut-add-to-prompt="1"]';
+      });
+      if (addToPromptSel) {
+        await page.click(addToPromptSel, { label: "attach selected asset to Flow prompt", timeout: 3000 });
+        await sleep(700);
+        await captureLivePreview();
+        uploaded = true;
+        attachedSlots.push(refItem.slot + ":" + refItem.fileName);
+      }
+    } catch {
+      // continue gracefully even if attachment fails
+    } finally {
+      await closeFlowAssetModal();
+      await sleep(350);
+    }
+  }
+  if (attachedSlots.length > 0) console.log("FLOW_ATTACHED_SLOTS:", JSON.stringify(attachedSlots));
+  `
+  }
+  if (uploaded) await sleep(800);
+}
+
+// Snapshot existing media & text responses before generating
+const collectMediaNodes = () => page.evaluate(({ isVideo, isFlowProvider }) => {
+  const isFlowVideoTile = (img) => {
+    const alt = (img.getAttribute("alt") || "").trim();
+    if (alt === "소재 이미지") return false;
+    if ((img.clientWidth || 0) < 80 || (img.clientHeight || 0) < 80) return false;
+    if (/동영상|video/i.test(alt)) return true;
+    let cur = img.parentElement;
+    for (let d = 0; d < 4 && cur; d++) {
+      if (/play_circle/i.test(cur.innerText || "")) return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  };
+  const nodes = isFlowProvider && isVideo
+    ? [...document.querySelectorAll("video, video source, img")]
+    : [...document.querySelectorAll(isVideo ? "video, video source" : "img")];
+  return nodes
+    .map((el) => {
+      if (isFlowProvider && el.tagName === "IMG") {
+        const alt = (el.getAttribute("alt") || "").trim();
+        if (alt === "소재 이미지" || (el.clientWidth || 0) < 80 || (el.clientHeight || 0) < 80) {
+          return null;
+        }
+        if (isVideo && !isFlowVideoTile(el)) {
+          return null;
+        }
+      }
+      const src = el.getAttribute("src") || el.currentSrc || "";
+      const w = el.naturalWidth || el.videoWidth || el.clientWidth || 0;
+      const h = el.naturalHeight || el.videoHeight || el.clientHeight || 0;
+      const ready = el.tagName !== "IMG" || el.complete !== false;
+      return { src, w, h, ready };
+    })
+    .filter((x) => {
+      if (!x || !x.src || !x.ready) return false;
+      if (x.src.startsWith("data:image/svg") || x.src.includes(".svg")) return false;
+      if (x.src.includes("lh3.googleusercontent.com/a/")) return false;
+      if (x.src.includes("gravatar.com")) return false;
+      return x.w >= 200 && x.h >= 150;
+    });
+}, { isVideo: ${mode === 'video' ? 'true' : 'false'}, isFlowProvider: ${isFlow ? 'true' : 'false'} });
+
+const beforeMediaSnapshot = (await collectMediaNodes()).map((m) => m.src);
+const beforeRespCount = await page.evaluate((sel) => document.querySelectorAll(sel).length, ${JSON.stringify(responseSelector)});
+const countFlowActivityBlocks = () => page.evaluate(() => {
+  const isVis = (el) => {
+    const st = getComputedStyle(el);
+    if (st.display === "none" || st.visibility === "hidden" || st.opacity === "0") return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 || r.height > 0;
+  };
+  const matches = [...document.querySelectorAll('[role="alert"], [role="status"], div, p, span, li')].filter((el) => {
+    if (!isVis(el)) return false;
+    const txt = (el.innerText || "").trim();
+    return /비정상적인 활동이 감지되었습니다|페이지를 수정하는 브라우저 확장 프로그램|Unusual activity detected|browser extension that modifies/i.test(txt) && txt.length < 400;
+  });
+  return matches.filter((el) => !matches.some((o) => o !== el && el.contains(o))).length;
+});
+const beforeFlowBlockCount = ${isFlow ? 'true' : 'false'} ? await countFlowActivityBlocks() : 0;
+sawFlowActivityBlock = false;
+
+// Fill visible prompt box cleanly
+let filled = false;
+const hasPrompt = await findAndTagVisiblePromptBox();
+if (hasPrompt) {
+  try {
+    await page.click('[data-flowcut-prompt="1"]', { label: "focus prompt box", timeout: 3000 });
+    await sleep(150);
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("Backspace");
+    await sleep(100);
+    await page.keyboard.paste(${JSON.stringify(formattedPrompt)});
+    await sleep(500);
+    filled = await page.evaluate(() => {
+      const el = document.querySelector('[data-flowcut-prompt="1"]');
+      return Boolean(el && ((el.value || el.innerText || "").trim().length > 3));
+    });
+  } catch {}
+  if (!filled) {
+    try {
+      await page.fill('[data-flowcut-prompt="1"]', ${JSON.stringify(formattedPrompt)});
+      await sleep(300);
+      filled = true;
+    } catch {}
+  }
+}
+
+if (!filled) {
+  await task.handOff();
+  emitResult({
+    status: "needs_user_action",
+    taskSpaceId: task.spaceId,
+    message: "프롬프트 입력창을 찾지 못했습니다. Flow 창에서 [새 프로젝트]를 눌러 프롬프트 화면을 연 뒤 직접 붙여넣어 생성하거나 [완료 후 계속하기]를 눌러주세요."
+  });
+  return;
+}
+
+let clickedSend = false;
+if (${isFlow ? 'true' : 'false'}) {
+  clickedSend = await clickButtonByPattern(
+    "arrow_forward|생성 시작|Generate|Submit|보내기|Send",
+    "새 프로젝트|New project|Create project|컬렉션|도구|Collection|Tool|모드|Mode|설정|Settings",
+    "start Flow generation",
+    "submit",
+    false,
+    { allowLinks: false, nearPrompt: true }
+  );
+}
+if (!clickedSend) {
+  clickedSend = await tryClickAny(${JSON.stringify(submitSelectors)}, "start generation");
+}
+if (!clickedSend) {
+  await page.keyboard.press("Enter");
+}
+
+await captureLivePreview();
+
+// Wait for new generated image or video
+const timeoutMs = ${mode === 'video' ? 240_000 : 150_000};
+const startTime = Date.now();
+sawInlineError = false;
+
+while (Date.now() - startTime < timeoutMs) {
+  await sleep(1500);
+  if (${isFlow ? 'true' : 'false'}) {
+    const earlyBlockCount = await countFlowActivityBlocks();
+    if (earlyBlockCount > beforeFlowBlockCount) {
+      sawFlowActivityBlock = true;
+      break;
+    }
+  }
+  await captureLivePreview();
+  await sleep(1500);
+  const currentMedia = await collectMediaNodes();
+
+  const added = currentMedia.filter((m) => !beforeMediaSnapshot.includes(m.src));
+  if (added.length > 0) {
+    newMediaUrl = added[added.length - 1].src;
+    await sleep(1500);
+    break;
+  }
+
+  if (${isFlow ? 'true' : 'false'}) {
+    const curBlockCount = await countFlowActivityBlocks();
+    if (curBlockCount > beforeFlowBlockCount) {
+      sawFlowActivityBlock = true;
+      break;
+    }
+  } else {
+    const respState = await page.evaluate(({ respSel, stopSel, prevCount }) => {
+      const nodes = [...document.querySelectorAll(respSel)];
+      const isGenerating = Boolean(document.querySelector(stopSel));
+      const latest = nodes[nodes.length - 1];
+      const txt = latest ? (latest.innerText || latest.textContent || "").trim() : "";
+      return { count: nodes.length, isGenerating, txt };
+    }, { respSel: ${JSON.stringify(responseSelector)}, stopSel: ${JSON.stringify(stopSelector)}, prevCount: beforeRespCount });
+
+    if (respState.count > beforeRespCount && !respState.isGenerating && errorRegex.test(respState.txt)) {
+      sawInlineError = true;
+      break;
+    }
+  }
+}
+
+  if (newMediaUrl) break;
+  if (!sawInlineError || sawFlowActivityBlock) break;
+}
+
+if (!newMediaUrl) {
+  if (sawFlowActivityBlock) {
+    const blockedFlowProjectUrl = ${isFlow ? 'await getResolvedFlowProjectUrl()' : 'undefined'};
+    await finishKeepPage();
+    emitResult({
+      status: "failed",
+      errorCode: "flow_activity_blocked",
+      taskSpaceId: activeSpaceId,
+      flowProjectUrl: blockedFlowProjectUrl,
+      message: ${JSON.stringify(FLOW_ACTIVITY_BLOCK_MESSAGE)}
+    });
+    return;
+  }
+  if (sawInlineError) {
+    await finishKeepPage();
+    emitResult({
+      status: "failed",
+      taskSpaceId: activeSpaceId,
+      message: ${JSON.stringify(`${providerName}에서 일시적 오류 또는 이미지 생성 제한 응답이 떴습니다. 잠시 후 다시 시도하거나 다른 무료 AI 서비스를 선택해 주세요.`)}
+    });
+    return;
+  }
+  const timeoutFlowProjectUrl = ${isFlow ? 'await getResolvedFlowProjectUrl()' : 'undefined'};
+  await task.handOff();
+  emitResult({
+    status: "needs_user_action",
+    taskSpaceId: task.spaceId,
+    flowProjectUrl: timeoutFlowProjectUrl,
+    message: "생성이 오래 걸리거나 무료 한도 안내가 떴을 수 있습니다. 브라우저를 확인하고 이미지/영상이 완성되면 [브라우저에서 가져오기] 버튼을 눌러주세요."
+  });
+  return;
+}
+
+const outputPath = ${JSON.stringify(outputPath)};
+let ok = false;
+if (${isFlow && mode === 'video' ? 'true' : 'false'}) {
+  await closeFlowAssetModal();
+  const projectGridUrl = await page.evaluate(() => location.href.replace(/\\/edit\\/.*$/, ""));
+  const vTileSel = await page.evaluate((targetSrc) => {
+    document.querySelectorAll("[data-flowcut-new-vtile]").forEach((el) => el.removeAttribute("data-flowcut-new-vtile"));
+    const imgs = [...document.querySelectorAll("img")].filter((el) => {
+      const s = el.getAttribute("src") || el.currentSrc || "";
+      if (!s) return false;
+      const alt = (el.getAttribute("alt") || "").trim();
+      if (alt === "소재 이미지" || (el.clientWidth || 0) < 80 || (el.clientHeight || 0) < 80) return false;
+      if (/동영상|video/i.test(alt)) return true;
+      let cur = el.parentElement;
+      for (let d = 0; d < 4 && cur; d++) {
+        if (/play_circle/i.test(cur.innerText || "")) return true;
+        cur = cur.parentElement;
+      }
+      return false;
+    });
+    const exact = imgs.find((el) => (el.getAttribute("src") || el.currentSrc || "") === targetSrc) || imgs[0];
+    if (!exact) return "";
+    exact.setAttribute("data-flowcut-new-vtile", "1");
+    return '[data-flowcut-new-vtile="1"]';
+  }, newMediaUrl);
+
+  if (vTileSel) {
+    await page.click(vTileSel, { label: "open Flow generated video tile", timeout: 4000 }).catch(() => {});
+    for (let w = 0; w < 12; w++) {
+      await sleep(500);
+      const hasDl = await page.evaluate(() =>
+        Boolean(document.querySelector('button[aria-label="미디어 다운로드"], button[aria-label*="다운로드"], button[aria-label*="Download"]'))
+      );
+      if (hasDl) break;
+    }
+    ok = await downloadFlowVideoViaEditMenu(outputPath);
+  }
+
+  const curAfterVdl = await page.evaluate(() => location.href);
+  if (curAfterVdl.includes("/edit/") && projectGridUrl) {
+    await page.goto(projectGridUrl, { timeout: 30000 }).catch(() => {});
+    await page.waitForLoadState("domcontentloaded").catch(() => {});
+    await sleep(1000);
+  }
+} else {
+  ok = await downloadAssetToPath(newMediaUrl, outputPath, ${isFlow ? 'true' : 'false'});
+}
+
+if (!ok) {
+  const failFlowProjectUrl = ${isFlow ? 'await getResolvedFlowProjectUrl()' : 'undefined'};
+  await task.handOff();
+  emitResult({
+    status: "needs_user_action",
+    taskSpaceId: task.spaceId,
+    flowProjectUrl: failFlowProjectUrl,
+    message: "생성된 이미지를 자동 저장하지 못했습니다. [브라우저에서 가져오기]를 다시 누르거나 직접 다운로드 후 [파일] 버튼으로 불러와 주세요."
+  });
+  return;
+}
+
+const completedFlowProjectUrl = ${isFlow ? 'await getResolvedFlowProjectUrl()' : 'undefined'};
+await finishKeepPage();
+emitResult({
+  status: "ok",
+  taskSpaceId: activeSpaceId,
+  flowProjectUrl: completedFlowProjectUrl,
+  savedPath: outputPath,
+  message: "무료 웹 AI 생성 및 다운로드 완료!"
+});
+`,
+    );
+
+    onEvent({
+      projectId,
+      provider,
+      stage,
+      itemId,
+      status: 'running',
+      message: `${WEB_AI_PROVIDERS[provider].shortName}에서 ${mode === 'image' ? '이미지' : '영상'} 생성 중...`,
+    });
+
+    let lastPreviewMtime = 0;
+    let previewPollingBusy = false;
+    const previewPoller = enableLivePreview
+      ? setInterval(() => {
+          if (previewPollingBusy) return;
+          previewPollingBusy = true;
+          void fs
+            .stat(livePreviewPath)
+            .then((st) => {
+              if (st.size > 1024 && st.mtimeMs !== lastPreviewMtime) {
+                lastPreviewMtime = st.mtimeMs;
+                onEvent({
+                  projectId,
+                  provider,
+                  stage,
+                  itemId,
+                  status: 'preview',
+                  message: '',
+                  previewPath: livePreviewPath,
+                  previewTs: Math.round(st.mtimeMs),
+                });
+              }
+            })
+            .catch(() => {})
+            .finally(() => {
+              previewPollingBusy = false;
+            });
+        }, 700)
+      : null;
+
+    let result;
+    try {
+      result = await this.runner.runScript<BrowserStepOutput>(script, {
+        customPath: customEgoPath,
+        timeoutMs: mode === 'video' ? 360_000 : 340_000,
+        onLog: (line) => {
+          if (line.startsWith('[stderr] ')) return;
+          onEvent({
+            projectId,
+            provider,
+            stage,
+            itemId,
+            status: 'log',
+            message: line,
+          });
+        },
+      });
+    } finally {
+      if (previewPoller) clearInterval(previewPoller);
+    }
+
+    if (result.data) return result.data;
+    const rawErr =
+      result.stderr.trim() ||
+      result.stdout.trim() ||
+      'ego-browser 실행 결과를 받지 못했습니다.';
+    const classified = classifyBrowserError(rawErr);
+    return {
+      status: classified.isUserAction ? 'needs_user_action' : 'failed',
+      taskSpaceId: spaceId ?? 0,
+      message: classified.friendlyMessage,
+    };
+  }
+
+  async grabLatestMediaFromBrowser(options: {
+    projectId: string;
+    provider: WebAiProvider;
+    mode: 'image' | 'video';
+    outputPath: string;
+    spaceId?: number | null;
+    flowProjectUrl?: string | null;
+    flowPickStep?: 'open' | 'confirm';
+    flowSelectors: FlowSelectorConfig;
+    customEgoPath?: string;
+    onEvent: (ev: FlowJobEvent) => void;
+  }): Promise<BrowserStepOutput> {
+    const {
+      projectId,
+      provider,
+      mode,
+      outputPath,
+      spaceId,
+      flowProjectUrl,
+      flowPickStep,
+      flowSelectors,
+      customEgoPath,
+      onEvent,
+    } = options;
+
+    await fs.mkdir(path.dirname(outputPath), { recursive: true });
+    const dlSelectors = this.getDownloadButtonSelectors(provider, flowSelectors);
+    const isFlow = provider === 'google-flow';
+    const targetFlowProjectUrl = isFlow ? (flowProjectUrl || '').trim() : '';
+
+    const script = this.buildGuardedScript(
+      provider,
+      spaceId,
+      true,
+      `
+${this.buildDownloadHelpersSnippet(dlSelectors)}
+
+const TRACK_FLOW_URL = ${isFlow ? 'true' : 'false'};
+const TARGET_FLOW_URL = ${JSON.stringify(targetFlowProjectUrl)};
+const FLOW_BASE_URL = ${JSON.stringify(flowSelectors.url)};
+const getNormalizedFlowProjectUrl = async () => {
+  if (!TRACK_FLOW_URL) return undefined;
+  try {
+    const u = await page.evaluate(() =>
+      location.href.includes("/project/")
+        ? location.href.replace(/\\/edit\\/.*$/, "").replace(/[?#].*$/, "")
+        : ""
+    );
+    return u || undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+${
+  isFlow && flowPickStep === 'open'
+    ? `
+const curHref = await page.evaluate(() => location.href).catch(() => "");
+let destUrl = TARGET_FLOW_URL;
+if (!destUrl) {
+  if (/flow\\.google\\.com.*\\/project\\/[^/]+\\/edit\\//.test(curHref)) {
+    destUrl = curHref.replace(/\\/edit\\/.*$/, "");
+  } else if (!curHref.includes("flow.google.com") && !curHref.includes("labs.google")) {
+    destUrl = FLOW_BASE_URL;
+  }
+}
+if (destUrl) {
+  const normCur = curHref.replace(/\\/edit\\/.*$/, "").replace(/[?#].*$/, "");
+  if (normCur !== destUrl) {
+    await page.goto(destUrl, { timeout: 45000 }).catch(() => {});
+    await page.waitForLoadState("domcontentloaded").catch(() => {});
+    await sleep(1000);
+  }
+}
+await page.evaluate((isVideo) => {
+  const existing = document.getElementById("__flowcut_pick_guide");
+  if (existing) existing.remove();
+  const banner = document.createElement("div");
+  banner.id = "__flowcut_pick_guide";
+  banner.style.cssText = [
+    "position:fixed",
+    "top:12px",
+    "left:50%",
+    "transform:translateX(-50%)",
+    "z-index:2147483647",
+    "pointer-events:none",
+    "background:rgba(14,165,233,0.95)",
+    "color:#09090b",
+    "font-family:-apple-system,BlinkMacSystemFont,sans-serif",
+    "font-size:13px",
+    "font-weight:700",
+    "padding:10px 18px",
+    "border-radius:9999px",
+    "box-shadow:0 8px 24px rgba(0,0,0,0.35)",
+  ].join(";");
+  banner.textContent = isVideo
+    ? "가져올 영상 클립을 클릭해 열어둔 뒤 앱에서 [선택한 항목 가져오기]를 눌러주세요"
+    : "가져올 이미지를 클릭해 열어둔 뒤 앱에서 [선택한 항목 가져오기]를 눌러주세요";
+  document.body?.appendChild(banner);
+}, ${mode === 'video' ? 'true' : 'false'}).catch(() => {});
+
+const resolvedFlowProjectUrl = await getNormalizedFlowProjectUrl();
+await task.handOff();
+emitResult({
+  status: "needs_user_action",
+  taskSpaceId: activeSpaceId,
+  flowProjectUrl: resolvedFlowProjectUrl,
+  message: ${JSON.stringify(
+    mode === 'video'
+      ? 'Google Flow에서 가져올 영상 클립을 클릭해 열어둔 뒤 [선택한 항목 가져오기]를 눌러주세요.'
+      : 'Google Flow에서 가져올 이미지를 클릭해 열어둔 뒤 [선택한 항목 가져오기]를 눌러주세요.',
+  )}
+});
+return;
+`
+    : ''
+}
+
+await page.evaluate(() => document.getElementById("__flowcut_pick_guide")?.remove()).catch(() => {});
+
+let ok = false;
+if (${provider === 'google-flow' && mode === 'video' ? 'true' : 'false'}) {
+  const projectGridUrl = await page.evaluate(() => location.href.replace(/\\/edit\\/.*$/, ""));
+  const alreadyOnEdit = await page.evaluate(() =>
+    location.href.includes("/edit/") &&
+    Boolean(document.querySelector('button[aria-label="미디어 다운로드"], button[aria-label*="다운로드"], button[aria-label*="Download"]'))
+  );
+  if (alreadyOnEdit) {
+    ok = await downloadFlowVideoViaEditMenu(${JSON.stringify(outputPath)});
+  } else {
+    const vTileSel = await page.evaluate(() => {
+      document.querySelectorAll("[data-flowcut-grab-vtile]").forEach((el) => el.removeAttribute("data-flowcut-grab-vtile"));
+      const imgs = [...document.querySelectorAll("img")].filter((el) => {
+        const s = el.getAttribute("src") || el.currentSrc || "";
+        if (!s || (!s.includes("/asb/") && !s.includes("flow.google.com"))) return false;
+        const alt = (el.getAttribute("alt") || "").trim();
+        if (alt === "소재 이미지" || (el.clientWidth || 0) < 80 || (el.clientHeight || 0) < 80) return false;
+        if (/동영상|video/i.test(alt)) return true;
+        let cur = el.parentElement;
+        for (let d = 0; d < 4 && cur; d++) {
+          if (/play_circle/i.test(cur.innerText || "")) return true;
+          cur = cur.parentElement;
+        }
+        return false;
+      });
+      if (imgs.length === 0) return "";
+      imgs[0].setAttribute("data-flowcut-grab-vtile", "1");
+      return '[data-flowcut-grab-vtile="1"]';
+    });
+    if (!vTileSel) {
+      await finishKeepPage();
+      emitResult({
+        status: "failed",
+        taskSpaceId: activeSpaceId,
+        message: "열린 Flow 화면에서 가져올 영상을 찾지 못했습니다. 영상 생성이 끝난 뒤 다시 눌러주세요."
+      });
+      return;
+    }
+    await page.click(vTileSel, { label: "open Flow generated video tile", timeout: 4000 }).catch(() => {});
+    for (let w = 0; w < 12; w++) {
+      await sleep(500);
+      const hasDl = await page.evaluate(() =>
+        Boolean(document.querySelector('button[aria-label="미디어 다운로드"], button[aria-label*="다운로드"], button[aria-label*="Download"]'))
+      );
+      if (hasDl) break;
+    }
+    ok = await downloadFlowVideoViaEditMenu(${JSON.stringify(outputPath)});
+  }
+  const curAfterGrab = await page.evaluate(() => location.href);
+  if (curAfterGrab.includes("/edit/") && projectGridUrl) {
+    await page.goto(projectGridUrl, { timeout: 30000 }).catch(() => {});
+    await page.waitForLoadState("domcontentloaded").catch(() => {});
+    await sleep(800);
+  }
+} else {
+  const pickResult = await page.evaluate(({ isVideo, isFlow }) => {
+    const nodes = [...document.querySelectorAll(isVideo ? "video, video source" : "img")];
+    const candidates = nodes
+      .map((el) => {
+        const src = el.getAttribute("src") || el.currentSrc || "";
+        const w = el.naturalWidth || el.videoWidth || el.clientWidth || 0;
+        const h = el.naturalHeight || el.videoHeight || el.clientHeight || 0;
+        const ready = isVideo || el.tagName !== "IMG" || el.complete !== false;
+        return { src, w, h, ready };
+      })
+      .filter((x) => {
+        if (!x.src || !x.ready) return false;
+        if (x.src.startsWith("data:image/svg") || x.src.includes(".svg")) return false;
+        if (x.src.includes("lh3.googleusercontent.com/a/")) return false;
+        if (x.src.includes("gravatar.com")) return false;
+        return x.w >= 200 && x.h >= 150;
+      });
+    if (candidates.length === 0) return null;
+    if (isFlow) {
+      const flowAssets = candidates.filter((c) => c.src.includes("/asb/") || c.src.includes("flow.google.com"));
+      const pool = flowAssets.length > 0 ? flowAssets : candidates;
+      if (location.href.includes("/edit/")) {
+        return [...pool].sort((a, b) => (b.w * b.h) - (a.w * a.h))[0];
+      }
+      return pool[0];
+    }
+    return candidates[candidates.length - 1];
+  }, { isVideo: ${mode === 'video' ? 'true' : 'false'}, isFlow: ${provider === 'google-flow' ? 'true' : 'false'} });
+
+  if (!pickResult) {
+    await finishKeepPage();
+    emitResult({
+      status: "failed",
+      taskSpaceId: activeSpaceId,
+      message: "열린 브라우저 화면에서 가져올 " + (${mode === 'video' ? '"영상"' : '"이미지"'}) + "을 찾지 못했습니다. 생성이 끝난 뒤 다시 눌러주세요."
+    });
+    return;
+  }
+
+  const allowEditImageDl = ${isFlow && mode === 'image' ? 'true' : 'false'} && await page.evaluate(() => location.href.includes("/edit/")).catch(() => false);
+  ok = await downloadAssetToPath(pickResult.src, ${JSON.stringify(outputPath)}, allowEditImageDl);
+}
+if (!ok) {
+  await finishKeepPage();
+  emitResult({
+    status: "failed",
+    taskSpaceId: activeSpaceId,
+    message: "브라우저에서 파일을 저장하지 못했습니다."
+  });
+  return;
+}
+
+const completedFlowProjectUrl = await getNormalizedFlowProjectUrl();
+await finishKeepPage();
+emitResult({
+  status: "ok",
+  taskSpaceId: activeSpaceId,
+  flowProjectUrl: completedFlowProjectUrl,
+  savedPath: ${JSON.stringify(outputPath)},
+  message: "브라우저의 최신 결과물을 프로젝트에 적용했습니다!"
+});
+`,
+    );
+
+    const result = await this.runner.runScript<BrowserStepOutput>(script, {
+      customPath: customEgoPath,
+      timeoutMs: 70_000,
+      onLog: (line) =>
+        onEvent({
+          projectId,
+          provider,
+          stage: 'idle',
+          status: 'log',
+          message: line,
+        }),
+    });
+
+    if (result.data) return result.data;
+    const rawErr =
+      result.stderr.trim() || result.stdout.trim() || 'ego-browser 결과를 받지 못했습니다.';
+    const classified = classifyBrowserError(rawErr);
+    return {
+      status: classified.isUserAction ? 'needs_user_action' : 'failed',
+      taskSpaceId: spaceId ?? 0,
+      message: classified.friendlyMessage,
+    };
+  }
+
+  async runPipeline(options: {
+    project: ProjectData;
+    stage: 'characters' | 'scenes' | 'videos';
+    targetIds?: string[];
+    imageProvider: ImageGenerationProvider;
+    videoProvider: VideoGenerationProvider;
+    geminiApiKey?: string;
+    flowSelectors: FlowSelectorConfig;
+    flowGenConfig?: Partial<FlowGenerationConfig>;
+    customEgoPath?: string;
+    customFfmpegPath?: string;
+    resumeFromUser?: boolean;
+    onResolveAssetPath: (
+      subdir: 'assets/characters' | 'assets/scenes' | 'assets/clips',
+      filename: string,
+    ) => Promise<string>;
+    onEvent: (ev: FlowJobEvent) => void;
+  }): Promise<{
+    taskSpaceId: number | null;
+    provider?: WebAiProvider;
+    pausedForUser: boolean;
+    flowProjectUrl?: string;
+    errorCode?: 'flow_activity_blocked';
+    errorMessage?: string;
+  }> {
+    this.cancelled = false;
+    const {
+      project,
+      stage,
+      targetIds,
+      imageProvider,
+      videoProvider,
+      geminiApiKey,
+      flowSelectors,
+      flowGenConfig,
+      customEgoPath,
+      customFfmpegPath,
+      onEvent,
+    } = options;
+
+    const aspectRatio = project.format === 'shorts' ? '9:16' : '16:9';
+    let resumeNext = Boolean(options.resumeFromUser);
+    let currentFlowProjectUrl = project.flowProjectUrl;
+
+    if (stage === 'characters' || stage === 'scenes') {
+      const webProvider = mapImageProviderToWeb(imageProvider);
+      let currentSpaceId = webProvider ? resolveProviderTaskSpaceId(project, webProvider) : null;
+
+      if (stage === 'characters') {
+        const items = project.plan.characters.filter(
+          (c) => !targetIds || targetIds.includes(c.id),
+        );
+        for (const char of items) {
+          if (this.cancelled) break;
+          const charIndex = project.plan.characters.findIndex((c) => c.id === char.id) + 1;
+          const outPath = await options.onResolveAssetPath(
+            'assets/characters',
+            buildAssetFilename({
+              kind: 'character',
+              index: charIndex > 0 ? charIndex : undefined,
+              label: char.name,
+              ext: 'png',
+            }),
+          );
+
+          if (!webProvider) {
+            // Optional Paid Gemini API
+            onEvent({
+              projectId: project.id,
+              stage: 'characters',
+              itemId: char.id,
+              status: 'running',
+              message: `${char.name} 이미지 생성 중 (Gemini 유료 API)...`,
+            });
+            try {
+              const saved = await generateImageWithGeminiApi(
+                geminiApiKey || '',
+                `${char.visualPrompt}. Aspect ratio ${aspectRatio}.`,
+                project.format,
+                outPath,
+              );
+              onEvent({
+                projectId: project.id,
+                stage: 'characters',
+                itemId: char.id,
+                status: 'completed',
+                message: 'Gemini API 생성 완료',
+                assetPath: saved,
+              });
+            } catch (err) {
+              onEvent({
+                projectId: project.id,
+                stage: 'characters',
+                itemId: char.id,
+                status: 'failed',
+                message: err instanceof Error ? err.message : String(err),
+              });
+            }
+            continue;
+          }
+
+          const res = await this.generateMediaViaBrowser({
+            projectId: project.id,
+            provider: webProvider,
+            stage: 'characters',
+            itemId: char.id,
+            mode: 'image',
+            prompt: char.visualPrompt,
+            aspectRatio,
+            referenceFiles: [],
+            outputPath: outPath,
+            spaceId: currentSpaceId,
+            flowProjectUrl: currentFlowProjectUrl,
+            flowSelectors,
+            flowGenConfig,
+            customEgoPath,
+            resumeFromUser: resumeNext,
+            onEvent,
+          });
+          resumeNext = false;
+          if (res.taskSpaceId) currentSpaceId = res.taskSpaceId;
+          if (res.flowProjectUrl) currentFlowProjectUrl = res.flowProjectUrl;
+
+          if (res.status === 'needs_user_action') {
+            onEvent({
+              projectId: project.id,
+              provider: webProvider,
+              stage: 'characters',
+              itemId: char.id,
+              status: 'needs_user_action',
+              message: res.message,
+              taskSpaceId: currentSpaceId,
+              flowProjectUrl: currentFlowProjectUrl,
+            });
+            return {
+              taskSpaceId: currentSpaceId,
+              provider: webProvider,
+              pausedForUser: true,
+              flowProjectUrl: currentFlowProjectUrl,
+            };
+          }
+          if (res.errorCode === 'flow_activity_blocked') {
+            onEvent({
+              projectId: project.id,
+              provider: webProvider,
+              stage: 'characters',
+              itemId: char.id,
+              status: 'failed',
+              errorCode: 'flow_activity_blocked',
+              message: res.message,
+              taskSpaceId: currentSpaceId,
+              flowProjectUrl: currentFlowProjectUrl,
+            });
+            return {
+              taskSpaceId: currentSpaceId,
+              provider: webProvider,
+              pausedForUser: false,
+              flowProjectUrl: currentFlowProjectUrl,
+              errorCode: 'flow_activity_blocked',
+              errorMessage: res.message,
+            };
+          }
+          onEvent({
+            projectId: project.id,
+            provider: webProvider,
+            stage: 'characters',
+            itemId: char.id,
+            status: res.status === 'ok' ? 'completed' : 'failed',
+            message: res.message,
+            assetPath: res.savedPath,
+            taskSpaceId: currentSpaceId,
+            flowProjectUrl: currentFlowProjectUrl,
+          });
+        }
+        return {
+          taskSpaceId: currentSpaceId,
+          provider: webProvider ?? undefined,
+          pausedForUser: false,
+          flowProjectUrl: currentFlowProjectUrl,
+        };
+      }
+
+      // stage === 'scenes'
+      const items = project.plan.scenes.filter(
+        (s) => !targetIds || targetIds.includes(s.id),
+      );
+      for (const scene of items) {
+        if (this.cancelled) break;
+        const refPaths = scene.characterIds
+          .map((cid) => project.plan.characters.find((c) => c.id === cid)?.assetPath)
+          .filter((p): p is string => Boolean(p));
+        const outPath = await options.onResolveAssetPath(
+          'assets/scenes',
+          buildAssetFilename({
+            kind: 'scene_image',
+            index: scene.index,
+            label: scene.title,
+            ext: 'png',
+          }),
+        );
+
+        if (!webProvider) {
+          onEvent({
+            projectId: project.id,
+            stage: 'scenes',
+            itemId: scene.id,
+            status: 'running',
+            message: `씬 ${scene.index} 이미지 생성 중 (Gemini 유료 API)...`,
+          });
+          try {
+            const saved = await generateImageWithGeminiApi(
+              geminiApiKey || '',
+              `${scene.imagePrompt}. Aspect ratio ${aspectRatio}.`,
+              project.format,
+              outPath,
+            );
+            onEvent({
+              projectId: project.id,
+              stage: 'scenes',
+              itemId: scene.id,
+              status: 'completed',
+              message: 'Gemini API 생성 완료',
+              assetPath: saved,
+            });
+          } catch (err) {
+            onEvent({
+              projectId: project.id,
+              stage: 'scenes',
+              itemId: scene.id,
+              status: 'failed',
+              message: err instanceof Error ? err.message : String(err),
+            });
+          }
+          continue;
+        }
+
+        const res = await this.generateMediaViaBrowser({
+          projectId: project.id,
+          provider: webProvider,
+          stage: 'scenes',
+          itemId: scene.id,
+          mode: 'image',
+          prompt: scene.imagePrompt,
+          aspectRatio,
+          referenceFiles: refPaths,
+          outputPath: outPath,
+          spaceId: currentSpaceId,
+          flowProjectUrl: currentFlowProjectUrl,
+          flowSelectors,
+          flowGenConfig,
+          customEgoPath,
+          resumeFromUser: resumeNext,
+          onEvent,
+        });
+        resumeNext = false;
+        if (res.taskSpaceId) currentSpaceId = res.taskSpaceId;
+        if (res.flowProjectUrl) currentFlowProjectUrl = res.flowProjectUrl;
+
+        if (res.status === 'needs_user_action') {
+          onEvent({
+            projectId: project.id,
+            provider: webProvider,
+            stage: 'scenes',
+            itemId: scene.id,
+            status: 'needs_user_action',
+            message: res.message,
+            taskSpaceId: currentSpaceId,
+            flowProjectUrl: currentFlowProjectUrl,
+          });
+          return {
+            taskSpaceId: currentSpaceId,
+            provider: webProvider,
+            pausedForUser: true,
+            flowProjectUrl: currentFlowProjectUrl,
+          };
+        }
+        if (res.errorCode === 'flow_activity_blocked') {
+          onEvent({
+            projectId: project.id,
+            provider: webProvider,
+            stage: 'scenes',
+            itemId: scene.id,
+            status: 'failed',
+            errorCode: 'flow_activity_blocked',
+            message: res.message,
+            taskSpaceId: currentSpaceId,
+            flowProjectUrl: currentFlowProjectUrl,
+          });
+          return {
+            taskSpaceId: currentSpaceId,
+            provider: webProvider,
+            pausedForUser: false,
+            flowProjectUrl: currentFlowProjectUrl,
+            errorCode: 'flow_activity_blocked',
+            errorMessage: res.message,
+          };
+        }
+        onEvent({
+          projectId: project.id,
+          provider: webProvider,
+          stage: 'scenes',
+          itemId: scene.id,
+          status: res.status === 'ok' ? 'completed' : 'failed',
+          message: res.message,
+          assetPath: res.savedPath,
+          taskSpaceId: currentSpaceId,
+          flowProjectUrl: currentFlowProjectUrl,
+        });
+      }
+      return {
+        taskSpaceId: currentSpaceId,
+        provider: webProvider ?? undefined,
+        pausedForUser: false,
+        flowProjectUrl: currentFlowProjectUrl,
+      };
+    }
+
+    // stage === 'videos'
+    const webProvider = mapVideoProviderToWeb(videoProvider);
+    let currentSpaceId = webProvider ? resolveProviderTaskSpaceId(project, webProvider) : null;
+    const items = project.plan.scenes.filter(
+      (s) => !targetIds || targetIds.includes(s.id),
+    );
+
+    for (let idx = 0; idx < items.length; idx++) {
+      if (this.cancelled) break;
+      const scene = items[idx];
+      const outPath = await options.onResolveAssetPath(
+        'assets/clips',
+        buildAssetFilename({
+          kind: 'scene_video',
+          index: scene.index,
+          label: scene.title,
+          ext: 'mp4',
+        }),
+      );
+
+      if (!webProvider) {
+        // Free instant local Ken Burns motion conversion from scene image
+        if (!scene.imagePath) {
+          onEvent({
+            projectId: project.id,
+            stage: 'videos',
+            itemId: scene.id,
+            status: 'failed',
+            message: '장면 이미지가 먼저 필요합니다. 먼저 이미지를 생성하거나 업로드해주세요.',
+          });
+          continue;
+        }
+        onEvent({
+          projectId: project.id,
+          stage: 'videos',
+          itemId: scene.id,
+          status: 'running',
+          message: `씬 ${scene.index} 이미지에 부드러운 움직임 적용 중 (무료·즉시)...`,
+        });
+        try {
+          await convertImageToKenBurnsClip({
+            imagePath: scene.imagePath,
+            outputPath: outPath,
+            format: project.format,
+            durationSec: scene.durationSec,
+            motionIndex: scene.index - 1,
+            customFfmpegPath,
+          });
+          onEvent({
+            projectId: project.id,
+            stage: 'videos',
+            itemId: scene.id,
+            status: 'completed',
+            message: '이미지→영상 변환 완료!',
+            assetPath: outPath,
+            durationSec: scene.durationSec,
+          });
+        } catch (err) {
+          onEvent({
+            projectId: project.id,
+            stage: 'videos',
+            itemId: scene.id,
+            status: 'failed',
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
+        continue;
+      }
+
+      const refPaths: string[] = [];
+      if (scene.imagePath) refPaths.push(scene.imagePath);
+      for (const cid of scene.characterIds) {
+        const cp = project.plan.characters.find((c) => c.id === cid)?.assetPath;
+        if (cp) refPaths.push(cp);
+      }
+
+      const targetAutoDurationSec =
+        scene.ttsDurationSec && scene.ttsDurationSec > 0
+          ? Math.ceil(scene.ttsDurationSec + 0.3)
+          : scene.durationSec || 5;
+      const sceneVideoDurationSec =
+        flowGenConfig?.videoDurationSec && flowGenConfig.videoDurationSec > 0
+          ? flowGenConfig.videoDurationSec
+          : Math.max(3, Math.min(15, Math.round(targetAutoDurationSec)));
+
+      const res = await this.generateMediaViaBrowser({
+        projectId: project.id,
+        provider: webProvider,
+        stage: 'videos',
+        itemId: scene.id,
+        mode: 'video',
+        prompt: `${scene.videoPrompt}. Camera: ${scene.cameraMovement}.`,
+        aspectRatio,
+        referenceFiles: refPaths,
+        outputPath: outPath,
+        spaceId: currentSpaceId,
+        flowProjectUrl: currentFlowProjectUrl,
+        flowSelectors,
+        flowGenConfig: { ...flowGenConfig, videoDurationSec: sceneVideoDurationSec },
+        customEgoPath,
+        resumeFromUser: resumeNext,
+        onEvent,
+      });
+      resumeNext = false;
+      if (res.taskSpaceId) currentSpaceId = res.taskSpaceId;
+      if (res.flowProjectUrl) currentFlowProjectUrl = res.flowProjectUrl;
+
+      if (res.status === 'needs_user_action') {
+        onEvent({
+          projectId: project.id,
+          provider: webProvider,
+          stage: 'videos',
+          itemId: scene.id,
+          status: 'needs_user_action',
+          message: res.message,
+          taskSpaceId: currentSpaceId,
+          flowProjectUrl: currentFlowProjectUrl,
+        });
+        return {
+          taskSpaceId: currentSpaceId,
+          provider: webProvider,
+          pausedForUser: true,
+          flowProjectUrl: currentFlowProjectUrl,
+        };
+      }
+
+      if (res.errorCode === 'flow_activity_blocked') {
+        onEvent({
+          projectId: project.id,
+          provider: webProvider,
+          stage: 'videos',
+          itemId: scene.id,
+          status: 'failed',
+          errorCode: 'flow_activity_blocked',
+          message: res.message,
+          taskSpaceId: currentSpaceId,
+          flowProjectUrl: currentFlowProjectUrl,
+        });
+        return {
+          taskSpaceId: currentSpaceId,
+          provider: webProvider,
+          pausedForUser: false,
+          flowProjectUrl: currentFlowProjectUrl,
+          errorCode: 'flow_activity_blocked',
+          errorMessage: res.message,
+        };
+      }
+
+      let durationSec = scene.durationSec;
+      if (res.status === 'ok' && res.savedPath) {
+        try {
+          const info = await probeMedia(res.savedPath, customFfmpegPath);
+          if (info.durationSec > 0) durationSec = info.durationSec;
+        } catch {
+          // keep planned duration
+        }
+      }
+
+      onEvent({
+        projectId: project.id,
+        provider: webProvider,
+        stage: 'videos',
+        itemId: scene.id,
+        status: res.status === 'ok' ? 'completed' : 'failed',
+        message: res.message,
+        assetPath: res.savedPath,
+        durationSec,
+        taskSpaceId: currentSpaceId,
+        flowProjectUrl: currentFlowProjectUrl,
+      });
+    }
+
+    return {
+      taskSpaceId: currentSpaceId,
+      provider: webProvider ?? undefined,
+      pausedForUser: false,
+      flowProjectUrl: currentFlowProjectUrl,
+    };
+  }
+}

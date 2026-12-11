@@ -1,0 +1,1431 @@
+import { BrowserWindow, app, clipboard, dialog, ipcMain, nativeTheme, protocol, screen, shell } from 'electron';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import { Readable } from 'node:stream';
+import { v4 as uuidv4 } from 'uuid';
+import type {
+  BgmProvider,
+  ContentPlan,
+  EnvironmentDiagnostics,
+  ImageGenerationProvider,
+  PlanProvider,
+  ProjectData,
+  Sa3ModelVariant,
+  VideoFormat,
+  VideoGenerationProvider,
+  WebAiProvider,
+  YouTubeUploadConfig,
+} from '../shared/types';
+import { ProjectStore } from './projectStore';
+import { SettingsStore } from './settingsStore';
+import { checkEgoBrowserStatus } from './services/egoBrowserService';
+import {
+  captureVideoFrame,
+  detectStillSegments,
+  convertImageToKenBurnsClip,
+  detectHardwareEncoder,
+  extractAudioForStt,
+  extractAudioWaveformPeaks,
+  probeMedia,
+  resolveBinaryPath,
+  resolveWhisperCliPath,
+} from './services/ffmpegService';
+import {
+  type PlanGenerationInput,
+  generateArtStylePreviewImage,
+  generateBgmWithLyria,
+  generateContentPlan,
+  generateThumbnailBaseImage,
+  generateTtsAudio,
+  testGeminiApiKey,
+  transcribeAudioWithGemini,
+} from './services/geminiService';
+import {
+  generateBgmWithSa3,
+  installSa3RuntimeAndModel,
+  isSa3ModelInstalled,
+  listInstalledSa3Models,
+  resolveSa3CliPath,
+} from './services/sa3Service';
+import { GoogleFlowAdapter } from './services/googleFlowAdapter';
+import {
+  WebAiBrowserService,
+  mapImageProviderToWeb,
+  resolveProviderTaskSpaceId,
+} from './services/webAiBrowserService';
+import { VideoExportCoordinator } from './services/overlayExportService';
+import { transcribeWithWhisperLocal } from './services/whisperService';
+import { checkForGitHubUpdate } from './services/updateService';
+import {
+  connectYouTubeAccount,
+  disconnectYouTubeAccount,
+  uploadVideoToYouTube,
+} from './services/youtubeService';
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'flowmedia',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true,
+    },
+  },
+]);
+
+let mainWindow: BrowserWindow | null = null;
+const settingsStore = new SettingsStore();
+const projectStore = new ProjectStore(async () => {
+  const s = await settingsStore.getPublicSettings();
+  return s.projectsRootDir;
+});
+const flowAdapter = new GoogleFlowAdapter();
+const webAiService = new WebAiBrowserService();
+const exportCoordinator = new VideoExportCoordinator();
+let activeSa3InstallAbort: AbortController | null = null;
+
+function getManagedSa3RootDir(): string {
+  return path.join(app.getPath('userData'), 'sa3');
+}
+
+function getMimeType(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase();
+  switch (ext) {
+    case '.mp4':
+      return 'video/mp4';
+    case '.webm':
+      return 'video/webm';
+    case '.mov':
+      return 'video/quicktime';
+    case '.mp3':
+      return 'audio/mpeg';
+    case '.wav':
+      return 'audio/wav';
+    case '.m4a':
+      return 'audio/mp4';
+    case '.png':
+      return 'image/png';
+    case '.jpg':
+    case '.jpeg':
+      return 'image/jpeg';
+    case '.webp':
+      return 'image/webp';
+    default:
+      return 'application/octet-stream';
+  }
+}
+
+function registerMediaProtocol(): void {
+  protocol.handle('flowmedia', async (request) => {
+    try {
+      const reqUrl = new URL(request.url);
+      const filePath = reqUrl.searchParams.get('path');
+      if (!filePath || !fs.existsSync(filePath)) {
+        return new Response('File not found', { status: 404 });
+      }
+
+      const stat = await fsp.stat(filePath);
+      const totalSize = stat.size;
+      const mime = getMimeType(filePath);
+      const rangeHeader = request.headers.get('range');
+
+      if (rangeHeader) {
+        const match = /bytes=(\d*)-(\d*)/.exec(rangeHeader);
+        if (match) {
+          const start = match[1] ? Number(match[1]) : 0;
+          const end = match[2] ? Math.min(totalSize - 1, Number(match[2])) : totalSize - 1;
+          if (start >= totalSize || start > end) {
+            return new Response(null, {
+              status: 416,
+              headers: { 'Content-Range': `bytes */${totalSize}` },
+            });
+          }
+          const chunkSize = end - start + 1;
+          const nodeStream = fs.createReadStream(filePath, { start, end });
+          const webStream = Readable.toWeb(nodeStream) as unknown as ReadableStream;
+          return new Response(webStream, {
+            status: 206,
+            headers: {
+              'Content-Range': `bytes ${start}-${end}/${totalSize}`,
+              'Accept-Ranges': 'bytes',
+              'Content-Length': String(chunkSize),
+              'Content-Type': mime,
+              'Access-Control-Allow-Origin': '*',
+            },
+          });
+        }
+      }
+
+      const nodeStream = fs.createReadStream(filePath);
+      const webStream = Readable.toWeb(nodeStream) as unknown as ReadableStream;
+      return new Response(webStream, {
+        status: 200,
+        headers: {
+          'Accept-Ranges': 'bytes',
+          'Content-Length': String(totalSize),
+          'Content-Type': mime,
+          'Access-Control-Allow-Origin': '*',
+        },
+      });
+    } catch (err) {
+      return new Response(String(err), { status: 500 });
+    }
+  });
+}
+
+function resolveAppIconPath(): string | undefined {
+  const candidates = [
+    path.join(app.getAppPath(), 'build/icon.png'),
+    path.join(app.getAppPath(), 'public/app-icon.png'),
+    path.join(app.getAppPath(), 'dist/renderer/app-icon.png'),
+  ];
+  return candidates.find((p) => fs.existsSync(p));
+}
+
+async function createMainWindow(): Promise<void> {
+  const iconPath = resolveAppIconPath();
+  const { width: workWidth, height: workHeight } = screen.getPrimaryDisplay().workAreaSize;
+  const initialSettings = await settingsStore.getPublicSettings();
+  const initialTheme = initialSettings.theme === 'light' ? 'light' : 'dark';
+  nativeTheme.themeSource = initialTheme;
+
+  mainWindow = new BrowserWindow({
+    width: Math.min(1840, workWidth),
+    height: Math.min(1000, workHeight),
+    minWidth: Math.min(1360, workWidth),
+    minHeight: Math.min(820, workHeight),
+    center: true,
+    acceptFirstMouse: true,
+    title: '이야기샘 스튜디오 (Iyagi Saem Studio)',
+    icon: iconPath,
+    backgroundColor: initialTheme === 'light' ? '#f4f5f7' : '#09090b',
+    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  mainWindow.maximize();
+  mainWindow.once('ready-to-show', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.maximize();
+    }
+  });
+
+  const devServerUrl = process.env.VITE_DEV_SERVER_URL;
+  if (devServerUrl) {
+    void mainWindow.loadURL(devServerUrl);
+  } else {
+    void mainWindow.loadFile(path.join(app.getAppPath(), 'dist/renderer/index.html'));
+  }
+}
+
+function emitToRenderer(channel: string, payload: unknown): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(channel, payload);
+  }
+}
+
+function focusMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+  if (process.platform === 'darwin') {
+    app.focus({ steal: true });
+  }
+}
+
+function registerIpcHandlers(): void {
+  ipcMain.handle('system:diagnostics', async (): Promise<EnvironmentDiagnostics> => {
+    const settings = await settingsStore.getPublicSettings();
+    const ffmpegPath = await resolveBinaryPath('ffmpeg', settings.customFfmpegPath);
+    const ffprobePath = await resolveBinaryPath('ffprobe', settings.customFfmpegPath);
+    const hw = ffmpegPath
+      ? await detectHardwareEncoder(ffmpegPath)
+      : { hwEncoder: 'libx264', encoders: [] };
+    const ego = await checkEgoBrowserStatus(settings.customEgoBrowserPath);
+    const whisper = await resolveWhisperCliPath(settings.customWhisperPath);
+    const managedRoot = getManagedSa3RootDir();
+    const sa3 = await resolveSa3CliPath(settings.customSa3Path, path.join(managedRoot, 'bin'));
+    const sa3Models = await listInstalledSa3Models(path.join(managedRoot, 'models'));
+
+    return {
+      platform: process.platform,
+      arch: process.arch,
+      ffmpeg: {
+        found: Boolean(ffmpegPath),
+        path: ffmpegPath ?? undefined,
+        hwEncoder: hw.hwEncoder,
+        encoders: hw.encoders,
+      },
+      ffprobe: {
+        found: Boolean(ffprobePath),
+        path: ffprobePath ?? undefined,
+      },
+      egoBrowser: ego,
+      whisperCli: {
+        found: Boolean(whisper),
+        path: whisper ?? undefined,
+      },
+      sa3Cli: {
+        found: Boolean(sa3),
+        path: sa3 ?? undefined,
+        installedModels: sa3Models,
+      },
+    };
+  });
+
+  ipcMain.handle('settings:get', () => settingsStore.getPublicSettings());
+  ipcMain.handle('settings:update', async (_e, patch) => {
+    const updated = await settingsStore.updateSettings(patch);
+    nativeTheme.themeSource = updated.theme === 'light' ? 'light' : 'dark';
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.setBackgroundColor(updated.theme === 'light' ? '#f4f5f7' : '#09090b');
+    }
+    return updated;
+  });
+  ipcMain.handle('gemini:testKey', (_e, apiKey: string) => testGeminiApiKey(apiKey));
+  ipcMain.handle('system:openExternal', (_e, url: string) => shell.openExternal(url));
+  ipcMain.handle('system:quitApp', () => {
+    app.quit();
+  });
+  ipcMain.handle('system:checkForUpdate', () => checkForGitHubUpdate(app.getVersion()));
+  ipcMain.handle('system:copyText', (_e, text: string) => {
+    clipboard.writeText(text);
+  });
+  ipcMain.handle('system:showInFolder', (_e, filePath: string) => {
+    shell.showItemInFolder(filePath);
+  });
+
+  ipcMain.handle('dialog:pickFile', async (_e, options) => {
+    if (!mainWindow) return null;
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: options.title,
+      properties: ['openFile'],
+      filters: options.filters,
+    });
+    return res.canceled ? null : res.filePaths[0] ?? null;
+  });
+
+  ipcMain.handle(
+    'dialog:pickDirectory',
+    async (_e, options: string | { title: string; defaultPath?: string }) => {
+      if (!mainWindow) return null;
+      const title = typeof options === 'string' ? options : options.title;
+      const defaultPath = typeof options === 'string' ? undefined : options.defaultPath;
+      const res = await dialog.showOpenDialog(mainWindow, {
+        title,
+        defaultPath,
+        properties: ['openDirectory', 'createDirectory'],
+      });
+      return res.canceled ? null : res.filePaths[0] ?? null;
+    },
+  );
+
+  ipcMain.handle(
+    'dialog:pickSaveFile',
+    async (
+      _e,
+      options: {
+        title: string;
+        defaultPath?: string;
+        filters?: Array<{ name: string; extensions: string[] }>;
+      },
+    ) => {
+      if (!mainWindow) return null;
+      const res = await dialog.showSaveDialog(mainWindow, {
+        title: options.title,
+        defaultPath: options.defaultPath,
+        filters: options.filters,
+      });
+      return res.canceled ? null : res.filePath ?? null;
+    },
+  );
+
+  // Projects
+  ipcMain.handle('project:list', () => projectStore.listProjects());
+  ipcMain.handle('project:create', (_e, { name, format }: { name: string; format: VideoFormat }) =>
+    projectStore.createProject(name, format),
+  );
+  ipcMain.handle('project:load', (_e, projectId: string) => projectStore.loadProject(projectId));
+  ipcMain.handle('project:save', (_e, project: ProjectData) => projectStore.saveProject(project));
+  ipcMain.handle(
+    'project:rename',
+    (_e, { projectId, name }: { projectId: string; name: string }) =>
+      projectStore.renameProject(projectId, name),
+  );
+  ipcMain.handle('project:delete', (_e, projectId: string) => projectStore.deleteProject(projectId));
+
+  ipcMain.handle(
+    'project:importAsset',
+    async (
+      _e,
+      params: {
+        projectId: string;
+        sourcePath: string;
+        subdir:
+          | 'assets/characters'
+          | 'assets/scenes'
+          | 'assets/clips'
+          | 'assets/audio'
+          | 'assets/thumbnails';
+        targetName?: string;
+      },
+    ) => {
+      const destPath = await projectStore.importFileToProject(
+        params.projectId,
+        params.sourcePath,
+        params.subdir,
+        params.targetName,
+      );
+      let durationSec = 5;
+      let hasAudio = false;
+      if (params.subdir === 'assets/clips' || params.subdir === 'assets/audio') {
+        try {
+          const settings = await settingsStore.getPublicSettings();
+          const info = await probeMedia(destPath, settings.customFfmpegPath);
+          if (info.durationSec > 0) durationSec = info.durationSec;
+          hasAudio = info.hasAudio;
+        } catch {
+          // keep fallback
+        }
+      }
+      return { filePath: destPath, durationSec, hasAudio };
+    },
+  );
+
+  ipcMain.handle('project:saveDataUrlAsset', (_e, params) =>
+    projectStore.saveDataUrlAsset(params.projectId, params.subdir, params.filename, params.dataUrl),
+  );
+
+  ipcMain.handle(
+    'project:saveDataUrlToDirectory',
+    async (_e, params: { directory: string; filename: string; dataUrl: string }) => {
+      const targetDir = (params.directory || '').trim();
+      if (!targetDir) {
+        throw new Error('저장할 폴더 경로가 비어 있습니다.');
+      }
+      const safeName = path.basename(params.filename || `thumbnail_${Date.now()}.jpg`).replace(
+        /[<>:"/\\|?*]/g,
+        '_',
+      );
+      await fsp.mkdir(targetDir, { recursive: true });
+      const destPath = path.join(targetDir, safeName);
+      const base64 = params.dataUrl.includes(',') ? params.dataUrl.split(',')[1] : params.dataUrl;
+      await fsp.writeFile(destPath, Buffer.from(base64, 'base64'));
+      return destPath;
+    },
+  );
+
+  ipcMain.handle('project:readImageDataUrl', async (_e, filePath: string) => {
+    const buf = await fsp.readFile(filePath);
+    const mime = getMimeType(filePath);
+    return `data:${mime};base64,${buf.toString('base64')}`;
+  });
+
+  // Gemini AI
+  ipcMain.handle('gemini:generatePlan', async (_e, params: PlanGenerationInput) => {
+    const apiKey = await settingsStore.getGeminiApiKey();
+    const settings = await settingsStore.getPublicSettings();
+    return generateContentPlan(apiKey, settings.planningModel, params);
+  });
+
+  ipcMain.handle(
+    'gemini:generateTts',
+    async (
+      _e,
+      params: {
+        projectId: string;
+        text: string;
+        voice?: string;
+        style?: string;
+        filename?: string;
+      },
+    ) => {
+      const apiKey = await settingsStore.getGeminiApiKey();
+      const settings = await settingsStore.getPublicSettings();
+      const outPath = await projectStore.getAssetPath(
+        params.projectId,
+        'assets/audio',
+        params.filename || `tts_${uuidv4()}.wav`,
+      );
+      await generateTtsAudio(apiKey, settings.ttsModel, {
+        text: params.text,
+        voice: params.voice || settings.ttsVoice,
+        style: params.style,
+        outputPath: outPath,
+      });
+      let durationSec = 3;
+      try {
+        const info = await probeMedia(outPath, settings.customFfmpegPath);
+        if (info.durationSec > 0) durationSec = info.durationSec;
+      } catch {
+        // fallback
+      }
+      return { audioPath: outPath, durationSec };
+    },
+  );
+
+  ipcMain.handle(
+    'gemini:previewTtsVoice',
+    async (
+      _e,
+      params: {
+        voice: string;
+        ttsModel?: 'gemini-3.8-flash-tts' | 'gemini-3.8-flash-lite-tts';
+        apiKeyOverride?: string;
+      },
+    ): Promise<{ audioPath: string }> => {
+      const settings = await settingsStore.getPublicSettings();
+      const model = params.ttsModel || settings.ttsModel;
+      const voice = (params.voice || settings.ttsVoice || 'Kore').trim();
+      const safeModel = model.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const safeVoice = voice.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const cacheDir = path.join(app.getPath('userData'), 'tts-voice-previews');
+      const outPath = path.join(cacheDir, `${safeModel}_${safeVoice}.wav`);
+
+      try {
+        const st = await fsp.stat(outPath);
+        if (st.size > 44) {
+          return { audioPath: outPath };
+        }
+      } catch {
+        // not cached yet
+      }
+
+      const apiKey = params.apiKeyOverride?.trim() || (await settingsStore.getGeminiApiKey());
+      if (!apiKey) {
+        throw new Error('TTS 음성 미리듣기를 사용하려면 Gemini API 키를 먼저 입력해주세요.');
+      }
+
+      await generateTtsAudio(apiKey, model, {
+        text: '안녕하세요, 이야기샘 스튜디오 기본 음성 미리듣기입니다.',
+        voice,
+        outputPath: outPath,
+      });
+      return { audioPath: outPath };
+    },
+  );
+
+  ipcMain.handle(
+    'sa3:install',
+    async (_e, params?: { variant?: Sa3ModelVariant }) => {
+      const settings = await settingsStore.getPublicSettings();
+      const variant = params?.variant ?? settings.sa3Model ?? 'small-music';
+      if (activeSa3InstallAbort) {
+        activeSa3InstallAbort.abort();
+      }
+      const controller = new AbortController();
+      activeSa3InstallAbort = controller;
+      try {
+        return await installSa3RuntimeAndModel({
+          managedRootDir: getManagedSa3RootDir(),
+          variant,
+          customSa3Path: settings.customSa3Path,
+          signal: controller.signal,
+          onProgress: (ev) => emitToRenderer('sa3:installProgress', ev),
+        });
+      } finally {
+        if (activeSa3InstallAbort === controller) {
+          activeSa3InstallAbort = null;
+        }
+      }
+    },
+  );
+
+  ipcMain.handle('sa3:cancelInstall', () => {
+    activeSa3InstallAbort?.abort();
+  });
+
+  ipcMain.handle(
+    'bgm:generate',
+    async (
+      _e,
+      params: {
+        projectId: string;
+        provider: BgmProvider;
+        prompt: string;
+        durationSec: number;
+        sa3Model?: Sa3ModelVariant;
+      },
+    ) => {
+      const settings = await settingsStore.getPublicSettings();
+      const clampedDur = Math.max(5, Math.min(300, Math.round(params.durationSec || 30)));
+      const ext = params.provider === 'sa3-local' ? 'wav' : 'mp3';
+      const prefix = params.provider === 'sa3-local' ? 'bgm_sa3' : 'bgm_lyria';
+      const outPath = await projectStore.getAssetPath(
+        params.projectId,
+        'assets/audio',
+        `${prefix}_${Date.now()}.${ext}`,
+      );
+
+      if (params.provider === 'sa3-local') {
+        const model = params.sa3Model ?? settings.sa3Model ?? 'small-music';
+        const managedRoot = getManagedSa3RootDir();
+        const managedBinDir = path.join(managedRoot, 'bin');
+        const managedModelsDir = path.join(managedRoot, 'models');
+        const binReady = await resolveSa3CliPath(settings.customSa3Path, managedBinDir);
+        const modelReady = await isSa3ModelInstalled(managedModelsDir, model);
+        if (!binReady || !modelReady) {
+          if (activeSa3InstallAbort) {
+            activeSa3InstallAbort.abort();
+          }
+          const controller = new AbortController();
+          activeSa3InstallAbort = controller;
+          try {
+            await installSa3RuntimeAndModel({
+              managedRootDir: managedRoot,
+              variant: model,
+              customSa3Path: settings.customSa3Path,
+              signal: controller.signal,
+              onProgress: (ev) => emitToRenderer('sa3:installProgress', ev),
+            });
+          } finally {
+            if (activeSa3InstallAbort === controller) {
+              activeSa3InstallAbort = null;
+            }
+          }
+        }
+        await generateBgmWithSa3({
+          customSa3Path: settings.customSa3Path,
+          managedRootDir: managedRoot,
+          model,
+          durationSec: clampedDur,
+          prompt: params.prompt,
+          outputPath: outPath,
+        });
+      } else {
+        const apiKey = await settingsStore.getGeminiApiKey();
+        await generateBgmWithLyria(apiKey, {
+          prompt: params.prompt,
+          durationSec: clampedDur,
+          outputPath: outPath,
+        });
+      }
+
+      let durationSec = clampedDur;
+      try {
+        const info = await probeMedia(outPath, settings.customFfmpegPath);
+        if (info.durationSec > 0) durationSec = info.durationSec;
+      } catch {
+        // fallback to requested duration
+      }
+      return { audioPath: outPath, durationSec };
+    },
+  );
+
+  ipcMain.handle(
+    'stt:generate',
+    async (_e, params: { project: ProjectData; source: 'clips' | 'tts' }) => {
+      const settings = await settingsStore.getPublicSettings();
+      const wavPath = await projectStore.getAssetPath(
+        params.project.id,
+        'cache',
+        `stt_${params.source}_${Date.now()}.wav`,
+      );
+      await extractAudioForStt(
+        params.project,
+        params.source,
+        wavPath,
+        settings.customFfmpegPath,
+      );
+
+      if (settings.sttProvider === 'whisper-local') {
+        return transcribeWithWhisperLocal({
+          customWhisperPath: settings.customWhisperPath,
+          audioWavPath: wavPath,
+          format: params.project.format,
+          presetId: params.project.timeline.defaultSubtitlePreset,
+        });
+      }
+
+      const apiKey = await settingsStore.getGeminiApiKey();
+      return transcribeAudioWithGemini(
+        apiKey,
+        wavPath,
+        params.project.format,
+        params.project.timeline.defaultSubtitlePreset,
+      );
+    },
+  );
+
+  ipcMain.handle(
+    'gemini:generateThumbnailImage',
+    async (_e, params: { projectId: string; prompt: string; format: VideoFormat }) => {
+      const apiKey = await settingsStore.getGeminiApiKey();
+      const outPath = await projectStore.getAssetPath(
+        params.projectId,
+        'assets/thumbnails',
+        `thumb_bg_${Date.now()}.png`,
+      );
+      return generateThumbnailBaseImage(apiKey, params.prompt, params.format, outPath);
+    },
+  );
+
+  const getArtStylePreviewsDir = () =>
+    path.join(app.getPath('userData'), 'art-style-previews');
+
+  ipcMain.handle('gemini:listArtStylePreviews', async (): Promise<Record<string, string>> => {
+    const dir = getArtStylePreviewsDir();
+    try {
+      const files = await fsp.readdir(dir);
+      const bestByStyle: Record<string, { ts: number; filePath: string }> = {};
+      for (const file of files) {
+        const match = /^(.+)_(\d+)\.png$/i.exec(file);
+        if (!match) continue;
+        const styleId = match[1];
+        const ts = Number(match[2]);
+        const fullPath = path.join(dir, file);
+        if (!bestByStyle[styleId] || ts > bestByStyle[styleId].ts) {
+          bestByStyle[styleId] = { ts, filePath: fullPath };
+        }
+      }
+      const result: Record<string, string> = {};
+      for (const [styleId, entry] of Object.entries(bestByStyle)) {
+        result[styleId] = entry.filePath;
+      }
+      return result;
+    } catch {
+      return {};
+    }
+  });
+
+  ipcMain.handle(
+    'gemini:generateArtStylePreview',
+    async (
+      _e,
+      params: { styleId: string; stylePrompt: string; previewScenePrompt: string },
+    ) => {
+      const apiKey = await settingsStore.getGeminiApiKey();
+      const safeId = params.styleId.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const dir = getArtStylePreviewsDir();
+      const ts = Date.now();
+      const filename = `${safeId}_${ts}.png`;
+      const outPath = path.join(dir, filename);
+      const savedPath = await generateArtStylePreviewImage(
+        apiKey,
+        params.stylePrompt,
+        params.previewScenePrompt,
+        outPath,
+      );
+      try {
+        const existing = await fsp.readdir(dir);
+        for (const file of existing) {
+          if (file !== filename && file.startsWith(`${safeId}_`) && file.endsWith('.png')) {
+            await fsp.unlink(path.join(dir, file));
+          }
+        }
+      } catch {
+        // ignore cleanup error
+      }
+      return savedPath;
+    },
+  );
+
+  ipcMain.handle(
+    'ffmpeg:captureFrame',
+    async (_e, params: { projectId: string; videoPath: string; timeSec: number }) => {
+      const settings = await settingsStore.getPublicSettings();
+      const outPath = await projectStore.getAssetPath(
+        params.projectId,
+        'assets/thumbnails',
+        `frame_${Date.now()}.png`,
+      );
+      return captureVideoFrame(
+        params.videoPath,
+        params.timeSec,
+        outPath,
+        settings.customFfmpegPath,
+      );
+    },
+  );
+
+  ipcMain.handle('ffmpeg:detectStillSegments', async (_e, params: { videoPath: string }) => {
+    const settings = await settingsStore.getPublicSettings();
+    return detectStillSegments(params.videoPath, settings.customFfmpegPath);
+  });
+
+  ipcMain.handle(
+    'ffmpeg:getAudioWaveform',
+    async (_e, params: { filePath: string; buckets?: number }) => {
+      const settings = await settingsStore.getPublicSettings();
+      return extractAudioWaveformPeaks(
+        params.filePath,
+        params.buckets ?? 320,
+        settings.customFfmpegPath,
+      );
+    },
+  );
+
+  // Ego-browser + Google Flow
+  ipcMain.handle('flow:openWorkspace', async (_e, project: ProjectData) => {
+    const settings = await settingsStore.getPublicSettings();
+    return flowAdapter.openFlowWorkspace(
+      project,
+      settings.flowSelectors,
+      settings.customEgoBrowserPath,
+      (ev) => emitToRenderer('flow:event', ev),
+    );
+  });
+
+  ipcMain.handle(
+    'flow:runStage',
+    async (
+      _e,
+      params: {
+        project: ProjectData;
+        stage: 'characters' | 'scenes' | 'videos';
+        targetIds?: string[];
+        resumeFromUser?: boolean;
+      },
+    ) => {
+      const settings = await settingsStore.getPublicSettings();
+      return flowAdapter.runPipeline({
+        project: params.project,
+        stage: params.stage,
+        targetIds: params.targetIds,
+        selectors: settings.flowSelectors,
+        customEgoPath: settings.customEgoBrowserPath,
+        customFfmpegPath: settings.customFfmpegPath,
+        resumeFromUser: params.resumeFromUser,
+        onResolveAssetPath: (subdir, filename) =>
+          projectStore.getAssetPath(params.project.id, subdir, filename),
+        onEvent: (ev) => emitToRenderer('flow:event', ev),
+      });
+    },
+  );
+
+  ipcMain.handle('flow:resumeAfterUser', async (_e, project: ProjectData) => {
+    const settings = await settingsStore.getPublicSettings();
+    return flowAdapter.resumeAfterUserAction(
+      project,
+      settings.customEgoBrowserPath,
+      (ev) => emitToRenderer('flow:event', ev),
+    );
+  });
+
+  ipcMain.handle('flow:cancel', () => {
+    flowAdapter.cancel();
+    webAiService.cancel();
+  });
+
+  // Multi-Provider Free Web AI (ego-browser: ChatGPT / Gemini Web / Google Flow) + Local FFmpeg Motion
+  ipcMain.handle(
+    'webai:openWorkspace',
+    async (_e, params: { project: ProjectData; provider: WebAiProvider; switchAccount?: boolean }) => {
+      const settings = await settingsStore.getPublicSettings();
+      const spaceId = resolveProviderTaskSpaceId(params.project, params.provider);
+      return webAiService.openWorkspace({
+        projectId: params.project.id,
+        provider: params.provider,
+        spaceId,
+        flowUrl: settings.flowSelectors.url,
+        switchAccount: params.switchAccount,
+        customEgoPath: settings.customEgoBrowserPath,
+        onEvent: (ev) => emitToRenderer('flow:event', ev),
+      });
+    },
+  );
+
+  ipcMain.handle(
+    'webai:generatePlan',
+    async (
+      _e,
+      params: {
+        project: ProjectData;
+        provider?: PlanProvider;
+        input: PlanGenerationInput;
+        resumeFromUser?: boolean;
+      },
+    ): Promise<{
+      status: 'ok' | 'needs_user_action' | 'failed';
+      plan?: ContentPlan;
+      taskSpaceId?: number | null;
+      provider?: WebAiProvider;
+      message: string;
+    }> => {
+      const settings = await settingsStore.getPublicSettings();
+      const provider = params.provider ?? settings.planProvider;
+      if (provider === 'gemini-api') {
+        const apiKey = await settingsStore.getGeminiApiKey();
+        const plan = await generateContentPlan(apiKey, settings.planningModel, params.input);
+        return { status: 'ok', plan, message: 'Gemini API 기획안 생성 완료!' };
+      }
+
+      const webProvider: 'chatgpt' | 'gemini-web' =
+        provider === 'browser-chatgpt' ? 'chatgpt' : 'gemini-web';
+      const spaceId = resolveProviderTaskSpaceId(params.project, webProvider);
+      const res = await webAiService.generatePlanViaBrowser({
+        projectId: params.project.id,
+        provider: webProvider,
+        input: params.input,
+        spaceId,
+        customEgoPath: settings.customEgoBrowserPath,
+        resumeFromUser: params.resumeFromUser,
+        onEvent: (ev) => emitToRenderer('flow:event', ev),
+      });
+      if (res.status !== 'needs_user_action') {
+        focusMainWindow();
+      }
+      return { ...res, provider: webProvider };
+    },
+  );
+
+  ipcMain.handle(
+    'webai:grabLatestPlan',
+    async (
+      _e,
+      params: {
+        project: ProjectData;
+        provider?: PlanProvider;
+        input: PlanGenerationInput;
+      },
+    ): Promise<{
+      status: 'ok' | 'needs_user_action' | 'failed';
+      plan?: ContentPlan;
+      taskSpaceId?: number | null;
+      provider?: WebAiProvider;
+      message: string;
+    }> => {
+      const settings = await settingsStore.getPublicSettings();
+      const provider = params.provider ?? settings.planProvider;
+      const webProvider: 'chatgpt' | 'gemini-web' =
+        provider === 'browser-chatgpt' ? 'chatgpt' : 'gemini-web';
+      const spaceId = resolveProviderTaskSpaceId(params.project, webProvider);
+      const res = await webAiService.grabLatestPlanFromBrowser({
+        projectId: params.project.id,
+        provider: webProvider,
+        input: params.input,
+        spaceId,
+        customEgoPath: settings.customEgoBrowserPath,
+        onEvent: (ev) => emitToRenderer('flow:event', ev),
+      });
+      if (res.status !== 'needs_user_action') {
+        focusMainWindow();
+      }
+      return { ...res, provider: webProvider };
+    },
+  );
+
+  ipcMain.handle(
+    'webai:runStage',
+    async (
+      _e,
+      params: {
+        project: ProjectData;
+        stage: 'characters' | 'scenes' | 'videos';
+        targetIds?: string[];
+        imageProvider?: ImageGenerationProvider;
+        videoProvider?: VideoGenerationProvider;
+        resumeFromUser?: boolean;
+      },
+    ) => {
+      const settings = await settingsStore.getPublicSettings();
+      const apiKey = await settingsStore.getGeminiApiKey();
+      const res = await webAiService.runPipeline({
+        project: params.project,
+        stage: params.stage,
+        targetIds: params.targetIds,
+        imageProvider: params.imageProvider ?? settings.imageProvider,
+        videoProvider: params.videoProvider ?? settings.videoProvider,
+        geminiApiKey: apiKey,
+        flowSelectors: settings.flowSelectors,
+        flowGenConfig: {
+          imageModel: settings.flowImageModel,
+          videoModel: settings.flowVideoModel,
+          videoResolution: settings.flowVideoResolution,
+          videoDurationSec: settings.flowVideoDurationSec,
+          outputCount: settings.flowOutputCount,
+        },
+        customEgoPath: settings.customEgoBrowserPath,
+        customFfmpegPath: settings.customFfmpegPath,
+        resumeFromUser: params.resumeFromUser,
+        onResolveAssetPath: (subdir, filename) =>
+          projectStore.getAssetPath(params.project.id, subdir, filename),
+        onEvent: (ev) => emitToRenderer('flow:event', ev),
+      });
+      if (!res.pausedForUser) {
+        focusMainWindow();
+      }
+      return res;
+    },
+  );
+
+  ipcMain.handle(
+    'webai:grabLatestMedia',
+    async (
+      _e,
+      params: {
+        project: ProjectData;
+        provider: WebAiProvider;
+        mode: 'image' | 'video';
+        subdir: 'assets/characters' | 'assets/scenes' | 'assets/clips' | 'assets/thumbnails';
+        targetName: string;
+        flowPickStep?: 'open' | 'confirm';
+      },
+    ) => {
+      const settings = await settingsStore.getPublicSettings();
+      const outPath = await projectStore.getAssetPath(
+        params.project.id,
+        params.subdir,
+        params.targetName,
+      );
+      const spaceId = resolveProviderTaskSpaceId(params.project, params.provider);
+      const res = await webAiService.grabLatestMediaFromBrowser({
+        projectId: params.project.id,
+        provider: params.provider,
+        mode: params.mode,
+        outputPath: outPath,
+        spaceId,
+        flowProjectUrl: params.project.flowProjectUrl,
+        flowPickStep: params.flowPickStep,
+        flowSelectors: settings.flowSelectors,
+        customEgoPath: settings.customEgoBrowserPath,
+        onEvent: (ev) => emitToRenderer('flow:event', ev),
+      });
+      let durationSec: number | undefined;
+      if (res.status === 'ok' && params.mode === 'video' && res.savedPath) {
+        try {
+          const info = await probeMedia(res.savedPath, settings.customFfmpegPath);
+          if (info.durationSec > 0) durationSec = info.durationSec;
+        } catch {
+          // ignore
+        }
+      }
+      if (res.status !== 'needs_user_action') {
+        focusMainWindow();
+      }
+      return {
+        status: res.status,
+        message: res.message,
+        filePath: res.savedPath,
+        durationSec,
+        taskSpaceId: res.taskSpaceId,
+        flowProjectUrl: res.flowProjectUrl,
+      };
+    },
+  );
+
+  ipcMain.handle(
+    'webai:extractBridgeFrames',
+    async (
+      _e,
+      params: {
+        projectId: string;
+        leftClipPath: string;
+        leftTimeSec: number;
+        rightClipPath: string;
+        rightTimeSec: number;
+      },
+    ) => {
+      const settings = await settingsStore.getPublicSettings();
+      const ts = Date.now();
+      const [startOut, endOut] = await Promise.all([
+        projectStore.getAssetPath(params.projectId, 'cache', `bridge_start_${ts}.png`),
+        projectStore.getAssetPath(params.projectId, 'cache', `bridge_end_${ts}.png`),
+      ]);
+      const [startFramePath, endFramePath] = await Promise.all([
+        captureVideoFrame(
+          params.leftClipPath,
+          params.leftTimeSec,
+          startOut,
+          settings.customFfmpegPath,
+        ),
+        captureVideoFrame(
+          params.rightClipPath,
+          params.rightTimeSec,
+          endOut,
+          settings.customFfmpegPath,
+        ),
+      ]);
+      return { startFramePath, endFramePath };
+    },
+  );
+
+  ipcMain.handle(
+    'webai:generateBridgeClip',
+    async (
+      _e,
+      params: {
+        project: ProjectData;
+        leftClipId: string;
+        rightClipId: string;
+        startFramePath: string;
+        endFramePath: string;
+        prompt: string;
+        resumeFromUser?: boolean;
+      },
+    ): Promise<{
+      status: 'ok' | 'needs_user_action' | 'failed';
+      message: string;
+      filePath?: string;
+      durationSec?: number;
+      hasAudio?: boolean;
+      taskSpaceId?: number;
+    }> => {
+      const settings = await settingsStore.getPublicSettings();
+      const spaceId = resolveProviderTaskSpaceId(params.project, 'google-flow');
+      const outPath = await projectStore.getAssetPath(
+        params.project.id,
+        'assets/clips',
+        `bridge_${Date.now()}.mp4`,
+      );
+      const itemId = `${params.leftClipId}__${params.rightClipId}`;
+      const res = await webAiService.generateMediaViaBrowser({
+        projectId: params.project.id,
+        provider: 'google-flow',
+        stage: 'bridge',
+        itemId,
+        mode: 'video',
+        prompt: params.prompt,
+        aspectRatio: params.project.format === 'shorts' ? '9:16' : '16:9',
+        referenceFiles: [params.startFramePath],
+        endFrameFile: params.endFramePath,
+        outputPath: outPath,
+        spaceId,
+        flowProjectUrl: params.project.flowProjectUrl,
+        flowSelectors: settings.flowSelectors,
+        flowGenConfig: {
+          imageModel: settings.flowImageModel,
+          videoModel: settings.flowVideoModel,
+          videoResolution: settings.flowVideoResolution,
+          videoDurationSec: settings.flowVideoDurationSec,
+          outputCount: settings.flowOutputCount,
+        },
+        customEgoPath: settings.customEgoBrowserPath,
+        resumeFromUser: params.resumeFromUser,
+        onEvent: (ev) => emitToRenderer('flow:event', ev),
+      });
+
+      let durationSec = 5;
+      let hasAudio = true;
+      if (res.status === 'ok' && res.savedPath) {
+        try {
+          const info = await probeMedia(res.savedPath, settings.customFfmpegPath);
+          if (info.durationSec > 0) durationSec = info.durationSec;
+          hasAudio = info.hasAudio;
+        } catch {
+          // keep default durationSec & hasAudio
+        }
+      }
+
+      if (res.status !== 'needs_user_action') {
+        focusMainWindow();
+      }
+
+      return {
+        status: res.status,
+        message: res.message,
+        filePath: res.savedPath,
+        durationSec,
+        hasAudio,
+        taskSpaceId: res.taskSpaceId,
+      };
+    },
+  );
+
+  ipcMain.handle(
+    'webai:convertImageToVideo',
+    async (
+      _e,
+      params: {
+        projectId: string;
+        imagePath: string;
+        durationSec: number;
+        format: VideoFormat;
+        motionIndex?: number;
+        filename: string;
+      },
+    ) => {
+      const settings = await settingsStore.getPublicSettings();
+      const outPath = await projectStore.getAssetPath(
+        params.projectId,
+        'assets/clips',
+        params.filename,
+      );
+      const savedPath = await convertImageToKenBurnsClip({
+        imagePath: params.imagePath,
+        outputPath: outPath,
+        format: params.format,
+        durationSec: params.durationSec,
+        motionIndex: params.motionIndex,
+        customFfmpegPath: settings.customFfmpegPath,
+      });
+      return { filePath: savedPath, durationSec: params.durationSec };
+    },
+  );
+
+  ipcMain.handle(
+    'webai:generateStylePreview',
+    async (
+      _e,
+      params: {
+        styleId: string;
+        stylePrompt: string;
+        previewScenePrompt: string;
+        provider?: ImageGenerationProvider;
+        spaceId?: number | null;
+        resumeFromUser?: boolean;
+      },
+    ): Promise<{
+      status: 'ok' | 'needs_user_action' | 'failed';
+      filePath?: string;
+      taskSpaceId?: number;
+      message: string;
+    }> => {
+      const settings = await settingsStore.getPublicSettings();
+      const imageProvider = params.provider ?? settings.imageProvider;
+      const safeId = params.styleId.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const dir = getArtStylePreviewsDir();
+      await fsp.mkdir(dir, { recursive: true });
+      const ts = Date.now();
+      const filename = `${safeId}_${ts}.png`;
+      const outPath = path.join(dir, filename);
+
+      const cleanupOld = async () => {
+        try {
+          const existing = await fsp.readdir(dir);
+          for (const file of existing) {
+            if (file !== filename && file.startsWith(`${safeId}_`) && file.endsWith('.png')) {
+              await fsp.unlink(path.join(dir, file));
+            }
+          }
+        } catch {
+          // ignore cleanup
+        }
+      };
+
+      const normalizedStylePrompt = params.stylePrompt
+        .replace(/\b9\s*:\s*16\b/gi, '16:9')
+        .replace(/\b(vertical|portrait)\b/gi, 'horizontal');
+
+      const webProvider = mapImageProviderToWeb(imageProvider);
+      if (!webProvider) {
+        const apiKey = await settingsStore.getGeminiApiKey();
+        const savedPath = await generateArtStylePreviewImage(
+          apiKey,
+          normalizedStylePrompt,
+          params.previewScenePrompt,
+          outPath,
+        );
+        await cleanupOld();
+        return { status: 'ok', filePath: savedPath, message: '화풍 미리보기 생성 완료!' };
+      }
+
+      const res = await webAiService.generateMediaViaBrowser({
+        projectId: 'style-preview',
+        provider: webProvider,
+        stage: 'style-preview',
+        itemId: params.styleId,
+        mode: 'image',
+        prompt: `${params.previewScenePrompt}. Visual style: ${normalizedStylePrompt}. Showcase signature brushwork, lighting, texture, and color palette clearly. Wide 16:9 horizontal aspect ratio.`,
+        aspectRatio: '16:9',
+        referenceFiles: [],
+        outputPath: outPath,
+        spaceId: params.spaceId,
+        flowSelectors: settings.flowSelectors,
+        flowGenConfig: {
+          imageModel: settings.flowImageModel,
+          videoModel: settings.flowVideoModel,
+          videoResolution: settings.flowVideoResolution,
+          videoDurationSec: settings.flowVideoDurationSec,
+          outputCount: settings.flowOutputCount,
+        },
+        customEgoPath: settings.customEgoBrowserPath,
+        resumeFromUser: params.resumeFromUser,
+        onEvent: (ev) => emitToRenderer('flow:event', ev),
+      });
+
+      if (res.status === 'ok' && res.savedPath) {
+        await cleanupOld();
+        focusMainWindow();
+        return {
+          status: 'ok',
+          filePath: res.savedPath,
+          taskSpaceId: res.taskSpaceId,
+          message: res.message,
+        };
+      }
+
+      if (res.status !== 'needs_user_action') {
+        focusMainWindow();
+      }
+      return {
+        status: res.status,
+        taskSpaceId: res.taskSpaceId,
+        message: res.message,
+      };
+    },
+  );
+
+  ipcMain.handle(
+    'webai:importStylePreview',
+    async (_e, params: { styleId: string; sourcePath: string }) => {
+      const safeId = params.styleId.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const dir = getArtStylePreviewsDir();
+      await fsp.mkdir(dir, { recursive: true });
+      const ts = Date.now();
+      const filename = `${safeId}_${ts}.png`;
+      const outPath = path.join(dir, filename);
+      await fsp.copyFile(params.sourcePath, outPath);
+      try {
+        const existing = await fsp.readdir(dir);
+        for (const file of existing) {
+          if (file !== filename && file.startsWith(`${safeId}_`) && file.endsWith('.png')) {
+            await fsp.unlink(path.join(dir, file));
+          }
+        }
+      } catch {
+        // ignore cleanup
+      }
+      return outPath;
+    },
+  );
+
+  ipcMain.handle(
+    'webai:generateThumbnailBg',
+    async (
+      _e,
+      params: {
+        project: ProjectData;
+        prompt: string;
+        provider?: ImageGenerationProvider;
+        resumeFromUser?: boolean;
+      },
+    ): Promise<{
+      status: 'ok' | 'needs_user_action' | 'failed';
+      filePath?: string;
+      taskSpaceId?: number;
+      message: string;
+    }> => {
+      const settings = await settingsStore.getPublicSettings();
+      const imageProvider = params.provider ?? settings.imageProvider;
+      const outPath = await projectStore.getAssetPath(
+        params.project.id,
+        'assets/thumbnails',
+        `thumb_bg_${Date.now()}.png`,
+      );
+      const webProvider = mapImageProviderToWeb(imageProvider);
+      if (!webProvider) {
+        const apiKey = await settingsStore.getGeminiApiKey();
+        const savedPath = await generateThumbnailBaseImage(
+          apiKey,
+          params.prompt,
+          params.project.format,
+          outPath,
+        );
+        return { status: 'ok', filePath: savedPath, message: '썸네일 배경 생성 완료!' };
+      }
+
+      const spaceId = resolveProviderTaskSpaceId(params.project, webProvider);
+      const res = await webAiService.generateMediaViaBrowser({
+        projectId: params.project.id,
+        provider: webProvider,
+        stage: 'thumbnail',
+        mode: 'image',
+        prompt: `${params.prompt}. Eye-catching YouTube thumbnail background composition, high contrast, clean focal subject, no embedded text.`,
+        aspectRatio: params.project.format === 'shorts' ? '9:16' : '16:9',
+        referenceFiles: [],
+        outputPath: outPath,
+        spaceId,
+        flowProjectUrl: params.project.flowProjectUrl,
+        flowSelectors: settings.flowSelectors,
+        flowGenConfig: {
+          imageModel: settings.flowImageModel,
+          videoModel: settings.flowVideoModel,
+          videoResolution: settings.flowVideoResolution,
+          videoDurationSec: settings.flowVideoDurationSec,
+          outputCount: settings.flowOutputCount,
+        },
+        customEgoPath: settings.customEgoBrowserPath,
+        resumeFromUser: params.resumeFromUser,
+        onEvent: (ev) => emitToRenderer('flow:event', ev),
+      });
+
+      if (res.status !== 'needs_user_action') {
+        focusMainWindow();
+      }
+      return {
+        status: res.status,
+        filePath: res.savedPath,
+        taskSpaceId: res.taskSpaceId,
+        message: res.message,
+      };
+    },
+  );
+
+  ipcMain.handle('webai:cancel', () => {
+    webAiService.cancel();
+    flowAdapter.cancel();
+  });
+
+  // Export MP4
+  ipcMain.handle(
+    'export:start',
+    async (_e, params: { project: ProjectData; forceSoftware?: boolean }) => {
+      const settings = await settingsStore.getPublicSettings();
+      const safeName = params.project.name.replace(/[^a-zA-Z0-9가-힣_-]/g, '_').slice(0, 40);
+      const outPath = await projectStore.getAssetPath(
+        params.project.id,
+        'exports',
+        `MASTER_${safeName || 'video'}_${Date.now()}.mp4`,
+      );
+      return exportCoordinator.exportProject({
+        project: params.project,
+        outputPath: outPath,
+        customFfmpegPath: settings.customFfmpegPath,
+        forceSoftware: params.forceSoftware,
+        onProgress: (ev) => emitToRenderer('export:progress', ev),
+      });
+    },
+  );
+
+  ipcMain.handle('export:cancel', () => {
+    exportCoordinator.cancel();
+  });
+
+  // YouTube OAuth & Upload
+  ipcMain.handle('youtube:connect', () => connectYouTubeAccount(settingsStore));
+  ipcMain.handle('youtube:disconnect', () => disconnectYouTubeAccount(settingsStore));
+  ipcMain.handle(
+    'youtube:upload',
+    (_e, params: { project: ProjectData; config: YouTubeUploadConfig }) =>
+      uploadVideoToYouTube({
+        settingsStore,
+        project: params.project,
+        config: params.config,
+        onProgress: (ev) => emitToRenderer('upload:progress', ev),
+      }),
+  );
+}
+
+app.setName('Iyagi Saem Studio');
+
+app.whenReady().then(async () => {
+  if (process.platform === 'darwin') {
+    const iconPath = resolveAppIconPath();
+    if (iconPath) {
+      app.dock?.setIcon(iconPath);
+    }
+  }
+  registerMediaProtocol();
+  registerIpcHandlers();
+  await createMainWindow();
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      void createMainWindow();
+    }
+  });
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') {
+    app.quit();
+  }
+});

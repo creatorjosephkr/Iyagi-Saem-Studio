@@ -1,0 +1,429 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Noto Sans KR Variable", "Noto Sans KR", -apple-system, BlinkMacSystemFont, sans-serif;
+  --text-xs: 0.9375rem;
+  --text-xs--line-height: 1.45;
+  --text-sm: 1.0625rem;
+  --text-sm--line-height: 1.5;
+  --text-base: 1.1875rem;
+  --text-base--line-height: 1.55;
+  --text-lg: 1.3125rem;
+  --text-lg--line-height: 1.45;
+  --text-xl: 1.5rem;
+  --text-xl--line-height: 1.35;
+  --text-2xl: 1.75rem;
+  --text-2xl--line-height: 1.3;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    font-family: "Noto Sans KR Variable", "Noto Sans KR", -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+
+  body {
+    font-size: 16px;
+  }
+}
+
+/* Active buttons & primary accents: soft pastel blue tone */
+:root {
+  --color-indigo-400: #7bb3f7;
+  --color-indigo-500: #a3cdfb;
+  --color-indigo-600: #8bbef9;
+}
+
+/* Ensure crisp dark-navy text on pastel blue solid active buttons */
+[class~="bg-indigo-600"]:not([class*="bg-gradient-to-"]),
+[class~="bg-indigo-500"]:not([class*="bg-gradient-to-"]) {
+  color: #0f2544;
+}
+
+.from-indigo-600 {
+  --tw-gradient-from: #5b95eb;
+}
+
+.hover\:from-indigo-500:hover {
+  --tw-gradient-from: #6da5f3;
+}
+
+/* Dark theme: soften bright white/zinc text so it is comfortable on the eyes */
+html.dark {
+  color-scheme: dark;
+  --color-white: #dcdce4;
+  --color-zinc-100: #d4d4dc;
+  --color-zinc-200: #c0c0ca;
+  --color-zinc-300: #a5a5b2;
+  --color-zinc-400: #8a8a98;
+  --color-zinc-500: #71717e;
+}
+
+/* Light theme: clean white & high-contrast ink/border palette */
+html.light {
+  color-scheme: light;
+  --color-zinc-950: #f3f5f8;
+  --color-zinc-900: #ffffff;
+  --color-zinc-800: #dbe1ea;
+  --color-zinc-700: #cbd5e1;
+  --color-zinc-600: #6b7280;
+  --color-zinc-500: #525866;
+  --color-zinc-400: #3f4552;
+  --color-zinc-300: #27272a;
+  --color-zinc-200: #1f2937;
+  --color-zinc-100: #111827;
+}
+
+html.light .text-white:not([class~="bg-indigo-600"]):not([class~="bg-indigo-500"]):not([class~="bg-red-600"]):not([class~="bg-red-500"]):not([class~="bg-emerald-600"]):not([class~="bg-emerald-500"]):not([class~="bg-sky-600"]):not([class~="bg-amber-600"]):not([class~="bg-fuchsia-600"]):not([class~="bg-violet-600"]):not([class*="bg-gradient-to-"]):not([class*="bg-black"]):not(.aurora-btn-generating):not(.theme-keep-dark):not(.theme-keep-dark *) {
+  color: #111827;
+}
+
+/* Ensure readable accent text on light backgrounds across all hues */
+html.light :is(.text-indigo-100, .text-indigo-200, .text-indigo-300, .text-indigo-400):not(.theme-keep-dark):not(.theme-keep-dark *) { color: #3730a3; }
+html.light :is(.text-sky-100, .text-sky-200, .text-sky-300, .text-sky-400):not(.theme-keep-dark):not(.theme-keep-dark *) { color: #075985; }
+html.light :is(.text-blue-100, .text-blue-200, .text-blue-300, .text-blue-400):not(.theme-keep-dark):not(.theme-keep-dark *) { color: #1e40af; }
+html.light :is(.text-cyan-100, .text-cyan-200, .text-cyan-300, .text-cyan-400):not(.theme-keep-dark):not(.theme-keep-dark *) { color: #155e75; }
+html.light :is(.text-teal-100, .text-teal-200, .text-teal-300, .text-teal-400):not(.theme-keep-dark):not(.theme-keep-dark *) { color: #115e59; }
+html.light :is(.text-emerald-100, .text-emerald-200, .text-emerald-300, .text-emerald-400):not(.theme-keep-dark):not(.theme-keep-dark *) { color: #065f46; }
+html.light :is(.text-green-100, .text-green-200, .text-green-300, .text-green-400):not(.theme-keep-dark):not(.theme-keep-dark *) { color: #166534; }
+html.light :is(.text-amber-100, .text-amber-200, .text-amber-300, .text-amber-400):not(.theme-keep-dark):not(.theme-keep-dark *) { color: #92400e; }
+html.light :is(.text-yellow-100, .text-yellow-200, .text-yellow-300, .text-yellow-400):not(.theme-keep-dark):not(.theme-keep-dark *) { color: #854d0e; }
+html.light :is(.text-orange-100, .text-orange-200, .text-orange-300, .text-orange-400):not(.theme-keep-dark):not(.theme-keep-dark *) { color: #9a3412; }
+html.light :is(.text-red-100, .text-red-200, .text-red-300, .text-red-400):not(.theme-keep-dark):not(.theme-keep-dark *) { color: #b91c1c; }
+html.light :is(.text-rose-100, .text-rose-200, .text-rose-300, .text-rose-400):not(.theme-keep-dark):not(.theme-keep-dark *) { color: #9f1239; }
+html.light :is(.text-pink-100, .text-pink-200, .text-pink-300, .text-pink-400):not(.theme-keep-dark):not(.theme-keep-dark *) { color: #9d174d; }
+html.light :is(.text-fuchsia-100, .text-fuchsia-200, .text-fuchsia-300, .text-fuchsia-400):not(.theme-keep-dark):not(.theme-keep-dark *) { color: #86198f; }
+html.light :is(.text-purple-100, .text-purple-200, .text-purple-300, .text-purple-400):not(.theme-keep-dark):not(.theme-keep-dark *) { color: #6b21a8; }
+html.light :is(.text-violet-100, .text-violet-200, .text-violet-300, .text-violet-400):not(.theme-keep-dark):not(.theme-keep-dark *) { color: #5b21b6; }
+
+/* Keep solid colored buttons readable in light mode */
+html.light :is([class~="bg-red-600"], [class~="bg-red-500"], [class~="bg-emerald-600"], [class~="bg-emerald-500"], [class~="bg-sky-600"], [class~="bg-amber-600"], [class~="bg-fuchsia-600"], [class~="bg-violet-600"]) {
+  color: #ffffff;
+}
+
+/* High-contrast light-mode timeline clip cards & source labels */
+html.light [data-timeline-item-kind="ai-disclosure"] {
+  background-color: rgba(16, 185, 129, 0.22);
+  border-color: #059669;
+  color: #064e3b;
+}
+
+html.light [data-timeline-item-kind="text"] {
+  background-color: rgba(217, 70, 239, 0.18);
+  border-color: #c026d3;
+  color: #701a75;
+}
+
+html.light [data-timeline-item-kind="subtitle"] {
+  background-color: rgba(245, 158, 11, 0.22);
+  border-color: #d97706;
+  color: #78350f;
+}
+
+html.light [data-timeline-item-kind="video"] {
+  background-color: rgba(14, 165, 233, 0.2);
+  border-color: #0284c7;
+  color: #0c4a6e;
+}
+
+html.light [data-timeline-item-kind="video"][class*="ring-"] {
+  background-color: rgba(59, 130, 246, 0.28);
+  border-color: #1d4ed8;
+  color: #1e3a8a;
+}
+
+html.light [data-timeline-item-kind="audio"][class*="violet"] {
+  background-color: rgba(124, 58, 237, 0.18);
+  border-color: #7c3aed;
+  color: #3b0764;
+}
+
+html.light [data-timeline-item-kind="audio"][class*="emerald"] {
+  background-color: rgba(16, 185, 129, 0.2);
+  border-color: #059669;
+  color: #064e3b;
+}
+
+html.light [data-timeline-item-kind="audio"][class*="sky"] {
+  background-color: rgba(14, 165, 233, 0.18);
+  border-color: #0284c7;
+  color: #0c4a6e;
+}
+
+html.light [data-timeline-item-kind] .drop-shadow {
+  filter: none;
+}
+
+html.light [data-timeline-item-kind] :is(span, div) {
+  color: inherit;
+}
+
+html.light [data-timeline-item-kind] .opacity-75,
+html.light [data-timeline-item-kind] .opacity-80 {
+  opacity: 0.92;
+}
+
+html.light input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+html.light textarea,
+html.light select {
+  background-color: #f8fafc;
+  border-color: #cbd5e1;
+  color: #111827;
+}
+
+html.light input::placeholder,
+html.light textarea::placeholder {
+  color: #64748b;
+}
+
+html.light textarea.font-mono,
+html.light input.font-mono {
+  color: #1f2937;
+}
+
+html.light ::-webkit-scrollbar-track {
+  background: #f1f5f9;
+  border-left: 1px solid rgba(0, 0, 0, 0.06);
+}
+
+html.light ::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+}
+
+html.light ::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+html.light .thumb-slim-range::-webkit-slider-runnable-track {
+  background: #d1d5db;
+}
+
+/* Keep vertical scrollbars always rendered (track visible when inactive, thumb when active)
+   so toggling between scrollable and non-scrollable states never shifts horizontal width. */
+.overflow-y-auto {
+  overflow-y: scroll;
+  scrollbar-gutter: stable;
+}
+
+.timeline-tracks-scroll {
+  overflow-y: scroll;
+  scrollbar-gutter: stable;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #18181b;
+  border-left: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+::-webkit-scrollbar-thumb {
+  background: #3f3f46;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #52525b;
+}
+
+.timeline-tracks-scroll::-webkit-scrollbar {
+  width: 11px;
+  height: 11px;
+}
+
+.timeline-tracks-scroll::-webkit-scrollbar-thumb {
+  background: #52525b;
+  border-radius: 6px;
+}
+
+.timeline-tracks-scroll::-webkit-scrollbar-thumb:hover {
+  background: #71717a;
+}
+
+.app-drag {
+  -webkit-app-region: drag;
+  user-select: none;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+@property --ego-holo-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes ego-holo-spin {
+  to {
+    --ego-holo-angle: 360deg;
+  }
+}
+
+@keyframes ego-holo-sweep {
+  0% {
+    transform: translateX(-120%) skewX(-18deg);
+  }
+  55%,
+  100% {
+    transform: translateX(140%) skewX(-18deg);
+  }
+}
+
+@keyframes ego-holo-breathe {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.ego-holo-box {
+  position: relative;
+  overflow: hidden;
+  border-color: transparent !important;
+  box-shadow:
+    0 0 18px rgba(56, 189, 248, 0.28),
+    0 0 28px rgba(192, 132, 252, 0.22);
+}
+
+.ego-holo-box::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 2px;
+  background: conic-gradient(
+    from var(--ego-holo-angle),
+    rgba(56, 189, 248, 0.95),
+    rgba(129, 140, 248, 0.95),
+    rgba(232, 121, 249, 0.95),
+    rgba(52, 211, 153, 0.9),
+    rgba(56, 189, 248, 0.95)
+  );
+  -webkit-mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+  z-index: 20;
+  animation: ego-holo-spin 4s linear infinite;
+}
+
+.ego-holo-aura {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 15;
+  background:
+    radial-gradient(circle at 18% 20%, rgba(56, 189, 248, 0.16), transparent 48%),
+    radial-gradient(circle at 82% 80%, rgba(232, 121, 249, 0.16), transparent 48%);
+  box-shadow:
+    inset 0 0 22px rgba(56, 189, 248, 0.36),
+    inset 0 0 40px rgba(217, 70, 239, 0.24);
+  animation: ego-holo-breathe 2.6s ease-in-out infinite;
+}
+
+.ego-holo-sheen {
+  position: absolute;
+  top: -15%;
+  bottom: -15%;
+  left: 0;
+  width: 55%;
+  pointer-events: none;
+  z-index: 16;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(56, 189, 248, 0.14) 32%,
+    rgba(255, 255, 255, 0.22) 50%,
+    rgba(232, 121, 249, 0.16) 68%,
+    transparent 100%
+  );
+  mix-blend-mode: screen;
+  animation: ego-holo-sweep 3.2s ease-in-out infinite;
+}
+
+.thumb-slim-range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 16px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.thumb-slim-range::-webkit-slider-runnable-track {
+  height: 2px;
+  background: #3f3f46;
+  border-radius: 9999px;
+}
+
+.thumb-slim-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -5px;
+  border-radius: 9999px;
+  background: #6366f1;
+  border: 1.5px solid #e0e7ff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+  transition: transform 0.1s ease, background-color 0.1s ease;
+}
+
+.thumb-slim-range:hover::-webkit-slider-thumb {
+  background: #818cf8;
+  transform: scale(1.1);
+}
+
+@keyframes aurora-flow {
+  0% {
+    background-position: 0% 30%, 100% 70%, 0% 50%;
+  }
+  50% {
+    background-position: 100% 70%, 0% 30%, 100% 50%;
+  }
+  100% {
+    background-position: 0% 30%, 100% 70%, 0% 50%;
+  }
+}
+
+.aurora-btn-generating {
+  position: relative;
+  overflow: hidden;
+  border: 0;
+  outline: none;
+  box-shadow: none;
+  background-image:
+    radial-gradient(ellipse 65% 110% at 30% 45%, rgba(52, 211, 153, 0.55), transparent 70%),
+    radial-gradient(ellipse 65% 110% at 70% 55%, rgba(232, 121, 249, 0.5), transparent 70%),
+    linear-gradient(
+      120deg,
+      #0284c7,
+      #10b981,
+      #6366f1,
+      #a855f7,
+      #14b8a6,
+      #0284c7
+    );
+  background-size: 220% 220%, 220% 220%, 300% 300%;
+  background-repeat: no-repeat;
+  animation: aurora-flow 4.5s ease-in-out infinite;
+}
+
+.aurora-btn-generating:focus,
+.aurora-btn-generating:focus-visible {
+  outline: none;
+  box-shadow: none;
+}

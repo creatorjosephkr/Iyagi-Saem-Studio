@@ -1,0 +1,49 @@
+{
+  "name": "iyagi-saem-studio",
+  "version": "1.0.0",
+  "description": "이야기샘 스튜디오 (Iyagi Saem Studio) — Cross-platform YouTube all-in-one content creator studio",
+  "main": "dist/main/index.cjs",
+  "private": true,
+  "scripts": {
+    "dev:renderer": "vite",
+    "dev:main": "esbuild src/main/index.ts src/main/preload.ts --bundle --platform=node --format=cjs --external:electron --outdir=dist/main --out-extension:.js=.cjs --sourcemap --watch",
+    "dev": "concurrently -k \"npm run dev:renderer\" \"npm run dev:main\" \"wait-on http://localhost:5173 dist/main/index.cjs dist/main/preload.cjs && electron .\"",
+    "build:main": "esbuild src/main/index.ts src/main/preload.ts --bundle --platform=node --format=cjs --external:electron --outdir=dist/main --out-extension:.js=.cjs --minify",
+    "build:renderer": "vite build",
+    "build": "npm run build:main && npm run build:renderer",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "package:mac": "npm run build && npm run package:mac:arm && npm run package:mac:intel",
+    "package:mac:arm": "electron-builder --mac dmg --arm64 '-c.mac.artifactName=iyagi-saem-studio-${version}-macOS-ARM.${ext}'",
+    "package:mac:intel": "electron-builder --mac dmg --x64 '-c.mac.artifactName=iyagi-saem-studio-${version}-macOS-intel.${ext}'",
+    "package:win": "npm run build && electron-builder --win nsis --x64",
+    "package:all": "npm run package:mac && electron-builder --win nsis --x64"
+  },
+  "dependencies": {
+    "@fontsource-variable/noto-sans-kr": "^5.3.2",
+    "@google/genai": "^3.5.0",
+    "googleapis": "^144.0.0",
+    "lucide-react": "^0.469.0",
+    "uuid": "^11.0.5",
+    "zustand": "^5.0.3"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.0.0",
+    "@types/node": "^22.10.5",
+    "@types/react": "^19.0.4",
+    "@types/react-dom": "^19.0.2",
+    "@types/uuid": "^10.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.2",
+    "electron": "^34.0.0",
+    "electron-builder": "^25.1.8",
+    "esbuild": "^0.24.2",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "tailwindcss": "^4.0.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.0.7",
+    "vitest": "^3.0.4",
+    "wait-on": "^8.0.2"
+  }
+}

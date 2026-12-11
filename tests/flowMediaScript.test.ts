@@ -1,0 +1,213 @@
+import os from 'node:os';
+import path from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('electron', () => ({
+  clipboard: { writeText: vi.fn() },
+}));
+
+import { wrapEgoScript } from '../src/main/services/egoBrowserService';
+import { DEFAULT_FLOW_SELECTORS } from '../src/shared/presets';
+import {
+  FLOW_ACTIVITY_BLOCK_MESSAGE,
+  WebAiBrowserService,
+} from '../src/main/services/webAiBrowserService';
+
+async function captureFlowScript(stage: 'characters' | 'style-preview'): Promise<string> {
+  const service = new WebAiBrowserService();
+  let captured = '';
+  // Intercept the ego-browser runner so no real browser is launched.
+  (service as unknown as { runner: { runScript: (s: string) => Promise<unknown> } }).runner = {
+    runScript: async (script: string) => {
+      captured = script;
+      return { exitCode: 0, stdout: '', stderr: '', data: { status: 'ok', taskSpaceId: 1, message: 'ok' } };
+    },
+  };
+  await service.generateMediaViaBrowser({
+    projectId: 'test-project',
+    provider: 'google-flow',
+    stage,
+    itemId: 'item-1',
+    mode: 'image',
+    prompt: 'a cat',
+    aspectRatio: '16:9',
+    referenceFiles: [],
+    outputPath: path.join(os.tmpdir(), 'flowcut-test-out.png'),
+    spaceId: null,
+    flowSelectors: DEFAULT_FLOW_SELECTORS,
+    onEvent: () => {},
+  });
+  return captured;
+}
+
+async function captureGrabScript(flowPickStep: 'open' | 'confirm'): Promise<string> {
+  const service = new WebAiBrowserService();
+  let captured = '';
+  (service as unknown as { runner: { runScript: (s: string) => Promise<unknown> } }).runner = {
+    runScript: async (script: string) => {
+      captured = script;
+      return { exitCode: 0, stdout: '', stderr: '', data: { status: 'ok', taskSpaceId: 1, message: 'ok' } };
+    },
+  };
+  await service.grabLatestMediaFromBrowser({
+    projectId: 'test-project',
+    provider: 'google-flow',
+    mode: 'video',
+    outputPath: path.join(os.tmpdir(), 'flowcut-test-grab.mp4'),
+    spaceId: 1,
+    flowProjectUrl: 'https://flow.google.com/project/test-123',
+    flowPickStep,
+    flowSelectors: DEFAULT_FLOW_SELECTORS,
+    onEvent: () => {},
+  });
+  return captured;
+}
+
+describe('Google Flow media generation script', () => {
+  it.each(['characters', 'style-preview'] as const)(
+    'generates syntactically valid script for stage %s',
+    async (stage) => {
+      const script = await captureFlowScript(stage);
+      expect(script.length).toBeGreaterThan(0);
+      const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+      expect(() => new AsyncFunction(wrapEgoScript(script))).not.toThrow();
+    },
+  );
+
+  it('declares Flow project URL helpers before the attempt loop so final result emits can use them', async () => {
+    const script = await captureFlowScript('characters');
+    const helperIdx = script.indexOf('const getResolvedFlowProjectUrl');
+    const loopIdx = script.indexOf('for (let attempt = 0;');
+    const lastUseIdx = script.lastIndexOf('await getResolvedFlowProjectUrl()');
+    expect(helperIdx).toBeGreaterThan(-1);
+    expect(loopIdx).toBeGreaterThan(-1);
+    expect(helperIdx).toBeLessThan(loopIdx);
+    expect(lastUseIdx).toBeGreaterThan(loopIdx);
+    // Declared exactly once (no shadowing copy inside the loop).
+    expect(script.split('const getResolvedFlowProjectUrl').length - 1).toBe(1);
+  });
+
+  it('detects Flow unusual activity messages, emits flow_activity_blocked, and reads URL before finishKeepPage', async () => {
+    const script = await captureFlowScript('characters');
+    expect(script).toContain('비정상적인 활동이 감지되었습니다');
+    expect(script).toContain('페이지를 수정하는 브라우저 확장 프로그램');
+    expect(script).toContain('errorCode: "flow_activity_blocked"');
+    expect(script).toContain(FLOW_ACTIVITY_BLOCK_MESSAGE);
+
+    const blockIdx = script.indexOf('if (sawFlowActivityBlock)');
+    const readUrlIdx = script.indexOf('const blockedFlowProjectUrl', blockIdx);
+    const finishIdx = script.indexOf('await finishKeepPage();', blockIdx);
+    const sawDeclIdx = script.indexOf('let sawFlowActivityBlock = false;');
+    const loopIdx = script.indexOf('for (let attempt = 0;');
+    expect(sawDeclIdx).toBeGreaterThan(-1);
+    expect(sawDeclIdx).toBeLessThan(loopIdx);
+    expect(script.split('let sawFlowActivityBlock').length - 1).toBe(1);
+    expect(blockIdx).toBeGreaterThan(-1);
+    expect(readUrlIdx).toBeGreaterThan(blockIdx);
+    expect(finishIdx).toBeGreaterThan(readUrlIdx);
+  });
+
+  it('generates valid interactive open/confirm scripts for grabLatestMediaFromBrowser', async () => {
+    const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+
+    const openScript = await captureGrabScript('open');
+    expect(() => new AsyncFunction(wrapEgoScript(openScript))).not.toThrow();
+    expect(openScript).toContain('https://flow.google.com/project/test-123');
+    expect(openScript).toContain('__flowcut_pick_guide');
+    expect(openScript).toContain('status: "needs_user_action"');
+    const openUrlIdx = openScript.indexOf('const resolvedFlowProjectUrl = await getNormalizedFlowProjectUrl();');
+    const openHandOffIdx = openScript.indexOf('await task.handOff();');
+    expect(openUrlIdx).toBeGreaterThan(-1);
+    expect(openHandOffIdx).toBeGreaterThan(openUrlIdx);
+
+    const confirmScript = await captureGrabScript('confirm');
+    expect(() => new AsyncFunction(wrapEgoScript(confirmScript))).not.toThrow();
+    expect(confirmScript).toContain('__flowcut_pick_guide');
+    expect(confirmScript).toContain('alreadyOnEdit');
+    expect(confirmScript).toContain('downloadFlowVideoViaEditMenu');
+    const confirmUrlIdx = confirmScript.indexOf('const completedFlowProjectUrl = await getNormalizedFlowProjectUrl();');
+    const confirmFinishIdx = confirmScript.lastIndexOf('await finishKeepPage();');
+    expect(confirmUrlIdx).toBeGreaterThan(-1);
+    expect(confirmFinishIdx).toBeGreaterThan(confirmUrlIdx);
+  });
+
+  it('opens Google AccountChooser when openWorkspace is called with switchAccount=true', async () => {
+    const service = new WebAiBrowserService();
+    let captured = '';
+    (service as unknown as { runner: { runScript: (s: string) => Promise<unknown> } }).runner = {
+      runScript: async (script: string) => {
+        captured = script;
+        return { exitCode: 0, stdout: '', stderr: '', data: { status: 'ok', taskSpaceId: 2, message: 'ok' } };
+      },
+    };
+    const spaceId = await service.openWorkspace({
+      projectId: 'test-project',
+      provider: 'google-flow',
+      spaceId: 2,
+      flowUrl: 'https://flow.google.com/',
+      switchAccount: true,
+      onEvent: () => {},
+    });
+    expect(spaceId).toBe(2);
+    const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+    expect(() => new AsyncFunction(wrapEgoScript(captured))).not.toThrow();
+    expect(captured).toContain('Storage.clearDataForOrigin');
+    expect(captured).toContain('Network.deleteCookies');
+    expect(captured).toContain('https://flow.google.com');
+    expect(captured).toContain('https://labs.google');
+    expect(captured).not.toContain('Network.clearBrowserCookies');
+    const clearIdx = captured.indexOf('Storage.clearDataForOrigin');
+    const chooserIdx = captured.indexOf('https://accounts.google.com/AccountChooser?continue=');
+    expect(clearIdx).toBeGreaterThan(-1);
+    expect(chooserIdx).toBeGreaterThan(clearIdx);
+  });
+
+  it('disables Flow Agent mode before settings and applies video duration and output count', async () => {
+    const service = new WebAiBrowserService();
+    let captured = '';
+    (service as unknown as { runner: { runScript: (s: string) => Promise<unknown> } }).runner = {
+      runScript: async (script: string) => {
+        captured = script;
+        return { exitCode: 0, stdout: '', stderr: '', data: { status: 'ok', taskSpaceId: 1, message: 'ok' } };
+      },
+    };
+    await service.generateMediaViaBrowser({
+      projectId: 'test-project',
+      provider: 'google-flow',
+      stage: 'videos',
+      itemId: 'scene-1',
+      mode: 'video',
+      prompt: 'pan across meadow',
+      aspectRatio: '16:9',
+      referenceFiles: [],
+      outputPath: path.join(os.tmpdir(), 'flowcut-test-vid.mp4'),
+      spaceId: 1,
+      flowSelectors: DEFAULT_FLOW_SELECTORS,
+      flowGenConfig: {
+        imageModel: 'Nano Banana 3',
+        videoModel: 'Omni 1.2 Flash',
+        videoResolution: '360p',
+        videoDurationSec: 8,
+        outputCount: 3,
+      },
+      onEvent: () => {},
+    });
+
+    const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+    expect(() => new AsyncFunction(wrapEgoScript(captured))).not.toThrow();
+
+    const dismissDefIdx = captured.indexOf('const dismissFlowAnnouncementDialogs');
+    const dismissCallIdx = captured.indexOf('await dismissFlowAnnouncementDialogs();');
+    const panelCloseIdx = captured.indexOf('right_panel_close');
+    const agentIdx = captured.indexOf('Flow 에이전트');
+    const settingsIdx = captured.indexOf('hasSettingsTrigger');
+    expect(dismissDefIdx).toBeGreaterThan(-1);
+    expect(dismissCallIdx).toBeGreaterThan(dismissDefIdx);
+    expect(captured).toContain('삭제|Delete|Remove|로그아웃');
+    expect(panelCloseIdx).toBeGreaterThan(dismissCallIdx);
+    expect(agentIdx).toBeGreaterThan(panelCloseIdx);
+    expect(settingsIdx).toBeGreaterThan(agentIdx);
+    expect(captured).toContain('aria-label*="길이"');
+    expect(captured).toContain('confirm Flow output count');
+  });
+});

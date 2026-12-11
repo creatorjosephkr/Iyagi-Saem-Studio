@@ -1,0 +1,1314 @@
+import { describe, expect, it } from 'vitest';
+import { createEmptyProject } from '../src/main/projectStore';
+import {
+  buildBridgeTransitionPrompt,
+  buildOverlayFrameSpans,
+  buildSmoothConnectionPatch,
+  buildSubtitlesFromPlan,
+  buildSubtitlesFromWords,
+  computeAiDisclosureAnimTransform,
+  computeAlignedSceneTtsStarts,
+  computeClipWindows,
+  computeFadeAlpha,
+  computeFitToViewZoom,
+  computeOverlayFrameKey,
+  computeThumbnailCharScales,
+  computeThumbnailLayerCenterY,
+  computeTimelineTrackLayout,
+  computeTotalTimelineDuration,
+  computeTotalVideoDuration,
+  findAdjacentClipBoundary,
+  fitVideoClipToNarrationDuration,
+  formatRgbaColor,
+  getActiveAudioVolumeFactor,
+  getAudioClipTimelineDuration,
+  getTimelineAllTrackBoundaries,
+  getTimelineClipBoundaries,
+  mergeSubtitleWithPrevious,
+  normalizeMarqueeRect,
+  parseRgbaColor,
+  rectsIntersect,
+  reorderVideoClipsGroup,
+  resolveAiDisclosure,
+  resolvePreviewPlaybackState,
+  resolveTextOverlayStyle,
+  resolveVideoSourceFrameAtTimelineTime,
+  rippleDeleteVideoClip,
+  rippleDeleteVideoClips,
+  shiftSelectedTimelineItems,
+  snapPlayheadToClipBoundaries,
+  snapPreviewOverlayPosition,
+  snapTimelinePoint,
+  snapTimelineSpanMove,
+  splitSubtitleSegmentAtCursor,
+  splitVideoClip,
+  stepTimelineByFrames,
+  trimSelectedTimelineItemsAtPlayhead,
+} from '../src/shared/timelineUtils';
+import type { TransitionItem, VideoClip } from '../src/shared/types';
+
+function makeClip(id: string, dur: number, speed = 1): VideoClip {
+  return {
+    id,
+    name: id,
+    filePath: `/tmp/${id}.mp4`,
+    sourceDurationSec: dur,
+    trimStartSec: 0,
+    trimEndSec: dur,
+    speed,
+    volume: 1,
+    muted: false,
+    hasAudio: true,
+  };
+}
+
+describe('timelineUtils', () => {
+  it('computes clip windows and total duration with xfade transitions', () => {
+    const c1 = makeClip('c1', 4);
+    const c2 = makeClip('c2', 5);
+    const transitions: Record<string, TransitionItem> = {
+      c1: { id: 't1', afterClipId: 'c1', type: 'fade', durationSec: 0.5 },
+    };
+
+    const windows = computeClipWindows([c1, c2], transitions);
+    expect(windows).toHaveLength(2);
+    expect(windows[0].timelineStartSec).toBe(0);
+    expect(windows[0].timelineEndSec).toBe(4);
+    expect(windows[1].timelineStartSec).toBe(3.5);
+    expect(windows[1].timelineEndSec).toBe(8.5);
+    expect(computeTotalVideoDuration([c1, c2], transitions)).toBe(8.5);
+  });
+
+  it('splits a video clip at playhead accounting for playback speed and preserves trailing transition', () => {
+    const c1 = makeClip('c1', 6, 1.5); // effective duration = 4s
+    const c2 = makeClip('c2', 4, 1);
+    const transitions: Record<string, TransitionItem> = {
+      c1: { id: 't1', afterClipId: 'c1', type: 'slideleft', durationSec: 0.5 },
+    };
+
+    let counter = 0;
+    const res = splitVideoClip([c1, c2], transitions, 'c1', 2, () => `split_${++counter}`);
+    expect(res.didSplit).toBe(true);
+    expect(res.clips).toHaveLength(3);
+    expect(res.clips[0].trimEndSec).toBe(3); // 2s * 1.5x = 3s in source
+    expect(res.clips[1].id).toBe('split_1');
+    expect(res.clips[1].trimStartSec).toBe(3);
+    expect(res.transitions['c1']).toBeUndefined();
+    expect(res.transitions['split_1']?.type).toBe('slideleft');
+  });
+
+  it('ripple deletes clip and cleans orphaned transitions', () => {
+    const c1 = makeClip('c1', 3);
+    const c2 = makeClip('c2', 3);
+    const transitions: Record<string, TransitionItem> = {
+      c1: { id: 't1', afterClipId: 'c1', type: 'fade', durationSec: 0.5 },
+    };
+    const res = rippleDeleteVideoClip([c1, c2], transitions, 'c2');
+    expect(res.clips).toHaveLength(1);
+    expect(res.transitions['c1']).toBeUndefined();
+  });
+
+  it('groups word-level timestamps into short Korean subtitle segments for Shorts vs Longform', () => {
+    const words = [
+      { word: '새벽', startSec: 0.1, endSec: 0.4 },
+      { word: '세시마다', startSec: 0.4, endSec: 0.8 },
+      { word: '우다다하는', startSec: 0.8, endSec: 1.3 },
+      { word: '고양이', startSec: 1.3, endSec: 1.6 },
+      { word: '이유를', startSec: 1.6, endSec: 1.9 },
+      { word: '알아봅시다!', startSec: 1.9, endSec: 2.3 },
+    ];
+    let i = 0;
+    const shortsSubs = buildSubtitlesFromWords(words, 'shorts', 'shorts-karaoke', () => `s_${++i}`);
+    expect(shortsSubs.length).toBeGreaterThanOrEqual(2);
+    for (const seg of shortsSubs) {
+      expect(seg.text.length).toBeLessThanOrEqual(16);
+    }
+
+    const longSubs = buildSubtitlesFromWords(words, 'longform', 'classic-youtube', () => `l_${++i}`);
+    expect(longSubs.length).toBeLessThanOrEqual(shortsSubs.length);
+  });
+
+  it('builds karaoke subtitles directly from scene narrations without API keys', () => {
+    const project = createEmptyProject('Senior Story', 'shorts', 'proj_senior');
+    project.plan.scenes = [
+      {
+        id: 'sc1',
+        index: 1,
+        title: 'Scene 1',
+        narration: '옛날 어느 별빛 마을에 아기 토끼가 살았어요.',
+        cameraMovement: 'zoom in',
+        durationSec: 5,
+        characterIds: [],
+        imagePrompt: 'bunny',
+        videoPrompt: 'bunny',
+        bgmMood: 'warm',
+        imageStatus: 'pending',
+        videoStatus: 'pending',
+      },
+    ];
+    const clips: VideoClip[] = [
+      {
+        id: 'vc1',
+        sceneId: 'sc1',
+        name: 'Clip 1',
+        filePath: '/tmp/sc1.mp4',
+        sourceDurationSec: 5,
+        trimStartSec: 0,
+        trimEndSec: 5,
+        speed: 1,
+        volume: 1,
+        muted: false,
+        hasAudio: true,
+      },
+    ];
+
+    let idx = 0;
+    const segs = buildSubtitlesFromPlan(
+      project.plan,
+      clips,
+      {},
+      'shorts',
+      'shorts-karaoke',
+      () => `plan_sub_${++idx}`,
+    );
+    expect(segs.length).toBeGreaterThanOrEqual(2);
+    expect(segs.map((s) => s.text).join(' ')).toContain('별빛 마을에');
+    expect(segs[0].words.length).toBeGreaterThan(0);
+    expect(segs[segs.length - 1].endSec).toBeLessThanOrEqual(5);
+  });
+
+  it('builds a scenario-aware bridge prompt between two scene clips and handles non-scene clips gracefully', () => {
+    const project = createEmptyProject('Bridge Test', 'shorts', 'proj_bridge');
+    project.plan.summary = '아기 고양이가 부엌에서 쥐를 쫓다 화분을 넘기는 좌충우돌 이야기';
+    project.plan.tone = '유쾌하고 역동적인 분위기';
+    project.plan.artStyle = 'Pixar-style 3D clay animation';
+    project.plan.characters = [
+      {
+        id: 'ch1',
+        name: '망고',
+        description: '호기심 많은 치즈 태비 아기 고양이',
+        visualPrompt: 'fluffy orange tabby kitten with big green eyes',
+        status: 'completed',
+      },
+    ];
+    project.plan.scenes = [
+      {
+        id: 'sc1',
+        index: 1,
+        title: '부엌 추격전',
+        narration: '망고가 조심스럽게 다가가다가 갑자기 뛰어올랐어요!',
+        cameraMovement: 'fast tracking shot',
+        durationSec: 5,
+        characterIds: ['ch1'],
+        imagePrompt: 'kitten crouching in cozy kitchen',
+        videoPrompt: 'orange tabby kitten leaping toward tiny mouse across wooden floor',
+        bgmMood: 'playful',
+        imageStatus: 'completed',
+        videoStatus: 'completed',
+      },
+      {
+        id: 'sc2',
+        index: 2,
+        title: '거실 착지',
+        narration: '거실 소파 위로 폴짝 뛰어올라 숨을 골랐죠.',
+        cameraMovement: 'smooth dolly in',
+        durationSec: 5,
+        characterIds: ['ch1'],
+        imagePrompt: 'kitten landing on soft sofa cushion',
+        videoPrompt: 'kitten landing softly on living room sofa and looking around',
+        bgmMood: 'warm',
+        imageStatus: 'completed',
+        videoStatus: 'completed',
+      },
+    ];
+
+    const c1: VideoClip = { ...makeClip('vc1', 5), sceneId: 'sc1', name: '씬 1: 부엌 추격전' };
+    const customClip: VideoClip = makeClip('vc_custom', 3);
+    const c2: VideoClip = { ...makeClip('vc2', 5), sceneId: 'sc2', name: '씬 2: 거실 착지' };
+
+    const directRes = buildBridgeTransitionPrompt({
+      plan: project.plan,
+      leftClip: c1,
+      rightClip: c2,
+      allClips: [c1, c2],
+    });
+    expect(directRes.leftSceneTitle).toContain('부엌 추격전');
+    expect(directRes.rightSceneTitle).toContain('거실 착지');
+    expect(directRes.prompt).toContain('Pixar-style 3D clay animation');
+    expect(directRes.prompt).toContain('망고');
+    expect(directRes.prompt).toContain('leaping toward tiny mouse');
+    expect(directRes.prompt).toContain('landing softly on living room sofa');
+    expect(directRes.koreanSummary).toContain('부엌 추격전');
+    expect(directRes.koreanSummary).toContain('거실 착지');
+
+    const neighborRes = buildBridgeTransitionPrompt({
+      plan: project.plan,
+      leftClip: customClip,
+      rightClip: c2,
+      allClips: [c1, customClip, c2],
+    });
+    expect(neighborRes.prompt).toContain('Pixar-style 3D clay animation');
+    expect(neighborRes.prompt).toContain('landing softly on living room sofa');
+  });
+
+  it('smoothly connects two selected clips across a bridge by trimming frozen edges, adjusting pace, and adding fade seams', () => {
+    const left: VideoClip = { ...makeClip('vc1', 8), sceneId: 'sc1', name: '씬 1: 추격' };
+    const bridge: VideoClip = { ...makeClip('vc_bridge', 8), name: '연결: 씬 1 → 씬 2' };
+    const right: VideoClip = { ...makeClip('vc2', 8), sceneId: 'sc2', name: '씬 2: 착지' };
+
+    let tIdx = 0;
+    const patch = buildSmoothConnectionPatch({
+      clips: [left, bridge, right],
+      transitions: {},
+      clipIds: ['vc1', 'vc2'],
+      stillByClipId: {
+        vc1: { durationSec: 8, leadingStillEndSec: 0, trailingStillStartSec: 7.3 },
+        vc_bridge: { durationSec: 8, leadingStillEndSec: 0.2, trailingStillStartSec: 6.7 },
+        vc2: { durationSec: 8, leadingStillEndSec: 0.3, trailingStillStartSec: 8 },
+      },
+      newTransitionIdGenerator: () => `tr_${++tIdx}`,
+    });
+
+    expect(patch.errorMessage).toBeUndefined();
+    expect(patch.seamsSmoothed).toBe(2);
+    expect(patch.trimmedSec).toBeGreaterThan(2);
+    expect(patch.clips[0].trimEndSec).toBe(7.3);
+    expect(patch.clips[1].trimStartSec).toBeCloseTo(0.28, 2);
+    expect(patch.clips[1].trimEndSec).toBeCloseTo(6.62, 2);
+    expect(patch.clips[1].speed).toBe(1.4);
+    expect(patch.clips[2].trimStartSec).toBe(0.3);
+    expect(patch.transitions['vc1']?.type).toBe('fade');
+    expect(patch.transitions['vc_bridge']?.type).toBe('fade');
+    expect(patch.firstSeamSec).not.toBeNull();
+  });
+
+  it('resolves Korean AI disclosure defaults, backward compatibility, RGBA parsing, and timeline duration', () => {
+    const project = createEmptyProject('AI Disclosure Test', 'shorts', 'proj_ai');
+    const resolved = resolveAiDisclosure(project.timeline);
+    expect(resolved.enabled).toBe(false);
+    expect(resolved.text).toBe('AI 활용 제작');
+    expect(resolved.startSec).toBe(0);
+    expect(resolved.durationSec).toBe(3);
+    expect(resolved.xPercent).toBe(50);
+    expect(resolved.yPercent).toBe(8);
+    expect(resolved.fontSize).toBe(35);
+    expect(resolved.color).toBe('#FFFFFF');
+    expect(resolved.bgColor).toBe('rgba(0,0,0,0.55)');
+
+    // Old saved projects without aiDisclosure field fallback safely
+    const legacy = { ...project.timeline };
+    delete legacy.aiDisclosure;
+    expect(resolveAiDisclosure(legacy).text).toBe('AI 활용 제작');
+    expect(computeTotalTimelineDuration(legacy)).toBe(0);
+
+    // Enabled AI disclosure extends duration when longer than clips
+    const activeTimeline = {
+      ...project.timeline,
+      aiDisclosure: { ...resolved, enabled: true, startSec: 1.5, durationSec: 4 },
+    };
+    expect(computeTotalTimelineDuration(activeTimeline)).toBe(5.5);
+
+    // RGBA color helpers roundtrip cleanly
+    const parsed = parseRgbaColor('rgba(0,0,0,0.55)');
+    expect(parsed.hex).toBe('#000000');
+    expect(parsed.alpha).toBeCloseTo(0.55, 2);
+    expect(formatRgbaColor('#112233', 0.6)).toBe('rgba(17,34,51,0.6)');
+  });
+
+  it('computes AI disclosure start/end animations with linear fade and natural velocity curves for motion effects', () => {
+    const project = createEmptyProject('AI Anim Test', 'shorts', 'proj_anim');
+    const base = {
+      ...resolveAiDisclosure(project.timeline),
+      enabled: true,
+      startSec: 0,
+      durationSec: 3,
+      animationDurationSec: 0.5,
+    };
+
+    // 1) Fade: strictly linear (halfway through 0.5s enter/exit => opacity 0.5)
+    const fadeCfg = { ...base, animation: 'fade' as const };
+    expect(computeAiDisclosureAnimTransform(fadeCfg, 0, 1080, 1920).opacity).toBeCloseTo(0, 5);
+    expect(computeAiDisclosureAnimTransform(fadeCfg, 0.25, 1080, 1920).opacity).toBeCloseTo(0.5, 5);
+    expect(computeAiDisclosureAnimTransform(fadeCfg, 1.5, 1080, 1920).opacity).toBeCloseTo(1, 5);
+    expect(computeAiDisclosureAnimTransform(fadeCfg, 2.75, 1080, 1920).opacity).toBeCloseTo(0.5, 5);
+
+    // 2) Vertical slide: top (y<=50) drops from above (offsetY < 0 -> 0 -> < 0), bottom rises from below (> 0 -> 0 -> > 0)
+    const topSlide = { ...base, animation: 'slide-vertical' as const, yPercent: 8 };
+    const topStart = computeAiDisclosureAnimTransform(topSlide, 0, 1080, 1920);
+    const topMidEnter = computeAiDisclosureAnimTransform(topSlide, 0.25, 1080, 1920);
+    const topRest = computeAiDisclosureAnimTransform(topSlide, 1.5, 1080, 1920);
+    const topMidExit = computeAiDisclosureAnimTransform(topSlide, 2.75, 1080, 1920);
+    expect(topStart.offsetY).toBeLessThan(0);
+    expect(topMidEnter.offsetY).toBeLessThan(0);
+    // Ease-out: by t=0.5 it has covered 87.5% of distance, so |offsetY(0.25)| < 0.2 * |offsetY(0)|
+    expect(Math.abs(topMidEnter.offsetY)).toBeLessThan(Math.abs(topStart.offsetY) * 0.2);
+    expect(topRest.offsetY).toBe(0);
+    expect(topMidExit.offsetY).toBeLessThan(0);
+
+    const bottomSlide = { ...base, animation: 'slide-vertical' as const, yPercent: 90 };
+    const botStart = computeAiDisclosureAnimTransform(bottomSlide, 0, 1080, 1920);
+    const botMidExit = computeAiDisclosureAnimTransform(bottomSlide, 2.75, 1080, 1920);
+    expect(botStart.offsetY).toBeGreaterThan(0);
+    expect(botMidExit.offsetY).toBeGreaterThan(0);
+
+    // 3) Zoom: grows in with ease-out and shrinks out with ease-in
+    const zoomCfg = { ...base, animation: 'zoom' as const };
+    const zoomStart = computeAiDisclosureAnimTransform(zoomCfg, 0, 1080, 1920);
+    const zoomMidEnter = computeAiDisclosureAnimTransform(zoomCfg, 0.25, 1080, 1920);
+    const zoomRest = computeAiDisclosureAnimTransform(zoomCfg, 1.5, 1080, 1920);
+    const zoomMidExit = computeAiDisclosureAnimTransform(zoomCfg, 2.75, 1080, 1920);
+    expect(zoomStart.scale).toBeLessThan(0.2);
+    expect(zoomMidEnter.scale).toBeGreaterThan(0.85);
+    expect(zoomRest.scale).toBe(1);
+    expect(zoomMidExit.scale).toBeGreaterThan(0.8);
+    expect(zoomMidExit.scale).toBeLessThan(1);
+
+    // 4) Horizontal slide: enters from right (+X -> 0) and exits toward left (0 -> -X)
+    const horizCfg = { ...base, animation: 'slide-horizontal' as const, xPercent: 50 };
+    const hStart = computeAiDisclosureAnimTransform(horizCfg, 0, 1080, 1920);
+    const hMidEnter = computeAiDisclosureAnimTransform(horizCfg, 0.25, 1080, 1920);
+    const hRest = computeAiDisclosureAnimTransform(horizCfg, 1.5, 1080, 1920);
+    const hMidExit = computeAiDisclosureAnimTransform(horizCfg, 2.75, 1080, 1920);
+    const hNearEnd = computeAiDisclosureAnimTransform(horizCfg, 2.99, 1080, 1920);
+    expect(hStart.offsetX).toBeGreaterThan(500);
+    expect(hMidEnter.offsetX).toBeGreaterThan(0);
+    expect(hMidEnter.offsetX).toBeLessThan(hStart.offsetX * 0.2);
+    expect(hRest.offsetX).toBe(0);
+    expect(hMidExit.offsetX).toBeLessThan(0);
+    expect(hNearEnd.offsetX).toBeLessThan(-500);
+  });
+
+  it('magnetically snaps moving timeline items and edge trims to the playhead', () => {
+    // 1) Start edge near playhead (4.0s) snaps cleanly to 4.0s
+    const snapStart = snapTimelineSpanMove(3.92, 2.5, 4.0, [0, 5.0], 0.17);
+    expect(snapStart.startSec).toBe(4.0);
+    expect(snapStart.snappedToSec).toBe(4.0);
+
+    // 2) End edge near playhead (6.5s) snaps item [start, start + 2.5] so end == 6.5s => start == 4.0s
+    const snapEnd = snapTimelineSpanMove(4.08, 2.5, 6.5, [0, 10.0], 0.17);
+    expect(snapEnd.startSec).toBe(4.0);
+    expect(snapEnd.snappedToSec).toBe(6.5);
+
+    // 3) Outside threshold falls back to secondary clip boundaries or raw value
+    const snapClipSeam = snapTimelineSpanMove(4.95, 2.0, 10.0, [0, 5.0], 0.17);
+    expect(snapClipSeam.startSec).toBe(5.0);
+    expect(snapClipSeam.snappedToSec).toBe(5.0);
+
+    const noSnap = snapTimelineSpanMove(2.34, 2.0, 10.0, [0, 5.0], 0.17);
+    expect(noSnap.startSec).toBe(2.34);
+    expect(noSnap.snappedToSec).toBeNull();
+
+    // 4) Point snapping prioritizes playhead over nearby clip seam
+    const ptPlayhead = snapTimelinePoint(4.92, 5.0, [4.88], 0.17);
+    expect(ptPlayhead.valueSec).toBe(5.0);
+    expect(ptPlayhead.snappedToSec).toBe(5.0);
+  });
+
+  it('resolves legacy and customized TextOverlay outline, background, radius, and border properties', () => {
+    const legacyOverlay = {
+      id: 'txt1',
+      text: '기존 텍스트',
+      startSec: 0,
+      endSec: 3,
+      xPercent: 50,
+      yPercent: 20,
+      maxWidthPercent: 80,
+      fontSize: 48,
+      fontFamily: 'Pretendard',
+      color: '#FFFFFF',
+      bgColor: 'rgba(0,0,0,0.65)',
+      strokeColor: '#000000',
+      strokeWidth: 6,
+      rotation: 0,
+      animation: 'none' as const,
+      bold: true,
+      align: 'center' as const,
+    };
+    const resolvedLegacy = resolveTextOverlayStyle(legacyOverlay);
+    expect(resolvedLegacy.strokeEnabled).toBe(true);
+    expect(resolvedLegacy.strokeWidth).toBe(6);
+    expect(resolvedLegacy.bgEnabled).toBe(true);
+    expect(resolvedLegacy.bgPaddingX).toBe(24);
+    expect(resolvedLegacy.bgPaddingY).toBe(14);
+    expect(resolvedLegacy.bgRadius).toBe(14);
+    expect(resolvedLegacy.borderEnabled).toBe(false);
+    expect(resolvedLegacy.borderStyle).toBe('solid');
+
+    const customized = resolveTextOverlayStyle({
+      ...legacyOverlay,
+      strokeEnabled: false,
+      bgEnabled: false,
+      bgPaddingX: 48,
+      bgPaddingY: 22,
+      bgRadius: 40,
+      borderEnabled: true,
+      borderColor: '#F59E0B',
+      borderWidth: 5,
+      borderStyle: 'double',
+    });
+    expect(customized.strokeEnabled).toBe(false);
+    expect(customized.strokeWidth).toBe(6); // preserved when toggled off
+    expect(customized.bgEnabled).toBe(false);
+    expect(customized.bgPaddingX).toBe(48);
+    expect(customized.bgPaddingY).toBe(22);
+    expect(customized.bgRadius).toBe(40);
+    expect(customized.borderEnabled).toBe(true);
+    expect(customized.borderColor).toBe('#F59E0B');
+    expect(customized.borderWidth).toBe(5);
+    expect(customized.borderStyle).toBe('double');
+  });
+
+  it('splits a subtitle at cursor on Enter and merges back with previous on Backspace at start', () => {
+    const segs = [
+      {
+        id: 's1',
+        startSec: 0,
+        endSec: 4,
+        text: '안녕하세요 반갑습니다',
+        words: [
+          { word: '안녕하세요', startSec: 0.1, endSec: 1.5 },
+          { word: '반갑습니다', startSec: 1.9, endSec: 3.8 },
+        ],
+        presetId: 'shorts-karaoke' as const,
+      },
+    ];
+
+    // Cursor right at start or end -> no split
+    expect(splitSubtitleSegmentAtCursor(segs, 0, 0, 0, () => 's2')).toBeNull();
+    expect(splitSubtitleSegmentAtCursor(segs, 0, segs[0].text.length, segs[0].text.length, () => 's2')).toBeNull();
+
+    // Cursor between "안녕하세요" and "반갑습니다" (pos 5) -> preserves word timing midpoint (1.7s)
+    const splitRes = splitSubtitleSegmentAtCursor(segs, 0, 5, 5, () => 's2');
+    expect(splitRes).not.toBeNull();
+    expect(splitRes!.segments).toHaveLength(2);
+    expect(splitRes!.segments[0].text).toBe('안녕하세요');
+    expect(splitRes!.segments[0].endSec).toBe(1.7);
+    expect(splitRes!.segments[0].words).toHaveLength(1);
+    expect(splitRes!.segments[1].id).toBe('s2');
+    expect(splitRes!.segments[1].text).toBe('반갑습니다');
+    expect(splitRes!.segments[1].startSec).toBe(1.7);
+    expect(splitRes!.segments[1].words).toHaveLength(1);
+
+    // Backspace at index 0 -> no merge
+    expect(mergeSubtitleWithPrevious(splitRes!.segments, 0)).toBeNull();
+
+    // Backspace at start of second subtitle -> merges back cleanly with caret at boundary
+    const mergeRes = mergeSubtitleWithPrevious(splitRes!.segments, 1);
+    expect(mergeRes).not.toBeNull();
+    expect(mergeRes!.segments).toHaveLength(1);
+    expect(mergeRes!.mergedId).toBe('s1');
+    expect(mergeRes!.segments[0].text).toBe('안녕하세요 반갑습니다');
+    expect(mergeRes!.segments[0].startSec).toBe(0);
+    expect(mergeRes!.segments[0].endSec).toBe(4);
+    expect(mergeRes!.cursorOffset).toBe(6); // right after "안녕하세요 "
+  });
+
+  it('steps playhead by 1 frame cleanly and jumps between clip seams/boundaries', () => {
+    const project = createEmptyProject('Nav Test', 'shorts', 'proj_nav');
+    project.timeline.videoClips = [makeClip('c1', 4), makeClip('c2', 5), makeClip('c3', 3)];
+    project.timeline.transitions = {
+      c1: { id: 't1', afterClipId: 'c1', type: 'fade', durationSec: 0.5 },
+    };
+
+    // Clip boundaries: [0, 3.5 (c2 start), 4 (c1 end), 8.5 (c2 end / c3 start), 11.5 (c3 end)]
+    const bounds = getTimelineClipBoundaries(project.timeline);
+    expect(bounds).toEqual([0, 3.5, 4, 8.5, 11.5]);
+
+    // ArrowDown -> next boundary, ArrowUp -> prev boundary
+    expect(findAdjacentClipBoundary(project.timeline, 0, 'next')).toBe(3.5);
+    expect(findAdjacentClipBoundary(project.timeline, 3.5, 'next')).toBe(4);
+    expect(findAdjacentClipBoundary(project.timeline, 6.0, 'next')).toBe(8.5);
+    expect(findAdjacentClipBoundary(project.timeline, 8.5, 'prev')).toBe(4);
+    expect(findAdjacentClipBoundary(project.timeline, 3.5, 'prev')).toBe(0);
+
+    // 30fps 1-frame step without drift or exceeding bounds
+    const f1 = stepTimelineByFrames(0, 30, 1, 11.5);
+    expect(f1).toBeCloseTo(1 / 30, 4);
+    const f2 = stepTimelineByFrames(f1, 30, 1, 11.5);
+    expect(f2).toBeCloseTo(2 / 30, 4);
+    expect(stepTimelineByFrames(f2, 30, -1, 11.5)).toBeCloseTo(1 / 30, 4);
+    expect(stepTimelineByFrames(0, 30, -1, 11.5)).toBe(0);
+    expect(stepTimelineByFrames(11.5, 30, 1, 11.5)).toBe(11.5);
+  });
+
+  it('prevents horizontal scroll overflow when all timeline clips fit within the viewport', () => {
+    const project = createEmptyProject('Layout Test', 'shorts', 'proj_layout');
+    project.timeline.videoClips = [makeClip('c1', 10), makeClip('c2', 10)]; // total 20s
+
+    // Zoomed out / fit-to-view (20s * 35px/s = 700px <= 800px viewport) => zero overflow
+    const fitted = computeTimelineTrackLayout(project.timeline, 35, 800);
+    expect(fitted.contentDurationSec).toBe(20);
+    expect(fitted.hasHorizontalOverflow).toBe(false);
+    expect(fitted.timelineWidthPx).toBe(800);
+
+    // Zoomed in (20s * 80px/s = 1600px > 800px viewport) => scrollable with breathing room
+    const zoomedIn = computeTimelineTrackLayout(project.timeline, 80, 800);
+    expect(zoomedIn.hasHorizontalOverflow).toBe(true);
+    expect(zoomedIn.timelineWidthPx).toBeGreaterThan(1600);
+
+    // Fit-to-view defaults to 85% of viewport width (800 * 0.85 = 680px / 20s = 34 px/s) and has no overflow
+    const fitZoom85 = computeFitToViewZoom(project.timeline, 800);
+    expect(fitZoom85).toBe(34);
+    const fitLayout = computeTimelineTrackLayout(project.timeline, fitZoom85, 800);
+    expect(fitLayout.hasHorizontalOverflow).toBe(false);
+    expect(fitLayout.timelineWidthPx).toBe(800);
+
+    // Shift-dragging playhead snaps magnetically to all track source edges and seams (V1, T1, T2, A2, AI)
+    project.timeline.subtitles = [
+      {
+        id: 's1',
+        startSec: 2.5,
+        endSec: 4.0,
+        text: '자막',
+        words: [],
+        presetId: 'shorts-karaoke',
+      },
+    ];
+    project.timeline.textOverlays = [
+      {
+        id: 't1',
+        text: '텍스트',
+        startSec: 12.2,
+        endSec: 15.0,
+        xPercent: 50,
+        yPercent: 20,
+        maxWidthPercent: 80,
+        fontSize: 48,
+        fontFamily: 'Pretendard',
+        color: '#FFFFFF',
+        bgColor: 'transparent',
+        strokeColor: '#000000',
+        strokeWidth: 4,
+        rotation: 0,
+        animation: 'none',
+        bold: true,
+        align: 'center',
+      },
+    ];
+    project.timeline.aiDisclosure = {
+      ...resolveAiDisclosure(project.timeline),
+      enabled: true,
+      startSec: 0,
+      durationSec: 3.0,
+    };
+    project.timeline.audioClips = [
+      {
+        id: 'a1',
+        track: 'tts',
+        name: 'TTS',
+        filePath: '/tmp/tts.wav',
+        sourceDurationSec: 3.2,
+        startSec: 6.1,
+        trimStartSec: 0,
+        trimEndSec: 3.2,
+        volume: 1,
+        fadeInSec: 0,
+        fadeOutSec: 0,
+        loop: false,
+      },
+    ];
+
+    const allBounds = getTimelineAllTrackBoundaries(project.timeline);
+    expect(allBounds).toEqual([0, 2.5, 3, 4, 6.1, 9.3, 10, 12.2, 15, 20]);
+
+    // Excluding a moved item prevents snapping to its own old ghost edges
+    const withoutT1 = getTimelineAllTrackBoundaries(project.timeline, { kind: 'text', id: 't1' });
+    expect(withoutT1).not.toContain(12.2);
+    expect(withoutT1).not.toContain(15);
+
+    const snappedToV1Seam = snapPlayheadToClipBoundaries(9.88, project.timeline, 0.2);
+    expect(snappedToV1Seam.valueSec).toBe(10);
+    expect(snappedToV1Seam.snappedToSec).toBe(10);
+
+    const snappedToSubEdge = snapPlayheadToClipBoundaries(2.42, project.timeline, 0.2);
+    expect(snappedToSubEdge.valueSec).toBe(2.5);
+    expect(snappedToSubEdge.snappedToSec).toBe(2.5);
+
+    const snappedToAudioEnd = snapPlayheadToClipBoundaries(9.2, project.timeline, 0.2);
+    expect(snappedToAudioEnd.valueSec).toBe(9.3);
+    expect(snappedToAudioEnd.snappedToSec).toBe(9.3);
+
+    const unsnapped = snapPlayheadToClipBoundaries(5.12, project.timeline, 0.2);
+    expect(unsnapped.valueSec).toBe(5.12);
+    expect(unsnapped.snappedToSec).toBeNull();
+  });
+
+  it('resolves exact source video clip and speed/trim-adjusted timestamp at playhead time', () => {
+    const project = createEmptyProject('Frame Resolve', 'shorts', 'proj_frame');
+    project.timeline.videoClips = [
+      { ...makeClip('c1', 6, 1), trimStartSec: 1, trimEndSec: 5 }, // timeline 0..4s -> source 1..5s
+      { ...makeClip('c2', 8, 1.5), trimStartSec: 1, trimEndSec: 7 }, // timeline 4..8s (4s at 1.5x) -> source 1..7s
+    ];
+
+    // Inside clip 1 at 2.0s => clip1 source 1 + 2.0 = 3.0s
+    const f1 = resolveVideoSourceFrameAtTimelineTime(project.timeline, 2.0);
+    expect(f1?.clip.id).toBe('c1');
+    expect(f1?.sourceTimeSec).toBe(3.0);
+
+    // Inside clip 2 at 6.0s (2.0s into clip2 at 1.5x) => clip2 source 1 + 2.0 * 1.5 = 4.0s
+    const f2 = resolveVideoSourceFrameAtTimelineTime(project.timeline, 6.0);
+    expect(f2?.clip.id).toBe('c2');
+    expect(f2?.sourceTimeSec).toBe(4.0);
+
+    // At or past timeline end => clamps safely before trimEndSec
+    const fEnd = resolveVideoSourceFrameAtTimelineTime(project.timeline, 99);
+    expect(fEnd?.clip.id).toBe('c2');
+    expect(fEnd?.sourceTimeSec).toBeCloseTo(6.96, 2);
+  });
+
+  it('computes progressive grow/shrink character scale factors cleanly for thumbnail copy effects', () => {
+    // None or single char => uniform 1x
+    expect(computeThumbnailCharScales(4, 'none', 40)).toEqual([1, 1, 1, 1]);
+    expect(computeThumbnailCharScales(1, 'grow', 50)).toEqual([1]);
+
+    // Grow: strictly increasing from < 1 to > 1
+    const grow = computeThumbnailCharScales(5, 'grow', 50);
+    expect(grow).toHaveLength(5);
+    expect(grow[0]).toBeCloseTo(0.775, 3);
+    expect(grow[4]).toBeCloseTo(1.275, 3);
+    for (let i = 1; i < grow.length; i++) {
+      expect(grow[i]).toBeGreaterThan(grow[i - 1]);
+    }
+
+    // Shrink: exact mirror strictly decreasing from > 1 to < 1
+    const shrink = computeThumbnailCharScales(5, 'shrink', 50);
+    expect(shrink[0]).toBeCloseTo(1.275, 3);
+    expect(shrink[4]).toBeCloseTo(0.775, 3);
+    for (let i = 1; i < shrink.length; i++) {
+      expect(shrink[i]).toBeLessThan(shrink[i - 1]);
+    }
+  });
+
+  it('deduplicates static overlay frames and splits karaoke word and animation boundaries', () => {
+    const project = createEmptyProject('Overlay Spans', 'shorts', 'proj_ov');
+    project.timeline.subtitles = [
+      {
+        id: 'sub1',
+        startSec: 1,
+        endSec: 3,
+        text: '안녕 세상',
+        presetId: 'shorts-karaoke',
+        words: [
+          { word: '안녕', startSec: 1, endSec: 2 },
+          { word: '세상', startSec: 2, endSec: 3 },
+        ],
+      },
+      {
+        id: 'sub2',
+        startSec: 4,
+        endSec: 6,
+        text: '고정 자막',
+        presetId: 'classic-youtube',
+        words: [],
+      },
+    ];
+    project.timeline.textOverlays = [
+      {
+        id: 'txt1',
+        text: '팝업',
+        startSec: 7,
+        endSec: 8,
+        xPercent: 50,
+        yPercent: 20,
+        maxWidthPercent: 80,
+        fontSize: 48,
+        fontFamily: 'sans-serif',
+        color: '#ffffff',
+        bgColor: 'transparent',
+        strokeColor: '#000000',
+        strokeWidth: 4,
+        rotation: 0,
+        animation: 'pop',
+        bold: true,
+        align: 'center',
+      },
+    ];
+    project.timeline.aiDisclosure = {
+      enabled: true,
+      text: 'AI 활용 제작',
+      startSec: 0,
+      durationSec: 1,
+      xPercent: 50,
+      yPercent: 8,
+      fontSize: 35,
+      color: '#ffffff',
+      bgColor: 'rgba(0,0,0,0.55)',
+      bold: true,
+      animation: 'none',
+      animationDurationSec: 0.45,
+    };
+
+    const spans = buildOverlayFrameSpans(project.timeline, 9, 10); // 90 total frames
+    const totalFrames = spans.reduce((acc, s) => acc + s.frameCount, 0);
+    expect(totalFrames).toBe(90);
+
+    // Static AI disclosure [0, 1) -> 1 span
+    expect(spans[0]).toMatchObject({ key: 'ai:static', frameCount: 10 });
+    // Static subtitle sub2 [4, 6] collapses into a single span instead of 21 frames
+    const sub2Spans = spans.filter((s) => s.key === 'sub:sub2');
+    expect(sub2Spans).toHaveLength(1);
+    expect(sub2Spans[0].frameCount).toBe(21);
+    // Karaoke sub1 produces separate spans for word 0, overlap, and word 1 (far fewer than 21)
+    const sub1Keys = new Set(spans.filter((s) => s.key.startsWith('sub:sub1')).map((s) => s.key));
+    expect(sub1Keys.size).toBeGreaterThanOrEqual(2);
+    expect(sub1Keys.size).toBeLessThanOrEqual(4);
+    // Text pop animation at [7.0, 7.25) emits per-frame keys for frames 70, 71, 72, then static
+    expect(spans.some((s) => s.key === 'text:txt1:f70')).toBe(true);
+    expect(spans.some((s) => s.key === 'text:txt1:f71')).toBe(true);
+    expect(spans.some((s) => s.key === 'text:txt1:f72')).toBe(true);
+    const staticTxt = spans.find((s) => s.key === 'text:txt1:static');
+    expect(staticTxt).toBeDefined();
+    expect(staticTxt!.frameCount).toBeGreaterThan(4);
+  });
+
+  it('aligns scene TTS starts to video clips and prevents overlap when TTS is longer than video', () => {
+    const scenes = [
+      { id: 's1', ttsAudioPath: '/tmp/tts1.wav', ttsDurationSec: 4, durationSec: 5 },
+      { id: 's2', ttsAudioPath: '/tmp/tts2.wav', ttsDurationSec: 7, durationSec: 5 },
+      { id: 's3', ttsAudioPath: '/tmp/tts3.wav', ttsDurationSec: 3, durationSec: 5 },
+    ];
+    const clips = scenes.map((s, idx) => ({
+      id: `c${idx + 1}`,
+      sceneId: s.id,
+      name: `Scene ${idx + 1}`,
+      filePath: `/tmp/v${idx + 1}.mp4`,
+      sourceDurationSec: 5,
+      trimStartSec: 0,
+      trimEndSec: 5,
+      speed: 1,
+      volume: 1,
+      muted: false,
+      hasAudio: true,
+    }));
+    const windows = computeClipWindows(clips, {});
+
+    // s1 starts at 0 (ends at 4 <= 5), s2 starts at 5 (ends at 12 > 10), s3 shifts from 10 to 12 to avoid overlap
+    const startsWithVideo = computeAlignedSceneTtsStarts(scenes, windows);
+    expect(startsWithVideo.get('s1')).toBe(0);
+    expect(startsWithVideo.get('s2')).toBe(5);
+    expect(startsWithVideo.get('s3')).toBe(12);
+
+    // Without video clips, TTS clips are placed sequentially without overlap
+    const startsNoVideo = computeAlignedSceneTtsStarts(scenes, []);
+    expect(startsNoVideo.get('s1')).toBe(0);
+    expect(startsNoVideo.get('s2')).toBe(4);
+    expect(startsNoVideo.get('s3')).toBe(11);
+  });
+
+  it('normalizes marquee rectangles regardless of drag direction and detects intersections', () => {
+    const forward = normalizeMarqueeRect(10, 20, 110, 80);
+    expect(forward).toEqual({ left: 10, top: 20, right: 110, bottom: 80 });
+
+    const reverse = normalizeMarqueeRect(110, 80, 10, 20);
+    expect(reverse).toEqual({ left: 10, top: 20, right: 110, bottom: 80 });
+
+    // Overlapping
+    expect(rectsIntersect(forward, { left: 100, top: 70, right: 150, bottom: 120 })).toBe(true);
+    // Touching edges only -> false
+    expect(rectsIntersect(forward, { left: 110, top: 20, right: 150, bottom: 80 })).toBe(false);
+    // Disjoint
+    expect(rectsIntersect(forward, { left: 120, top: 90, right: 180, bottom: 140 })).toBe(false);
+  });
+
+  it('ripple deletes multiple selected video clips and cleans up orphaned or trailing transitions', () => {
+    const c1 = makeClip('c1', 3);
+    const c2 = makeClip('c2', 3);
+    const c3 = makeClip('c3', 3);
+    const c4 = makeClip('c4', 3);
+    const transitions: Record<string, TransitionItem> = {
+      c1: { id: 't1', afterClipId: 'c1', type: 'fade', durationSec: 0.5 },
+      c2: { id: 't2', afterClipId: 'c2', type: 'fade', durationSec: 0.5 },
+      c3: { id: 't3', afterClipId: 'c3', type: 'fade', durationSec: 0.5 },
+    };
+
+    const res = rippleDeleteVideoClips([c1, c2, c3, c4], transitions, ['c2', 'c4']);
+    expect(res.clips.map((c) => c.id)).toEqual(['c1', 'c3']);
+    // c1 still precedes c3 so t1 remains; c2 was deleted and c3 is now last so t2 & t3 are removed
+    expect(res.transitions['c1']?.id).toBe('t1');
+    expect(res.transitions['c2']).toBeUndefined();
+    expect(res.transitions['c3']).toBeUndefined();
+  });
+
+  it('fits video clip trim or playback speed to match narration duration', () => {
+    const longClip = makeClip('long', 8);
+    const trimmed = fitVideoClipToNarrationDuration(longClip, 4.0);
+    expect(trimmed.trimStartSec).toBe(0);
+    expect(trimmed.trimEndSec).toBe(4.25);
+    expect(trimmed.speed).toBe(1);
+
+    const shortClip = makeClip('short', 5);
+    const slowed = fitVideoClipToNarrationDuration(shortClip, 6.5);
+    expect(slowed.trimStartSec).toBe(0);
+    expect(slowed.trimEndSec).toBe(5);
+    expect(slowed.speed).toBe(0.74);
+
+    const veryShortClip = makeClip('veryShort', 3);
+    const clamped = fitVideoClipToNarrationDuration(veryShortClip, 10);
+    expect(clamped.speed).toBe(0.5);
+
+    const unchanged = fitVideoClipToNarrationDuration(longClip, 0);
+    expect(unchanged).toEqual(longClip);
+  });
+
+  it('resolves incoming clip, transition type, and progress during overlap windows', () => {
+    const c1 = makeClip('c1', 4);
+    const c2 = makeClip('c2', 5);
+    const transitions: Record<string, TransitionItem> = {
+      c1: { id: 't1', afterClipId: 'c1', type: 'slideleft', durationSec: 0.5 },
+    };
+    const windows = computeClipWindows([c1, c2], transitions);
+
+    const before = resolvePreviewPlaybackState(windows, transitions, 3.0);
+    expect(before.activeWindow?.clip.id).toBe('c1');
+    expect(before.inTransitionOverlap).toBe(false);
+    expect(before.prevWindow).toBeNull();
+    expect(before.nextWindow?.clip.id).toBe('c2');
+
+    const during = resolvePreviewPlaybackState(windows, transitions, 3.75);
+    expect(during.activeWindow?.clip.id).toBe('c2');
+    expect(during.prevWindow?.clip.id).toBe('c1');
+    expect(during.inTransitionOverlap).toBe(true);
+    expect(during.transitionType).toBe('slideleft');
+    expect(during.transitionProgress).toBeCloseTo(0.5, 4);
+
+    const after = resolvePreviewPlaybackState(windows, transitions, 4.0);
+    expect(after.activeWindow?.clip.id).toBe('c2');
+    expect(after.inTransitionOverlap).toBe(false);
+    expect(after.prevWindow).toBeNull();
+    expect(after.transitionProgress).toBe(1);
+  });
+
+  it('computes fade-in/out alpha and emits per-frame overlay cache keys during fade windows', () => {
+    expect(computeFadeAlpha(0, 4, 0.5, 0.5)).toBe(0);
+    expect(computeFadeAlpha(0.25, 4, 0.5, 0.5)).toBeCloseTo(0.5, 4);
+    expect(computeFadeAlpha(2.0, 4, 0.5, 0.5)).toBe(1);
+    expect(computeFadeAlpha(3.75, 4, 0.5, 0.5)).toBeCloseTo(0.5, 4);
+    expect(computeFadeAlpha(4.0, 4, 0.5, 0.5)).toBe(0);
+    // Clamped to half duration when fadeInSec + fadeOutSec exceed clip duration
+    expect(computeFadeAlpha(0.5, 2, 1.5, 1.5)).toBeCloseTo(0.5, 4);
+
+    const timeline = createEmptyProject('fade-test', 'shorts').timeline;
+    timeline.subtitles = [
+      {
+        id: 'sub1',
+        startSec: 1,
+        endSec: 3,
+        text: '안녕하세요',
+        words: [],
+        presetId: 'classic-youtube',
+        fadeInSec: 0.3,
+        fadeOutSec: 0.3,
+      },
+    ];
+    timeline.textOverlays = [
+      {
+        id: 'txt1',
+        text: '제목',
+        startSec: 1,
+        endSec: 3,
+        xPercent: 50,
+        yPercent: 50,
+        maxWidthPercent: 80,
+        fontSize: 48,
+        fontFamily: 'Pretendard',
+        color: '#ffffff',
+        bgColor: 'transparent',
+        strokeColor: '#000000',
+        strokeWidth: 0,
+        rotation: 0,
+        animation: 'none',
+        bold: true,
+        align: 'center',
+        fadeInSec: 0.3,
+        fadeOutSec: 0.3,
+      },
+    ];
+
+    expect(computeOverlayFrameKey(timeline, 1.1, 33)).toBe('text:txt1:f33|sub:sub1:f33');
+    expect(computeOverlayFrameKey(timeline, 2.0, 60)).toBe('text:txt1:static|sub:sub1');
+    expect(computeOverlayFrameKey(timeline, 2.9, 87)).toBe('text:txt1:f87|sub:sub1:f87');
+  });
+
+  it('shifts multiple selected timeline items together and clamps at 0s while preserving spacing', () => {
+    const timeline = createEmptyProject('multi-move', 'shorts').timeline;
+    timeline.audioClips = [
+      {
+        id: 'a1',
+        track: 'tts',
+        name: 'TTS 1',
+        filePath: '/tmp/a1.wav',
+        sourceDurationSec: 2,
+        startSec: 1.0,
+        trimStartSec: 0,
+        trimEndSec: 2,
+        volume: 1,
+        fadeInSec: 0,
+        fadeOutSec: 0,
+        loop: false,
+      },
+      {
+        id: 'a2',
+        track: 'bgm',
+        name: 'BGM',
+        filePath: '/tmp/a2.mp3',
+        sourceDurationSec: 10,
+        startSec: 5.0,
+        trimStartSec: 0,
+        trimEndSec: 10,
+        volume: 0.5,
+        fadeInSec: 0,
+        fadeOutSec: 0,
+        loop: false,
+      },
+    ];
+    timeline.subtitles = [
+      {
+        id: 's1',
+        startSec: 2.0,
+        endSec: 4.0,
+        text: '안녕 세상',
+        words: [
+          { word: '안녕', startSec: 2.0, endSec: 2.8 },
+          { word: '세상', startSec: 2.9, endSec: 4.0 },
+        ],
+        presetId: 'classic-youtube',
+      },
+    ];
+    timeline.textOverlays = [
+      {
+        id: 't1',
+        text: '제목',
+        startSec: 3.0,
+        endSec: 5.0,
+        xPercent: 50,
+        yPercent: 50,
+        maxWidthPercent: 80,
+        fontSize: 48,
+        fontFamily: 'Pretendard',
+        color: '#ffffff',
+        bgColor: 'transparent',
+        strokeColor: '#000000',
+        strokeWidth: 0,
+        rotation: 0,
+        animation: 'none',
+        bold: true,
+        align: 'center',
+      },
+    ];
+    timeline.aiDisclosure = {
+      ...resolveAiDisclosure(timeline),
+      enabled: true,
+      startSec: 0.5,
+      durationSec: 3.0,
+    };
+
+    const snapshot = {
+      audioStarts: { a1: 1.0 },
+      subtitleRanges: {
+        s1: {
+          startSec: 2.0,
+          endSec: 4.0,
+          words: timeline.subtitles[0].words,
+        },
+      },
+      textRanges: { t1: { startSec: 3.0, endSec: 5.0 } },
+      aiDisclosureStartSec: 0.5,
+    };
+    const selection = {
+      audioIds: ['a1'],
+      subtitleIds: ['s1'],
+      textIds: ['t1'],
+      aiDisclosure: true,
+    };
+
+    const movedForward = shiftSelectedTimelineItems(timeline, selection, snapshot, 1.5);
+    expect(movedForward.audioClips[0].startSec).toBe(2.5);
+    expect(movedForward.audioClips[1].startSec).toBe(5.0); // unselected untouched
+    expect(movedForward.subtitles[0].startSec).toBe(3.5);
+    expect(movedForward.subtitles[0].endSec).toBe(5.5);
+    expect(movedForward.subtitles[0].words[0].startSec).toBe(3.5);
+    expect(movedForward.textOverlays[0].startSec).toBe(4.5);
+    expect(movedForward.aiDisclosure?.startSec).toBe(2.0);
+
+    // Negative shift clamps at earliest selected item (aiDisclosure 0.5 -> 0, delta = -0.5)
+    const movedBack = shiftSelectedTimelineItems(timeline, selection, snapshot, -10);
+    expect(movedBack.aiDisclosure?.startSec).toBe(0);
+    expect(movedBack.audioClips[0].startSec).toBe(0.5);
+    expect(movedBack.subtitles[0].startSec).toBe(1.5);
+    expect(movedBack.textOverlays[0].startSec).toBe(2.5);
+  });
+
+  it('reorders a group of selected video clips together preserving their relative order', () => {
+    const clips = [makeClip('c1', 2), makeClip('c2', 2), makeClip('c3', 2), makeClip('c4', 2)];
+    expect(reorderVideoClipsGroup(clips, ['c1', 'c3'], 3).map((c) => c.id)).toEqual([
+      'c2',
+      'c4',
+      'c1',
+      'c3',
+    ]);
+    expect(reorderVideoClipsGroup(clips, ['c3', 'c4'], 0).map((c) => c.id)).toEqual([
+      'c3',
+      'c4',
+      'c1',
+      'c2',
+    ]);
+  });
+
+  it('magnetically snaps preview overlay coordinates to center X/Y within threshold', () => {
+    expect(snapPreviewOverlayPosition(48.8, 51.4)).toEqual({
+      xPercent: 50,
+      yPercent: 50,
+      snappedCenterX: true,
+      snappedCenterY: true,
+    });
+    expect(snapPreviewOverlayPosition(49.1, 25.4)).toEqual({
+      xPercent: 50,
+      yPercent: 25.4,
+      snappedCenterX: true,
+      snappedCenterY: false,
+    });
+    expect(snapPreviewOverlayPosition(48.8, 51.4, 0)).toEqual({
+      xPercent: 48.8,
+      yPercent: 51.4,
+      snappedCenterX: false,
+      snappedCenterY: false,
+    });
+  });
+
+  it('shifts selected video clips together with audio/subtitles/text and handles lead-in gaps in preview', () => {
+    const timeline = createEmptyProject('multi-move-with-video', 'shorts').timeline;
+    const vc1 = makeClip('vc1', 3);
+    const vc2 = makeClip('vc2', 4);
+    timeline.videoClips = [vc1, vc2];
+    timeline.transitions = {
+      vc1: { id: 'tr1', afterClipId: 'vc1', type: 'fade', durationSec: 0.5 },
+    };
+    timeline.textOverlays = [
+      {
+        id: 't1',
+        text: '자유 텍스트',
+        startSec: 1,
+        endSec: 3,
+        xPercent: 50,
+        yPercent: 50,
+        maxWidthPercent: 80,
+        fontSize: 48,
+        fontFamily: 'Pretendard',
+        color: '#ffffff',
+        bgColor: 'transparent',
+        strokeColor: '#000000',
+        strokeWidth: 0,
+        rotation: 0,
+        animation: 'none',
+        bold: true,
+        align: 'center',
+      },
+    ];
+
+    const initialWindows = computeClipWindows(timeline.videoClips, timeline.transitions);
+    const snapshot = {
+      clipStarts: {
+        vc1: initialWindows[0].timelineStartSec, // 0
+        vc2: initialWindows[1].timelineStartSec, // 2.5
+      },
+      audioStarts: {},
+      subtitleRanges: {},
+      textRanges: { t1: { startSec: 1, endSec: 3 } },
+    };
+
+    const moved = shiftSelectedTimelineItems(
+      timeline,
+      { clipIds: ['vc1', 'vc2'], audioIds: [], subtitleIds: [], textIds: ['t1'] },
+      snapshot,
+      2.0,
+    );
+
+    expect(moved.videoClips[0].startSec).toBe(2.0);
+    expect(moved.videoClips[1].startSec).toBe(4.5);
+    expect(moved.textOverlays[0].startSec).toBe(3.0);
+
+    const movedWindows = computeClipWindows(moved.videoClips, moved.transitions);
+    expect(movedWindows[0].timelineStartSec).toBe(2.0);
+    expect(movedWindows[1].timelineStartSec).toBe(4.5);
+    expect(movedWindows[1].transitionInSec).toBeCloseTo(0.5, 4);
+
+    // During lead-in gap (t = 1.0), activeWindow is null
+    const inGap = resolvePreviewPlaybackState(movedWindows, moved.transitions, 1.0);
+    expect(inGap.activeWindow).toBeNull();
+    expect(inGap.nextWindow?.clip.id).toBe('vc1');
+  });
+
+  it('respects explicit durationSec on looping BGM clips for timeline duration and fade-out volume', () => {
+    const bgmClip = {
+      id: 'bgm-1',
+      track: 'bgm' as const,
+      name: 'Test BGM',
+      filePath: '/tmp/bgm.mp3',
+      sourceDurationSec: 12,
+      startSec: 2,
+      trimStartSec: 0,
+      trimEndSec: 12,
+      durationSec: 18,
+      volume: 1,
+      fadeInSec: 1,
+      fadeOutSec: 2,
+      loop: true,
+    };
+
+    expect(getAudioClipTimelineDuration(bgmClip)).toBe(18);
+    expect(getActiveAudioVolumeFactor(bgmClip, 1.5)).toBe(0);
+    expect(getActiveAudioVolumeFactor(bgmClip, 2.5)).toBeCloseTo(0.5, 4);
+    expect(getActiveAudioVolumeFactor(bgmClip, 10)).toBeCloseTo(1, 4);
+    // Fade-out over last 2s (18s..20s)
+    expect(getActiveAudioVolumeFactor(bgmClip, 19)).toBeCloseTo(0.5, 4);
+    // Past startSec + durationSec (2 + 18 = 20s) -> 0
+    expect(getActiveAudioVolumeFactor(bgmClip, 20.5)).toBe(0);
+
+    // Without explicit durationSec, falls back to provided loop duration
+    const unboundedBgm = { ...bgmClip, durationSec: undefined };
+    expect(getAudioClipTimelineDuration(unboundedBgm, 25)).toBe(25);
+    expect(getActiveAudioVolumeFactor(unboundedBgm, 20.5)).toBeCloseTo(1, 4);
+  });
+
+  it('trims selected video, looping BGM, subtitle, and text overlays left (Q) and right (W) at playhead', () => {
+    const project = createEmptyProject('Trim QW Test');
+    const tl = project.timeline;
+    tl.videoClips = [
+      {
+        id: 'vc1',
+        name: 'Clip 1',
+        filePath: '/tmp/v1.mp4',
+        sourceDurationSec: 12,
+        trimStartSec: 0,
+        trimEndSec: 12,
+        speed: 2, // 6s on timeline (0..6s)
+        volume: 1,
+        muted: false,
+        hasAudio: false,
+      },
+    ];
+    tl.audioClips = [
+      {
+        id: 'bgm1',
+        track: 'bgm',
+        name: 'BGM',
+        filePath: '/tmp/bgm.mp3',
+        sourceDurationSec: 10,
+        startSec: 1,
+        trimStartSec: 0,
+        trimEndSec: 10,
+        durationSec: 8, // 1..9s
+        volume: 1,
+        fadeInSec: 0,
+        fadeOutSec: 0,
+        loop: true,
+      },
+    ];
+    tl.subtitles = [
+      {
+        id: 'sub1',
+        startSec: 1,
+        endSec: 5,
+        text: '자막 테스트',
+        words: [],
+        presetId: 'shorts-karaoke',
+      },
+    ];
+    tl.textOverlays = [
+      {
+        id: 'txt1',
+        text: '텍스트 테스트',
+        startSec: 2,
+        endSec: 6,
+        xPercent: 50,
+        yPercent: 50,
+        maxWidthPercent: 80,
+        fontSize: 40,
+        fontFamily: 'Noto Sans KR',
+        color: '#FFFFFF',
+        bgColor: 'rgba(0,0,0,0)',
+        strokeColor: '#000000',
+        strokeWidth: 0,
+        rotation: 0,
+        animation: 'none',
+        bold: false,
+        align: 'center',
+      },
+    ];
+
+    // Q: trim left of video clip at playhead=2.5s (sourceCut = 0 + 2.5*2 = 5.0)
+    const videoLeft = trimSelectedTimelineItemsAtPlayhead(
+      tl,
+      { clipIds: ['vc1'], audioIds: [], subtitleIds: [], textIds: [] },
+      2.5,
+      'left',
+    );
+    expect(videoLeft.didTrim).toBe(true);
+    expect(videoLeft.timeline.videoClips[0].trimStartSec).toBe(5);
+    expect(videoLeft.nextPlayheadSec).toBe(0);
+
+    // W: trim right of video clip at playhead=4s (sourceCut = 0 + 4*2 = 8.0)
+    const videoRight = trimSelectedTimelineItemsAtPlayhead(
+      tl,
+      { clipIds: ['vc1'], audioIds: [], subtitleIds: [], textIds: [] },
+      4,
+      'right',
+    );
+    expect(videoRight.didTrim).toBe(true);
+    expect(videoRight.timeline.videoClips[0].trimEndSec).toBe(8);
+
+    // Q & W on BGM, subtitle, text
+    const multiLeft = trimSelectedTimelineItemsAtPlayhead(
+      tl,
+      { clipIds: [], audioIds: ['bgm1'], subtitleIds: ['sub1'], textIds: ['txt1'] },
+      3,
+      'left',
+    );
+    expect(multiLeft.didTrim).toBe(true);
+    expect(multiLeft.timeline.audioClips[0].startSec).toBe(3);
+    expect(multiLeft.timeline.audioClips[0].durationSec).toBe(6);
+    expect(multiLeft.timeline.subtitles[0].startSec).toBe(3);
+    expect(multiLeft.timeline.textOverlays[0].startSec).toBe(3);
+
+    const multiRight = trimSelectedTimelineItemsAtPlayhead(
+      tl,
+      { clipIds: [], audioIds: ['bgm1'], subtitleIds: ['sub1'], textIds: ['txt1'] },
+      4,
+      'right',
+    );
+    expect(multiRight.didTrim).toBe(true);
+    expect(multiRight.timeline.audioClips[0].durationSec).toBe(3);
+    expect(multiRight.timeline.subtitles[0].endSec).toBe(4);
+    expect(multiRight.timeline.textOverlays[0].endSec).toBe(4);
+
+    // Out-of-range playhead -> didTrim false
+    const outOfRange = trimSelectedTimelineItemsAtPlayhead(
+      tl,
+      { clipIds: ['vc1'], audioIds: [], subtitleIds: [], textIds: [] },
+      10,
+      'right',
+    );
+    expect(outOfRange.didTrim).toBe(false);
+  });
+
+  it('aligns thumbnail layer top to 20% and bottom to 70% within the safe zone', () => {
+    const H = 1000;
+    const blockH = 200;
+
+    // At yPercent = 20, top edge (cy - blockH/2) == 200 (20%)
+    const cyTop = computeThumbnailLayerCenterY(20, H, blockH);
+    expect(cyTop - blockH / 2).toBeCloseTo(200, 4);
+
+    // At yPercent = 70, bottom edge (cy + blockH/2) == 700 (70%)
+    const cyBottom = computeThumbnailLayerCenterY(70, H, blockH);
+    expect(cyBottom + blockH / 2).toBeCloseTo(700, 4);
+
+    // At yPercent = 45 (midpoint of 20..70), center == 450 (45%)
+    const cyMid = computeThumbnailLayerCenterY(45, H, blockH);
+    expect(cyMid).toBeCloseTo(450, 4);
+
+    // Boundary continuity at 0 -> 20 and 70 -> 100
+    expect(computeThumbnailLayerCenterY(0, H, blockH) - blockH / 2).toBeCloseTo(0, 4);
+    expect(computeThumbnailLayerCenterY(100, H, blockH) + blockH / 2).toBeCloseTo(H, 4);
+  });
+});

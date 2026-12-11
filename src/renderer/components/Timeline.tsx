@@ -1,0 +1,2560 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { v4 as uuidv4 } from 'uuid';
+import {
+  Scissors,
+  Trash2,
+  Copy,
+  Undo2,
+  Redo2,
+  ZoomIn,
+  ZoomOut,
+  Maximize2,
+  Plus,
+  Music,
+  Sparkles,
+  ArrowLeftRight,
+  Wand2,
+  ShieldAlert,
+  Play,
+  Magnet,
+  Camera,
+  Loader2,
+  Timer,
+  Volume2,
+  VolumeX,
+  ChevronDown,
+  Keyboard,
+} from 'lucide-react';
+import {
+  buildSmoothConnectionPatch,
+  computeClipWindows,
+  computeFitToViewZoom,
+  computeTimelineTrackLayout,
+  computeTotalTimelineDuration,
+  formatTimecode,
+  getAudioClipTimelineDuration,
+  getTimelineAllTrackBoundaries,
+  normalizeMarqueeRect,
+  rectsIntersect,
+  resolveAiDisclosure,
+  snapPlayheadToClipBoundaries,
+  snapTimelinePoint,
+  snapTimelineSpanMove,
+  type MultiMoveSnapshot,
+  type SnapExcludeTarget,
+  type StillInfoByClipId,
+} from '../../shared/timelineUtils';
+import { useAppStore } from '../store/useAppStore';
+import { AudioWaveform } from './AudioWaveform';
+import { BgmGeneratorModal } from './BgmGeneratorModal';
+import { ClipThumbnail } from './ClipThumbnail';
+import type { AudioClip } from '../../shared/types';
+
+const LABEL_COL_PX = 204;
+
+export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
+  onOpenShortcuts,
+}) => {
+  const {
+    project,
+    settings,
+    currentTimeSec,
+    timelineZoom,
+    selectedClipId,
+    selectedClipIds,
+    selectedAudioId,
+    selectedAudioIds,
+    selectedSubtitleId,
+    selectedSubtitleIds,
+    selectedTextId,
+    selectedTextIds,
+    selectedAiDisclosure,
+    bridgeFocusRequest,
+    pastTimelines,
+    futureTimelines,
+    setCurrentTime,
+    playRange,
+    setTimelineZoom,
+    selectClip,
+    toggleClipSelection,
+    selectClipPairRange,
+    focusClipBridge,
+    focusFadeSettings,
+    selectAudio,
+    selectSubtitle,
+    selectText,
+    selectAiDisclosure,
+    setMarqueeSelection,
+    clearSelection,
+    splitSelectedClipAtPlayhead,
+    deleteSelectedClip,
+    deleteSelectedTimelineItems,
+    moveSelectedTimelineItems,
+    duplicateSelectedClip,
+    reorderClips,
+    reorderSelectedClips,
+    updateClip,
+    addAudioClip,
+    updateAudioClip,
+    deleteAudioClip,
+    updateSubtitle,
+    deleteSubtitle,
+    updateTextOverlay,
+    deleteTextOverlay,
+    updateAiDisclosure,
+    updateProject,
+    undoTimeline,
+    redoTimeline,
+    capturingThumbnailFrame,
+    capturePlayheadAsThumbnailBg,
+    syncGeneratedClipsToTimeline,
+    matchVideoClipsToTtsDurations,
+    timelineZoomNeedsAutoFit,
+    setTimelineZoomNeedsAutoFit,
+    audioScrubEnabled,
+    setAudioScrubEnabled,
+    setIsScrubbingPlayhead,
+    setSettingsOpen,
+    setToast,
+  } = useAppStore();
+
+  const timelineRootRef = useRef<HTMLDivElement | null>(null);
+  const tracksRef = useRef<HTMLDivElement | null>(null);
+  const tracksContentRef = useRef<HTMLDivElement | null>(null);
+  const scrubCleanupRef = useRef<(() => void) | null>(null);
+  const marqueeCleanupRef = useRef<(() => void) | null>(null);
+  const contextMenuRef = useRef<HTMLDivElement | null>(null);
+  const [draggedClipIndex, setDraggedClipIndex] = useState<number | null>(null);
+  const [smoothConnecting, setSmoothConnecting] = useState(false);
+  const [ttsGenerating, setTtsGenerating] = useState(false);
+  const [bgmModalOpen, setBgmModalOpen] = useState(false);
+  const [snapEnabled, setSnapEnabled] = useState(true);
+  const [activeSnapSec, setActiveSnapSec] = useState<number | null>(null);
+  const [tracksClientWidth, setTracksClientWidth] = useState(1044);
+  const [videoAudioExpanded, setVideoAudioExpanded] = useState(false);
+  const [audioTrackHeights, setAudioTrackHeights] = useState<{
+    a1: number;
+    a2: number;
+    a3: number;
+  }>({ a1: 56, a2: 48, a3: 52 });
+  const [marqueeBox, setMarqueeBox] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    kind: 'video' | 'audio' | 'subtitle' | 'text' | 'ai-disclosure';
+    id: string;
+    label: string;
+  } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      scrubCleanupRef.current?.();
+      marqueeCleanupRef.current?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (contextMenuRef.current?.contains(e.target as Node)) return;
+      setContextMenu(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setContextMenu(null);
+    };
+    const onScroll = () => setContextMenu(null);
+    const el = tracksRef.current;
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    el?.addEventListener('scroll', onScroll);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+      el?.removeEventListener('scroll', onScroll);
+    };
+  }, [contextMenu]);
+
+  const openItemContextMenu = (
+    e: React.MouseEvent,
+    kind: 'video' | 'audio' | 'subtitle' | 'text' | 'ai-disclosure',
+    id: string,
+    label: string,
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const deletableCount =
+      selectedClipIds.length +
+      selectedAudioIds.length +
+      selectedSubtitleIds.length +
+      selectedTextIds.length;
+    const totalCount = deletableCount + (selectedAiDisclosure ? 1 : 0);
+    const alreadySelectedInMulti =
+      totalCount > 1 &&
+      ((kind === 'video' && selectedClipIds.includes(id)) ||
+        (kind === 'audio' && selectedAudioIds.includes(id)) ||
+        (kind === 'subtitle' && selectedSubtitleIds.includes(id)) ||
+        (kind === 'text' && selectedTextIds.includes(id)) ||
+        (kind === 'ai-disclosure' && selectedAiDisclosure));
+
+    if (!alreadySelectedInMulti) {
+      if (kind === 'video') {
+        selectClip(id);
+      } else if (kind === 'audio') {
+        selectAudio(id);
+      } else if (kind === 'subtitle') {
+        selectSubtitle(id);
+      } else if (kind === 'text') {
+        selectText(id);
+      } else if (kind === 'ai-disclosure') {
+        selectAiDisclosure(true);
+      }
+    }
+
+    const menuWidth = 208;
+    const estimatedHeight =
+      kind === 'video' ? 196 : kind === 'subtitle' || kind === 'text' ? 156 : 84;
+    const x = Math.max(8, Math.min(e.clientX, window.innerWidth - menuWidth - 8));
+    const y =
+      e.clientY + estimatedHeight > window.innerHeight - 8
+        ? Math.max(8, e.clientY - estimatedHeight)
+        : e.clientY;
+    setContextMenu({ x, y, kind, id, label });
+  };
+
+  const zoomTo = useCallback(
+    (nextZoom: number, anchorClientX?: number) => {
+      const curZoom = useAppStore.getState().timelineZoom;
+      const clamped = Math.max(5, Math.min(240, Math.round(nextZoom * 10) / 10));
+      const el = tracksRef.current;
+      if (el) {
+        const rect = el.getBoundingClientRect();
+        const relX =
+          anchorClientX !== undefined
+            ? anchorClientX - rect.left - LABEL_COL_PX
+            : Math.max(0, (el.clientWidth - LABEL_COL_PX) / 2);
+        const anchorSec = Math.max(0, (el.scrollLeft + relX) / curZoom);
+        setTimelineZoom(clamped);
+        requestAnimationFrame(() => {
+          if (tracksRef.current) {
+            tracksRef.current.scrollLeft = Math.max(0, anchorSec * clamped - relX);
+          }
+        });
+      } else {
+        setTimelineZoom(clamped);
+      }
+    },
+    [setTimelineZoom],
+  );
+
+  const handleZoomIn = useCallback(() => {
+    const cur = useAppStore.getState().timelineZoom;
+    zoomTo(Math.min(240, Math.max(cur + 6, Math.round(cur * 1.25))));
+  }, [zoomTo]);
+
+  const handleZoomOut = useCallback(() => {
+    const cur = useAppStore.getState().timelineZoom;
+    zoomTo(Math.max(5, Math.min(cur - 6, Math.round(cur / 1.25))));
+  }, [zoomTo]);
+
+  const handleFitToView = useCallback(() => {
+    const p = useAppStore.getState().project;
+    if (!p) return;
+    const liveWidth = tracksRef.current?.clientWidth || tracksClientWidth;
+    const viewportW = Math.max(200, liveWidth - LABEL_COL_PX);
+    const fitZoom = computeFitToViewZoom(p.timeline, viewportW, 0.85);
+    setTimelineZoom(fitZoom);
+    requestAnimationFrame(() => {
+      if (tracksRef.current) {
+        tracksRef.current.scrollLeft = 0;
+      }
+    });
+  }, [setTimelineZoom, tracksClientWidth]);
+
+  const projectIdForAutoFit = project?.id;
+  useEffect(() => {
+    if (!projectIdForAutoFit || !timelineZoomNeedsAutoFit) return;
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        const p = useAppStore.getState().project;
+        if (!p) return;
+        const liveWidth = tracksRef.current?.clientWidth || 0;
+        if (liveWidth <= 0) return;
+        const viewportW = Math.max(200, liveWidth - LABEL_COL_PX);
+        setTimelineZoom(computeFitToViewZoom(p.timeline, viewportW, 0.85));
+        setTimelineZoomNeedsAutoFit(false);
+        if (tracksRef.current) tracksRef.current.scrollLeft = 0;
+      });
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
+  }, [projectIdForAutoFit, timelineZoomNeedsAutoFit, setTimelineZoom, setTimelineZoomNeedsAutoFit]);
+
+  const handleGenerateMissingTts = useCallback(async () => {
+    const p = useAppStore.getState().project;
+    if (!p || ttsGenerating) return;
+    const narratedScenes = p.plan.scenes.filter((sc) => sc.narration.trim().length > 0);
+    const missingScenes = narratedScenes.filter((sc) => !sc.ttsAudioPath);
+
+    if (missingScenes.length === 0) {
+      if (narratedScenes.some((sc) => Boolean(sc.ttsAudioPath))) {
+        syncGeneratedClipsToTimeline();
+        setToast('기획 단계에서 생성된 TTS를 타임라인에 반영했습니다.');
+      } else {
+        setToast('내레이션 대본이 있는 장면이 없습니다. 우측 오디오 패널에서 직접 TTS를 생성할 수 있습니다.');
+      }
+      return;
+    }
+
+    if (!settings?.hasGeminiApiKey) {
+      setToast('Gemini TTS 사용을 위해 설정에서 API 키를 입력해주세요.');
+      setSettingsOpen(true);
+      return;
+    }
+
+    setTtsGenerating(true);
+    let generatedCount = 0;
+    try {
+      const voice = settings.ttsVoice || 'Kore';
+      for (const sc of missingScenes) {
+        const res = await window.flowcut.generateTts({
+          projectId: p.id,
+          text: sc.narration.trim(),
+          voice,
+          filename: `scene_${sc.index}_${Date.now()}.wav`,
+        });
+        updateProject((cur) => ({
+          ...cur,
+          plan: {
+            ...cur.plan,
+            scenes: cur.plan.scenes.map((item) =>
+              item.id === sc.id
+                ? {
+                    ...item,
+                    ttsAudioPath: res.audioPath,
+                    ttsDurationSec: res.durationSec,
+                    durationSec:
+                      !item.clipPath && res.durationSec > 0
+                        ? Math.max(2, Number(res.durationSec.toFixed(1)))
+                        : item.durationSec,
+                  }
+                : item,
+            ),
+          },
+        }));
+        syncGeneratedClipsToTimeline();
+        generatedCount++;
+      }
+      setToast(`장면 TTS ${generatedCount}개를 생성해 A2 트랙에 배치했습니다.`);
+    } catch (err) {
+      setToast(`TTS 생성 실패: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setTtsGenerating(false);
+    }
+  }, [settings, setSettingsOpen, setToast, syncGeneratedClipsToTimeline, ttsGenerating, updateProject]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (e.code === 'Equal' || e.code === 'NumpadAdd' || e.key === '=' || e.key === '+') {
+        e.preventDefault();
+        handleZoomIn();
+      } else if (e.code === 'Minus' || e.code === 'NumpadSubtract' || e.key === '-') {
+        e.preventDefault();
+        handleZoomOut();
+      } else if (e.code === 'Backslash' || e.key === '\\' || e.key === '₩') {
+        e.preventDefault();
+        handleFitToView();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleZoomIn, handleZoomOut, handleFitToView]);
+
+  const hasProject = Boolean(project);
+  useEffect(() => {
+    const el = tracksRef.current;
+    if (!el || !hasProject) return;
+    const syncWidth = () => {
+      if (el.clientWidth > 0) setTracksClientWidth(el.clientWidth);
+    };
+    syncWidth();
+    const ro = new ResizeObserver(syncWidth);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [hasProject]);
+
+  useEffect(() => {
+    const el = tracksRef.current;
+    if (!el || !hasProject) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      if (e.altKey) {
+        const delta = e.deltaY !== 0 ? e.deltaY : e.deltaX;
+        if (delta === 0) return;
+        const cur = useAppStore.getState().timelineZoom;
+        const factor = delta < 0 ? 1.15 : 1 / 1.15;
+        zoomTo(cur * factor, e.clientX);
+        return;
+      }
+      const unit = e.deltaMode === 1 ? 24 : e.deltaMode === 2 ? el.clientWidth : 1;
+      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (delta !== 0) {
+        el.scrollLeft += delta * unit;
+      }
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [hasProject, zoomTo]);
+
+  const viewportTrackWidth = Math.max(200, tracksClientWidth - LABEL_COL_PX);
+  const trackLayout = project
+    ? computeTimelineTrackLayout(project.timeline, timelineZoom, viewportTrackWidth)
+    : { contentDurationSec: 0, rulerDurationSec: 15, timelineWidthPx: viewportTrackWidth, hasHorizontalOverflow: false };
+
+  useEffect(() => {
+    const el = tracksRef.current;
+    if (el && !trackLayout.hasHorizontalOverflow && el.scrollLeft !== 0) {
+      el.scrollLeft = 0;
+    }
+  }, [trackLayout.hasHorizontalOverflow, trackLayout.timelineWidthPx]);
+
+  if (!project) return null;
+
+  const { timeline } = project;
+  const aiDisclosure = resolveAiDisclosure(timeline);
+  const windows = computeClipWindows(timeline.videoClips, timeline.transitions);
+  const totalDur = trackLayout.rulerDurationSec;
+  const timelineWidthPx = trackLayout.timelineWidthPx;
+
+  const getSnapThresholdSec = () => {
+    if (!snapEnabled) return 0;
+    const zoom = Math.max(5, useAppStore.getState().timelineZoom);
+    return 11 / zoom;
+  };
+
+  const getAllTrackSnapTargets = (exclude?: SnapExcludeTarget) =>
+    getTimelineAllTrackBoundaries(timeline, exclude);
+
+  const seekAtClientX = (clientX: number, shiftSnap = false) => {
+    const el = tracksRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const zoom = Math.max(5, useAppStore.getState().timelineZoom);
+    const x = clientX - rect.left + el.scrollLeft - LABEL_COL_PX;
+    const rawSec = Math.max(0, Math.min(totalDur, x / zoom));
+    if (shiftSnap) {
+      const snap = snapPlayheadToClipBoundaries(rawSec, timeline, 14 / zoom);
+      setActiveSnapSec(snap.snappedToSec);
+      setCurrentTime(snap.valueSec);
+    } else {
+      setActiveSnapSec(null);
+      setCurrentTime(rawSec);
+    }
+  };
+
+  const startMarqueeSelection = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const contentEl = tracksContentRef.current;
+    if (!contentEl) {
+      clearSelection();
+      return;
+    }
+    const contentRect = contentEl.getBoundingClientRect();
+    if (e.clientX - contentRect.left < LABEL_COL_PX || e.clientY - contentRect.top < 28) {
+      return;
+    }
+
+    marqueeCleanupRef.current?.();
+    const additive = e.shiftKey || e.metaKey || e.ctrlKey;
+    const initialState = useAppStore.getState();
+    const initialSelection = additive
+      ? {
+          clipIds: [...initialState.selectedClipIds],
+          audioIds: [...initialState.selectedAudioIds],
+          subtitleIds: [...initialState.selectedSubtitleIds],
+          textIds: [...initialState.selectedTextIds],
+          aiDisclosure: initialState.selectedAiDisclosure,
+        }
+      : {
+          clipIds: [] as string[],
+          audioIds: [] as string[],
+          subtitleIds: [] as string[],
+          textIds: [] as string[],
+          aiDisclosure: false,
+        };
+
+    if (!additive) {
+      clearSelection();
+    }
+
+    const startX = e.clientX - contentRect.left;
+    const startY = e.clientY - contentRect.top;
+    const startClientX = e.clientX;
+    const startClientY = e.clientY;
+    let didDrag = false;
+
+    const onMove = (ev: MouseEvent) => {
+      if (
+        !didDrag &&
+        Math.abs(ev.clientX - startClientX) < 4 &&
+        Math.abs(ev.clientY - startClientY) < 4
+      ) {
+        return;
+      }
+      didDrag = true;
+      const curRect = contentEl.getBoundingClientRect();
+      const curX = Math.max(
+        LABEL_COL_PX,
+        Math.min(contentEl.scrollWidth, ev.clientX - curRect.left),
+      );
+      const curY = Math.max(0, Math.min(contentEl.scrollHeight, ev.clientY - curRect.top));
+      const box = normalizeMarqueeRect(startX, startY, curX, curY);
+      setMarqueeBox({
+        left: box.left,
+        top: box.top,
+        width: box.right - box.left,
+        height: box.bottom - box.top,
+      });
+
+      const viewportMarquee = {
+        left: curRect.left + box.left,
+        top: curRect.top + box.top,
+        right: curRect.left + box.right,
+        bottom: curRect.top + box.bottom,
+      };
+
+      const clipIds = [...initialSelection.clipIds];
+      const audioIds = [...initialSelection.audioIds];
+      const subtitleIds = [...initialSelection.subtitleIds];
+      const textIds = [...initialSelection.textIds];
+      let aiDisclosure = initialSelection.aiDisclosure;
+
+      const items = contentEl.querySelectorAll<HTMLElement>(
+        '[data-timeline-item-kind][data-timeline-item-id]',
+      );
+      items.forEach((el) => {
+        const itemRect = el.getBoundingClientRect();
+        if (!rectsIntersect(viewportMarquee, itemRect)) return;
+        const kind = el.dataset.timelineItemKind;
+        const id = el.dataset.timelineItemId;
+        if (!kind || !id) return;
+        if (kind === 'video') clipIds.push(id);
+        else if (kind === 'audio') audioIds.push(id);
+        else if (kind === 'subtitle') subtitleIds.push(id);
+        else if (kind === 'text') textIds.push(id);
+        else if (kind === 'ai-disclosure') aiDisclosure = true;
+      });
+
+      setMarqueeSelection({ clipIds, audioIds, subtitleIds, textIds, aiDisclosure });
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', cleanup);
+      marqueeCleanupRef.current = null;
+      setMarqueeBox(null);
+    };
+
+    marqueeCleanupRef.current = cleanup;
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', cleanup);
+  };
+
+  const startAudioTrackResize = (
+    e: React.MouseEvent,
+    trackKey: 'a1' | 'a2' | 'a3',
+  ) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const startY = e.clientY;
+    const origH = audioTrackHeights[trackKey];
+    const onMove = (mv: MouseEvent) => {
+      const nextH = Math.max(40, Math.min(180, Math.round(origH + (mv.clientY - startY))));
+      setAudioTrackHeights((prev) =>
+        prev[trackKey] === nextH ? prev : { ...prev, [trackKey]: nextH },
+      );
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const toggleAudioTrackExpand = (trackKey: 'a1' | 'a2' | 'a3') => {
+    const defaultH = trackKey === 'a1' ? 56 : trackKey === 'a2' ? 48 : 52;
+    setAudioTrackHeights((prev) => ({
+      ...prev,
+      [trackKey]: prev[trackKey] > 80 ? defaultH : 120,
+    }));
+  };
+
+  const startPlayheadDrag = (e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    scrubCleanupRef.current?.();
+    if (useAppStore.getState().isPlaying) {
+      useAppStore.getState().setIsPlaying(false);
+    }
+    setIsScrubbingPlayhead(true);
+    let lastClientX = e.clientX;
+    seekAtClientX(lastClientX, e.shiftKey);
+
+    const onMove = (mv: MouseEvent) => {
+      lastClientX = mv.clientX;
+      seekAtClientX(lastClientX, mv.shiftKey);
+    };
+    const onModifierChange = (ke: KeyboardEvent) => {
+      if (ke.key === 'Shift') {
+        seekAtClientX(lastClientX, ke.shiftKey);
+      }
+    };
+    const cleanup = () => {
+      setIsScrubbingPlayhead(false);
+      setActiveSnapSec(null);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('keydown', onModifierChange);
+      window.removeEventListener('keyup', onModifierChange);
+      window.removeEventListener('mouseup', cleanup);
+      if (scrubCleanupRef.current === cleanup) {
+        scrubCleanupRef.current = null;
+      }
+    };
+    scrubCleanupRef.current = cleanup;
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('keydown', onModifierChange);
+    window.addEventListener('keyup', onModifierChange);
+    window.addEventListener('mouseup', cleanup);
+  };
+
+  const handleImportClip = async () => {
+    const picked = await window.flowcut.pickFile({
+      title: '영상 클립 가져오기',
+      filters: [{ name: 'Video', extensions: ['mp4', 'mov', 'webm'] }],
+    });
+    if (!picked) return;
+    const res = await window.flowcut.importAsset({
+      projectId: project.id,
+      sourcePath: picked,
+      subdir: 'assets/clips',
+    });
+    const name = picked.split(/[\\/]/).pop() || '가져온 클립';
+    updateProject(
+      (p) => ({
+        ...p,
+        timeline: {
+          ...p.timeline,
+          videoClips: [
+            ...p.timeline.videoClips,
+            {
+              id: uuidv4(),
+              name,
+              filePath: res.filePath,
+              sourceDurationSec: res.durationSec || 5,
+              trimStartSec: 0,
+              trimEndSec: res.durationSec || 5,
+              speed: 1,
+              volume: 1,
+              muted: false,
+              hasAudio: res.hasAudio,
+            },
+          ],
+        },
+      }),
+      true,
+    );
+    setToast('영상 클립을 타임라인에 추가했습니다.');
+  };
+
+  const handleImportBgm = async () => {
+    const picked = await window.flowcut.pickFile({
+      title: '배경음악(BGM) 가져오기',
+      filters: [{ name: 'Audio', extensions: ['mp3', 'wav', 'm4a', 'aac'] }],
+    });
+    if (!picked) return;
+    const res = await window.flowcut.importAsset({
+      projectId: project.id,
+      sourcePath: picked,
+      subdir: 'assets/audio',
+    });
+    const name = picked.split(/[\\/]/).pop() || 'BGM';
+    addAudioClip({
+      id: uuidv4(),
+      track: 'bgm',
+      name,
+      filePath: res.filePath,
+      sourceDurationSec: res.durationSec || 30,
+      startSec: 0,
+      trimStartSec: 0,
+      trimEndSec: res.durationSec || 30,
+      volume: 1,
+      fadeInSec: 0.8,
+      fadeOutSec: 1.5,
+      loop: true,
+    });
+    setToast('배경음악이 트랙 A3에 추가되었습니다.');
+  };
+
+  const startTrimDrag = (
+    e: React.MouseEvent,
+    clipId: string,
+    edge: 'left' | 'right',
+    winTimelineStartSec: number,
+    origTrimStart: number,
+    origTrimEnd: number,
+    sourceDur: number,
+    speed: number,
+    onClickWithoutDrag?: () => void,
+  ) => {
+    e.stopPropagation();
+    const startX = e.clientX;
+    let moved = false;
+    let recordedUndo = false;
+    const playhead = useAppStore.getState().currentTimeSec;
+    const threshold = getSnapThresholdSec();
+    const targets = getAllTrackSnapTargets({ kind: 'video', id: clipId });
+
+    const onMove = (mv: MouseEvent) => {
+      const pxDelta = mv.clientX - startX;
+      if (!moved && Math.abs(pxDelta) < 3) return;
+      moved = true;
+      const dxSec = (pxDelta / timelineZoom) * speed;
+      const shouldRecord = !recordedUndo;
+      recordedUndo = true;
+
+      if (edge === 'left') {
+        const rawStart = Math.max(0, Math.min(origTrimEnd - 0.3, origTrimStart + dxSec));
+        const rawTimelineEnd = winTimelineStartSec + (origTrimEnd - rawStart) / speed;
+        const snap = snapTimelinePoint(rawTimelineEnd, playhead, targets, threshold);
+        setActiveSnapSec(snap.snappedToSec);
+        const targetDur = snap.valueSec - winTimelineStartSec;
+        const nextStart =
+          snap.snappedToSec !== null
+            ? Math.max(0, Math.min(origTrimEnd - 0.3, origTrimEnd - targetDur * speed))
+            : rawStart;
+        updateClip(clipId, { trimStartSec: Number(nextStart.toFixed(2)) }, shouldRecord);
+      } else {
+        const rawEnd = Math.min(sourceDur, Math.max(origTrimStart + 0.3, origTrimEnd + dxSec));
+        const rawTimelineEnd = winTimelineStartSec + (rawEnd - origTrimStart) / speed;
+        const snap = snapTimelinePoint(rawTimelineEnd, playhead, targets, threshold);
+        setActiveSnapSec(snap.snappedToSec);
+        const targetDur = snap.valueSec - winTimelineStartSec;
+        const nextEnd =
+          snap.snappedToSec !== null
+            ? Math.min(sourceDur, Math.max(origTrimStart + 0.3, origTrimStart + targetDur * speed))
+            : rawEnd;
+        updateClip(clipId, { trimEndSec: Number(nextEnd.toFixed(2)) }, shouldRecord);
+      }
+    };
+    const onUp = () => {
+      setActiveSnapSec(null);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      if (!moved && onClickWithoutDrag) {
+        onClickWithoutDrag();
+      }
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const toggleVideoFade = (
+    clipId: string,
+    edge: 'left' | 'right',
+    currentFade: number | undefined,
+  ) => {
+    const isActive = Boolean(currentFade && currentFade > 0);
+    const nextVal = isActive ? 0 : 1;
+    updateClip(clipId, edge === 'left' ? { fadeInSec: nextVal } : { fadeOutSec: nextVal }, true);
+    setToast(
+      edge === 'left'
+        ? isActive
+          ? '영상 페이드 인을 해제했습니다.'
+          : '영상 페이드 인(1초)을 적용했습니다.'
+        : isActive
+          ? '영상 페이드 아웃을 해제했습니다.'
+          : '영상 페이드 아웃(1초)을 적용했습니다.',
+    );
+  };
+
+  const toggleSubtitleFade = (
+    subId: string,
+    edge: 'left' | 'right',
+    currentFade: number | undefined,
+  ) => {
+    const isActive = Boolean(currentFade && currentFade > 0);
+    const nextVal = isActive ? 0 : 1;
+    updateSubtitle(subId, edge === 'left' ? { fadeInSec: nextVal } : { fadeOutSec: nextVal }, true);
+    setToast(
+      edge === 'left'
+        ? isActive
+          ? '자막 페이드 인을 해제했습니다.'
+          : '자막 페이드 인(1초)을 적용했습니다.'
+        : isActive
+          ? '자막 페이드 아웃을 해제했습니다.'
+          : '자막 페이드 아웃(1초)을 적용했습니다.',
+    );
+  };
+
+  const toggleTextFade = (
+    textId: string,
+    edge: 'left' | 'right',
+    currentFade: number | undefined,
+  ) => {
+    const isActive = Boolean(currentFade && currentFade > 0);
+    const nextVal = isActive ? 0 : 1;
+    updateTextOverlay(
+      textId,
+      edge === 'left' ? { fadeInSec: nextVal } : { fadeOutSec: nextVal },
+      true,
+    );
+    setToast(
+      edge === 'left'
+        ? isActive
+          ? '글자 페이드 인을 해제했습니다.'
+          : '글자 페이드 인(1초)을 적용했습니다.'
+        : isActive
+          ? '글자 페이드 아웃을 해제했습니다.'
+          : '글자 페이드 아웃(1초)을 적용했습니다.',
+    );
+  };
+
+  const isMovableMultiSelected = (
+    kind: 'video' | 'audio' | 'subtitle' | 'text' | 'ai-disclosure',
+    id: string,
+  ): boolean => {
+    const st = useAppStore.getState();
+    const movableCount =
+      st.selectedClipIds.length +
+      st.selectedAudioIds.length +
+      st.selectedSubtitleIds.length +
+      st.selectedTextIds.length +
+      (st.selectedAiDisclosure ? 1 : 0);
+    if (movableCount < 2) return false;
+    if (kind === 'video') return st.selectedClipIds.includes(id);
+    if (kind === 'audio') return st.selectedAudioIds.includes(id);
+    if (kind === 'subtitle') return st.selectedSubtitleIds.includes(id);
+    if (kind === 'text') return st.selectedTextIds.includes(id);
+    return st.selectedAiDisclosure;
+  };
+
+  const startMultiItemMoveDrag = (
+    e: React.MouseEvent,
+    anchorOrigStart: number,
+    anchorDur: number,
+    onClickWithoutDrag: () => void,
+  ) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+
+    const st = useAppStore.getState();
+    const curTimeline = st.project?.timeline;
+    if (!curTimeline) return;
+
+    const clipSet = new Set(st.selectedClipIds);
+    const audioSet = new Set(st.selectedAudioIds);
+    const subSet = new Set(st.selectedSubtitleIds);
+    const textSet = new Set(st.selectedTextIds);
+
+    const snapshot: MultiMoveSnapshot = {
+      clipStarts: {},
+      audioStarts: {},
+      subtitleRanges: {},
+      textRanges: {},
+      aiDisclosureStartSec: st.selectedAiDisclosure
+        ? resolveAiDisclosure(curTimeline).startSec
+        : undefined,
+    };
+    const origStarts: number[] = [];
+
+    if (clipSet.size > 0) {
+      const curWins = computeClipWindows(curTimeline.videoClips, curTimeline.transitions);
+      for (const w of curWins) {
+        if (clipSet.has(w.clip.id)) {
+          snapshot.clipStarts![w.clip.id] = w.timelineStartSec;
+          origStarts.push(w.timelineStartSec);
+        }
+      }
+    }
+
+    for (const ac of curTimeline.audioClips) {
+      if (audioSet.has(ac.id)) {
+        snapshot.audioStarts[ac.id] = ac.startSec;
+        origStarts.push(ac.startSec);
+      }
+    }
+    for (const sub of curTimeline.subtitles) {
+      if (subSet.has(sub.id)) {
+        snapshot.subtitleRanges[sub.id] = {
+          startSec: sub.startSec,
+          endSec: sub.endSec,
+          words: sub.words,
+        };
+        origStarts.push(sub.startSec);
+      }
+    }
+    for (const txt of curTimeline.textOverlays) {
+      if (textSet.has(txt.id)) {
+        snapshot.textRanges[txt.id] = { startSec: txt.startSec, endSec: txt.endSec };
+        origStarts.push(txt.startSec);
+      }
+    }
+    if (snapshot.aiDisclosureStartSec !== undefined) {
+      origStarts.push(snapshot.aiDisclosureStartSec);
+    }
+
+    const minOrigStart = origStarts.length > 0 ? Math.min(...origStarts) : 0;
+    const playhead = st.currentTimeSec;
+    const threshold = getSnapThresholdSec();
+    const targets = getTimelineAllTrackBoundaries(curTimeline).filter(
+      (pt) =>
+        !origStarts.some((s) => Math.abs(s - pt) < 0.001),
+    );
+
+    const startX = e.clientX;
+    let moved = false;
+    let recordedUndo = false;
+
+    const onMove = (mv: MouseEvent) => {
+      const pxDelta = mv.clientX - startX;
+      if (!moved && Math.abs(pxDelta) < 3) return;
+      moved = true;
+      const shouldRecord = !recordedUndo;
+      recordedUndo = true;
+
+      const rawDelta = pxDelta / timelineZoom;
+      const snap = snapTimelineSpanMove(
+        anchorOrigStart + rawDelta,
+        anchorDur,
+        playhead,
+        targets,
+        threshold,
+      );
+      setActiveSnapSec(snap.snappedToSec);
+      const snappedDelta = snap.startSec - anchorOrigStart;
+      const clampedDelta = Math.max(-minOrigStart, snappedDelta);
+      moveSelectedTimelineItems(snapshot, clampedDelta, shouldRecord);
+    };
+
+    const onUp = () => {
+      setActiveSnapSec(null);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      if (!moved) {
+        onClickWithoutDrag();
+      }
+    };
+
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const startRangeTrackDrag = (
+    e: React.MouseEvent,
+    opts: {
+      mode: 'move' | 'left' | 'right';
+      origStart: number;
+      origEnd: number;
+      minDurationSec: number;
+      excludeTarget: SnapExcludeTarget;
+      onSelect: () => void;
+      onUpdate: (nextStart: number, nextEnd: number, recordUndo: boolean) => void;
+      onClickWithoutDrag?: () => void;
+    },
+  ) => {
+    if (e.button !== 0) return;
+    if (
+      opts.mode === 'move' &&
+      opts.excludeTarget.kind !== 'video' &&
+      isMovableMultiSelected(
+        opts.excludeTarget.kind,
+        opts.excludeTarget.id ?? 'ai-disclosure',
+      )
+    ) {
+      startMultiItemMoveDrag(
+        e,
+        opts.origStart,
+        Math.max(opts.minDurationSec, opts.origEnd - opts.origStart),
+        () => {
+          opts.onSelect();
+          opts.onClickWithoutDrag?.();
+        },
+      );
+      return;
+    }
+    e.stopPropagation();
+    opts.onSelect();
+    const startX = e.clientX;
+    let moved = false;
+    let recordedUndo = false;
+    const origDur = Math.max(opts.minDurationSec, opts.origEnd - opts.origStart);
+    const playhead = useAppStore.getState().currentTimeSec;
+    const threshold = getSnapThresholdSec();
+    const targets = getAllTrackSnapTargets(opts.excludeTarget);
+
+    const onMove = (mv: MouseEvent) => {
+      const pxDelta = mv.clientX - startX;
+      if (!moved && Math.abs(pxDelta) < 3) return;
+      moved = true;
+      const dxSec = pxDelta / timelineZoom;
+      const shouldRecord = !recordedUndo;
+      recordedUndo = true;
+
+      if (opts.mode === 'move') {
+        const snap = snapTimelineSpanMove(opts.origStart + dxSec, origDur, playhead, targets, threshold);
+        setActiveSnapSec(snap.snappedToSec);
+        opts.onUpdate(snap.startSec, Number((snap.startSec + origDur).toFixed(2)), shouldRecord);
+      } else if (opts.mode === 'left') {
+        const rawStart = Math.max(0, Math.min(opts.origEnd - opts.minDurationSec, opts.origStart + dxSec));
+        const snap = snapTimelinePoint(rawStart, playhead, targets, threshold);
+        const clampedStart = Math.max(0, Math.min(opts.origEnd - opts.minDurationSec, snap.valueSec));
+        setActiveSnapSec(snap.snappedToSec);
+        opts.onUpdate(Number(clampedStart.toFixed(2)), opts.origEnd, shouldRecord);
+      } else {
+        const rawEnd = Math.max(opts.origStart + opts.minDurationSec, opts.origEnd + dxSec);
+        const snap = snapTimelinePoint(rawEnd, playhead, targets, threshold);
+        const clampedEnd = Math.max(opts.origStart + opts.minDurationSec, snap.valueSec);
+        setActiveSnapSec(snap.snappedToSec);
+        opts.onUpdate(opts.origStart, Number(clampedEnd.toFixed(2)), shouldRecord);
+      }
+    };
+
+    const onUp = () => {
+      setActiveSnapSec(null);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      if (!moved && opts.onClickWithoutDrag) {
+        opts.onClickWithoutDrag();
+      }
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const startAudioMoveDrag = (
+    e: React.MouseEvent,
+    clipId: string,
+    origStart: number,
+    visDur: number,
+  ) => {
+    if (e.button !== 0) return;
+    if (isMovableMultiSelected('audio', clipId)) {
+      startMultiItemMoveDrag(e, origStart, visDur, () => selectAudio(clipId));
+      return;
+    }
+    e.stopPropagation();
+    selectAudio(clipId);
+    const startX = e.clientX;
+    let moved = false;
+    let recordedUndo = false;
+    const playhead = useAppStore.getState().currentTimeSec;
+    const threshold = getSnapThresholdSec();
+    const targets = getAllTrackSnapTargets({ kind: 'audio', id: clipId });
+
+    const onMove = (mv: MouseEvent) => {
+      const pxDelta = mv.clientX - startX;
+      if (!moved && Math.abs(pxDelta) < 3) return;
+      moved = true;
+      const dxSec = pxDelta / timelineZoom;
+      const shouldRecord = !recordedUndo;
+      recordedUndo = true;
+
+      const snap = snapTimelineSpanMove(origStart + dxSec, visDur, playhead, targets, threshold);
+      setActiveSnapSec(snap.snappedToSec);
+      updateAudioClip(clipId, { startSec: snap.startSec }, shouldRecord);
+    };
+
+    const onUp = () => {
+      setActiveSnapSec(null);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const startBgmResizeDrag = (
+    e: React.MouseEvent,
+    ac: AudioClip,
+    edge: 'left' | 'right',
+    origVisDur: number,
+  ) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    selectAudio(ac.id);
+    const startX = e.clientX;
+    let moved = false;
+    let recordedUndo = false;
+    const origStart = ac.startSec;
+    const origTrimStart = ac.trimStartSec;
+    const origTrimEnd = ac.trimEndSec;
+    const sourceDur = Math.max(0.3, ac.sourceDurationSec || origTrimEnd || 1);
+    const origEnd = origStart + Math.max(0.3, origVisDur);
+    const playhead = useAppStore.getState().currentTimeSec;
+    const threshold = getSnapThresholdSec();
+    const targets = getAllTrackSnapTargets({ kind: 'audio', id: ac.id });
+
+    const onMove = (mv: MouseEvent) => {
+      const pxDelta = mv.clientX - startX;
+      if (!moved && Math.abs(pxDelta) < 3) return;
+      moved = true;
+      const dxSec = pxDelta / timelineZoom;
+      const shouldRecord = !recordedUndo;
+      recordedUndo = true;
+
+      if (ac.loop) {
+        if (edge === 'left') {
+          const rawStart = Math.max(0, Math.min(origEnd - 0.3, origStart + dxSec));
+          const snap = snapTimelinePoint(rawStart, playhead, targets, threshold);
+          const nextStart = Math.max(0, Math.min(origEnd - 0.3, snap.valueSec));
+          setActiveSnapSec(snap.snappedToSec);
+          const nextDur = Math.max(0.3, origEnd - nextStart);
+          const nextTrimStart = Math.max(
+            0,
+            Math.min(origTrimEnd - 0.3, origTrimStart + (nextStart - origStart)),
+          );
+          updateAudioClip(
+            ac.id,
+            {
+              startSec: Number(nextStart.toFixed(2)),
+              durationSec: Number(nextDur.toFixed(2)),
+              trimStartSec: Number(nextTrimStart.toFixed(2)),
+            },
+            shouldRecord,
+          );
+        } else {
+          const rawEnd = Math.max(origStart + 0.3, origEnd + dxSec);
+          const snap = snapTimelinePoint(rawEnd, playhead, targets, threshold);
+          const nextEnd = Math.max(origStart + 0.3, snap.valueSec);
+          setActiveSnapSec(snap.snappedToSec);
+          const nextDur = Math.max(0.3, nextEnd - origStart);
+          updateAudioClip(
+            ac.id,
+            {
+              durationSec: Number(nextDur.toFixed(2)),
+            },
+            shouldRecord,
+          );
+        }
+      } else {
+        if (edge === 'left') {
+          const minDelta = -Math.min(origStart, origTrimStart);
+          const maxDelta = Math.max(0, origTrimEnd - origTrimStart - 0.3);
+          const rawDelta = Math.max(minDelta, Math.min(maxDelta, dxSec));
+          const snap = snapTimelinePoint(origStart + rawDelta, playhead, targets, threshold);
+          const clampedDelta = Math.max(minDelta, Math.min(maxDelta, snap.valueSec - origStart));
+          setActiveSnapSec(snap.snappedToSec);
+          updateAudioClip(
+            ac.id,
+            {
+              startSec: Number((origStart + clampedDelta).toFixed(2)),
+              trimStartSec: Number((origTrimStart + clampedDelta).toFixed(2)),
+            },
+            shouldRecord,
+          );
+        } else {
+          const minEnd = origStart + 0.3;
+          const maxEnd = origStart + Math.max(0.3, sourceDur - origTrimStart);
+          const rawEnd = Math.max(minEnd, Math.min(maxEnd, origEnd + dxSec));
+          const snap = snapTimelinePoint(rawEnd, playhead, targets, threshold);
+          const nextEnd = Math.max(minEnd, Math.min(maxEnd, snap.valueSec));
+          setActiveSnapSec(snap.snappedToSec);
+          const nextTrimEnd = Math.max(origTrimStart + 0.3, Math.min(sourceDur, origTrimStart + (nextEnd - origStart)));
+          updateAudioClip(
+            ac.id,
+            {
+              trimEndSec: Number(nextTrimEnd.toFixed(2)),
+            },
+            shouldRecord,
+          );
+        }
+      }
+    };
+
+    const onUp = () => {
+      setActiveSnapSec(null);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const startAiDisclosureDrag = (
+    e: React.MouseEvent,
+    mode: 'move' | 'left' | 'right',
+    origStart: number,
+    origDur: number,
+  ) => {
+    const origEnd = origStart + origDur;
+    startRangeTrackDrag(e, {
+      mode,
+      origStart,
+      origEnd,
+      minDurationSec: 0.5,
+      excludeTarget: { kind: 'ai-disclosure' },
+      onSelect: () => selectAiDisclosure(true),
+      onUpdate: (nextStart, nextEnd, recordUndo) => {
+        updateAiDisclosure(
+          {
+            startSec: nextStart,
+            durationSec: Number(Math.max(0.5, nextEnd - nextStart).toFixed(2)),
+          },
+          recordUndo,
+        );
+      },
+    });
+  };
+
+  const handleSmoothConnectSelected = async () => {
+    if (selectedClipIds.length !== 2) {
+      setToast('Shift 또는 Cmd/Ctrl+클릭으로 연결할 영상 클립 2개를 선택해주세요.');
+      return;
+    }
+    const clips = project.timeline.videoClips;
+    const indices = Array.from(
+      new Set(selectedClipIds.map((id) => clips.findIndex((c) => c.id === id)).filter((i) => i >= 0)),
+    ).sort((a, b) => a - b);
+    if (indices.length !== 2 || indices[1] - indices[0] > 2) {
+      setToast('바로 붙어 있거나 연결 클립 1개를 사이에 둔 두 클립을 선택해주세요.');
+      return;
+    }
+
+    const spanClips = clips.slice(indices[0], indices[1] + 1);
+    setSmoothConnecting(true);
+    try {
+      const results = await Promise.all(
+        spanClips.map(async (c) => {
+          try {
+            const info = await window.flowcut.detectStillSegments({ videoPath: c.filePath });
+            return [c.id, info] as const;
+          } catch {
+            return null;
+          }
+        }),
+      );
+      const stillByClipId: StillInfoByClipId = {};
+      for (const r of results) {
+        if (r) stillByClipId[r[0]] = r[1];
+      }
+
+      const patch = buildSmoothConnectionPatch({
+        clips: project.timeline.videoClips,
+        transitions: project.timeline.transitions,
+        clipIds: selectedClipIds,
+        stillByClipId,
+        newTransitionIdGenerator: uuidv4,
+      });
+
+      if (patch.errorMessage) {
+        setToast(patch.errorMessage);
+        return;
+      }
+
+      updateProject(
+        (p) => ({
+          ...p,
+          timeline: {
+            ...p.timeline,
+            videoClips: patch.clips,
+            transitions: patch.transitions,
+          },
+        }),
+        true,
+      );
+
+      if (patch.firstSeamSec !== null) {
+        setCurrentTime(patch.firstSeamSec);
+      }
+
+      const trimNote =
+        patch.trimmedSec > 0 ? `멈춘/중복 프레임 ${patch.trimmedSec}초 정리 + ` : '';
+      setToast(
+        `${trimNote}${patch.seamsSmoothed}개 경계에 부드러운 연결을 적용했습니다! (Space로 미리보기)`,
+      );
+    } finally {
+      setSmoothConnecting(false);
+    }
+  };
+
+  const tickStepSec =
+    timelineZoom >= 90
+      ? 1
+      : timelineZoom >= 45
+        ? 2
+        : timelineZoom >= 20
+          ? 5
+          : timelineZoom >= 10
+            ? 10
+            : 30;
+  const ticks: number[] = [];
+  for (let s = 0; s <= totalDur; s += tickStepSec) {
+    ticks.push(s);
+  }
+
+  const deletableSelectedCount =
+    selectedClipIds.length +
+    selectedAudioIds.length +
+    selectedSubtitleIds.length +
+    selectedTextIds.length;
+  const totalSelectedCount = deletableSelectedCount + (selectedAiDisclosure ? 1 : 0);
+  const canMatchNarrationDuration =
+    timeline.videoClips.some((c) => Boolean(c.sceneId)) &&
+    timeline.audioClips.some((a) => a.track === 'tts' && Boolean(a.sceneId));
+
+  const focusTimelineContainer = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (
+      target &&
+      (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable)
+    ) {
+      return;
+    }
+    if (
+      document.activeElement instanceof HTMLElement &&
+      document.activeElement !== timelineRootRef.current
+    ) {
+      document.activeElement.blur();
+    }
+    timelineRootRef.current?.focus({ preventScroll: true });
+  };
+
+  return (
+    <div
+      ref={timelineRootRef}
+      tabIndex={-1}
+      onMouseDownCapture={focusTimelineContainer}
+      className="flex flex-col h-full bg-zinc-900/90 border border-zinc-800 rounded-2xl overflow-hidden select-none outline-none"
+    >
+      {/* Toolbar */}
+      <div className="h-11 px-2.5 border-b border-zinc-800 flex flex-nowrap items-center justify-between gap-1.5 bg-zinc-950/60 overflow-x-auto shrink-0">
+        <div className="flex items-center gap-1 shrink-0">
+          {onOpenShortcuts && (
+            <button
+              type="button"
+              onClick={onOpenShortcuts}
+              className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 cursor-pointer whitespace-nowrap shrink-0"
+              title="단축키 안내"
+            >
+              <Keyboard className="w-3.5 h-3.5 text-indigo-400" />
+              <span>단축키 안내</span>
+            </button>
+          )}
+          <button
+            onClick={splitSelectedClipAtPlayhead}
+            className="p-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer shrink-0"
+            title="클립 분할 (Ctrl/Cmd+B)"
+            aria-label="분할"
+          >
+            <Scissors className="w-3.5 h-3.5 text-amber-400" />
+          </button>
+          <button
+            onClick={duplicateSelectedClip}
+            disabled={!selectedClipId}
+            className="p-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-zinc-200 cursor-pointer shrink-0"
+            title="클립 복제"
+            aria-label="복제"
+          >
+            <Copy className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={deleteSelectedTimelineItems}
+            disabled={deletableSelectedCount === 0}
+            className="p-1.5 rounded-lg bg-zinc-800 hover:bg-red-500/25 disabled:opacity-40 text-zinc-200 hover:text-red-300 cursor-pointer shrink-0 flex items-center gap-1"
+            title={
+              deletableSelectedCount > 1
+                ? `선택한 ${deletableSelectedCount}개 삭제 (Delete)`
+                : '선택한 소스 삭제 (Delete)'
+            }
+            aria-label="삭제"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            {deletableSelectedCount > 1 && (
+              <span className="text-[11px] font-semibold leading-none">{deletableSelectedCount}</span>
+            )}
+          </button>
+
+          {totalSelectedCount >= 2 && (
+            <button
+              type="button"
+              onClick={clearSelection}
+              title="클릭하여 선택 해제"
+              className="px-1.5 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-xs font-medium text-sky-200 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              {totalSelectedCount}개 선택됨
+            </button>
+          )}
+
+          <button
+            onClick={() => void handleSmoothConnectSelected()}
+            disabled={selectedClipIds.length !== 2 || smoothConnecting}
+            className={`flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition whitespace-nowrap shrink-0 ${
+              selectedClipIds.length === 2
+                ? 'bg-indigo-600 hover:bg-indigo-500 text-white shadow'
+                : 'bg-zinc-800 text-zinc-400 opacity-50'
+            }`}
+            title="Shift 또는 Cmd/Ctrl+클릭으로 클립 2개를 선택한 뒤 누르면 정지/중복 프레임을 정리하고 부드럽게 연결합니다"
+          >
+            <Wand2 className={`w-3.5 h-3.5 ${smoothConnecting ? 'animate-spin' : ''}`} />
+            {smoothConnecting
+              ? '연결 정리 중...'
+              : selectedClipIds.length === 2
+                ? '자연스럽게 연결하기 (2개)'
+                : '자연스럽게 연결하기'}
+          </button>
+
+          <button
+            onClick={matchVideoClipsToTtsDurations}
+            disabled={!canMatchNarrationDuration}
+            className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-zinc-800 hover:bg-violet-500/20 border border-transparent hover:border-violet-400/40 disabled:opacity-40 text-xs text-zinc-200 hover:text-violet-200 cursor-pointer whitespace-nowrap shrink-0"
+            title="각 장면 영상 클립의 길이·배속을 해당 장면 내레이션(TTS) 길이에 자동으로 맞춥니다"
+          >
+            <Timer className="w-3.5 h-3.5 text-violet-300" />
+            내레이션 길이 맞춤
+          </button>
+
+          <div className="h-4 w-px bg-zinc-800 mx-0.5 shrink-0" />
+
+          <button
+            onClick={undoTimeline}
+            disabled={pastTimelines.length === 0}
+            className="p-1.5 rounded-lg hover:bg-zinc-800 disabled:opacity-30 text-zinc-300 cursor-pointer shrink-0"
+            title="실행 취소 (Ctrl/Cmd+Z)"
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={redoTimeline}
+            disabled={futureTimelines.length === 0}
+            className="p-1.5 rounded-lg hover:bg-zinc-800 disabled:opacity-30 text-zinc-300 cursor-pointer shrink-0"
+            title="다시 실행 (Ctrl/Cmd+Shift+Z)"
+          >
+            <Redo2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            onClick={() => void handleImportClip()}
+            className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-3.5 h-3.5 text-sky-400" />
+            클립 추가
+          </button>
+          <button
+            onClick={() => void handleImportBgm()}
+            className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Music className="w-3.5 h-3.5 text-emerald-400" />
+            BGM 추가
+          </button>
+          <button
+            onClick={() => setBgmModalOpen(true)}
+            className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/40 text-xs font-medium text-emerald-200 cursor-pointer whitespace-nowrap shrink-0"
+            title="SA3 또는 Gemini Lyria 3.5로 영상에 맞는 배경음악을 AI로 생성합니다"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-emerald-300" />
+            AI BGM 생성
+          </button>
+          <button
+            onClick={() => void capturePlayheadAsThumbnailBg()}
+            disabled={timeline.videoClips.length === 0 || capturingThumbnailFrame}
+            className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-zinc-800 hover:bg-amber-500/20 border border-transparent hover:border-amber-400/40 disabled:opacity-40 text-xs text-zinc-200 hover:text-amber-200 cursor-pointer whitespace-nowrap shrink-0"
+            title="현재 재생헤드 위치의 프레임을 썸네일 배경 이미지로 지정"
+          >
+            <Camera className={`w-3.5 h-3.5 text-amber-400 ${capturingThumbnailFrame ? 'animate-pulse' : ''}`} />
+            {capturingThumbnailFrame ? '캡처 중...' : '썸네일 배경 지정'}
+          </button>
+
+          <div className="flex items-center gap-1 ml-1 shrink-0">
+            <button
+              onClick={() => setAudioScrubEnabled(!audioScrubEnabled)}
+              className={`flex items-center gap-1 px-2 py-1 rounded text-xs font-medium border cursor-pointer mr-0.5 transition whitespace-nowrap ${
+                audioScrubEnabled
+                  ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                  : 'bg-zinc-800 border-zinc-700 text-zinc-400 hover:text-zinc-200'
+              }`}
+              title="재생헤드 드래그 시 오디오 미리듣기 켜기/끄기"
+            >
+              {audioScrubEnabled ? (
+                <Volume2 className="w-3.5 h-3.5" />
+              ) : (
+                <VolumeX className="w-3.5 h-3.5" />
+              )}
+              스크럽
+            </button>
+            <button
+              onClick={() => setSnapEnabled((v) => !v)}
+              className={`flex items-center gap-1 px-2 py-1 rounded text-xs font-medium border cursor-pointer mr-0.5 transition whitespace-nowrap ${
+                snapEnabled
+                  ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                  : 'bg-zinc-800 border-zinc-700 text-zinc-400 hover:text-zinc-200'
+              }`}
+              title="드래그 시 재생헤드 및 클립 경계에 자석처럼 맞춤"
+            >
+              <Magnet className="w-3.5 h-3.5" />
+              스냅
+            </button>
+            <button
+              onClick={handleZoomOut}
+              className="p-1 rounded hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 cursor-pointer"
+              title="축소 (-)"
+            >
+              <ZoomOut className="w-3.5 h-3.5" />
+            </button>
+            <input
+              type="range"
+              min={5}
+              max={240}
+              value={timelineZoom}
+              onChange={(e) => zoomTo(Number(e.target.value))}
+              className="w-16 thumb-slim-range"
+              title="배율 조절 (Option/Alt+마우스 휠)"
+            />
+            <button
+              onClick={handleZoomIn}
+              className="p-1 rounded hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 cursor-pointer"
+              title="확대 (=)"
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={handleFitToView}
+              className="ml-0.5 flex items-center gap-1 px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 cursor-pointer whitespace-nowrap"
+              title="전체보기 (화면 너비 85% 배율, \)"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+              전체보기
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Scrollable Tracks */}
+      <div
+        ref={tracksRef}
+        className="flex-1 overflow-auto relative overscroll-none timeline-tracks-scroll"
+      >
+        <div
+          ref={tracksContentRef}
+          style={{ width: `${timelineWidthPx + LABEL_COL_PX}px` }}
+          onMouseDown={startMarqueeSelection}
+          className="relative min-h-full"
+        >
+          {marqueeBox && (
+            <div
+              style={{
+                left: `${marqueeBox.left}px`,
+                top: `${marqueeBox.top}px`,
+                width: `${marqueeBox.width}px`,
+                height: `${marqueeBox.height}px`,
+              }}
+              className="absolute z-[45] pointer-events-none rounded border border-sky-400 bg-sky-400/15 shadow-[0_0_0_1px_rgba(56,189,248,0.25)]"
+            />
+          )}
+          {/* Playhead line & draggable handle */}
+          <div
+            className="absolute top-0 bottom-0 w-0.5 bg-rose-500 z-[35] pointer-events-none"
+            style={{ left: `${LABEL_COL_PX + currentTimeSec * timelineZoom}px` }}
+          >
+            <div
+              onMouseDown={startPlayheadDrag}
+              title="드래그하여 재생헤드 이동"
+              className="w-5 h-7 -ml-[9px] flex items-start justify-center pointer-events-auto cursor-ew-resize group"
+            >
+              <div className="w-3 h-3 bg-rose-500 group-hover:bg-rose-400 rotate-45 -mt-1 shadow" />
+            </div>
+          </div>
+
+          {/* Active Magnetic Snap Guide Line */}
+          {activeSnapSec !== null && (
+            <div
+              className="absolute top-0 bottom-0 w-0.5 bg-amber-300 z-[36] pointer-events-none shadow-[0_0_8px_rgba(252,211,77,0.95)]"
+              style={{ left: `${LABEL_COL_PX + activeSnapSec * timelineZoom}px` }}
+            />
+          )}
+
+          {/* Ruler */}
+          <div className="h-7 flex border-b border-zinc-800 bg-zinc-950 sticky top-0 z-30">
+            <div
+              onMouseDown={(e) => e.stopPropagation()}
+              className="w-[204px] shrink-0 border-r border-zinc-800 px-2.5 flex items-center text-xs font-semibold text-zinc-500 bg-zinc-950 sticky left-0 z-50"
+            >
+              타임라인
+            </div>
+            <div
+              className="relative flex-1 cursor-ew-resize"
+              onMouseDown={startPlayheadDrag}
+            >
+              {ticks.map((sec) => (
+                <div
+                  key={sec}
+                  style={{ left: `${sec * timelineZoom}px` }}
+                  className="absolute top-0 bottom-0 border-l border-zinc-800 pl-1 text-xs font-mono text-zinc-500 flex items-center"
+                >
+                  {formatTimecode(sec).slice(0, 5)}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* AI 표시제 Dedicated Track */}
+          <div className="h-11 flex border-b border-zinc-800/70">
+            <div
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={() => selectAiDisclosure(true)}
+              className={`w-[204px] shrink-0 border-r border-zinc-800 px-2 flex items-center justify-between gap-1 sticky left-0 z-40 cursor-pointer ${
+                selectedAiDisclosure ? 'bg-emerald-950' : 'bg-zinc-900'
+              }`}
+              title="체크하면 영상에 AI 표시 문구를 표시합니다 (클릭하여 스타일/위치 편집)"
+            >
+              <div className="flex items-center gap-1.5 min-w-0">
+                <input
+                  type="checkbox"
+                  checked={aiDisclosure.enabled}
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    updateAiDisclosure({ enabled: checked });
+                    selectAiDisclosure(true);
+                    if (checked) {
+                      const cur = useAppStore.getState().currentTimeSec;
+                      if (
+                        cur <= aiDisclosure.startSec + 0.1 ||
+                        cur >= aiDisclosure.startSec + aiDisclosure.durationSec - 0.1
+                      ) {
+                        setCurrentTime(
+                          Number(
+                            (
+                              aiDisclosure.startSec + Math.min(0.6, aiDisclosure.durationSec * 0.45)
+                            ).toFixed(2),
+                          ),
+                        );
+                      }
+                    }
+                  }}
+                  className="w-3.5 h-3.5 rounded accent-emerald-500 cursor-pointer shrink-0"
+                />
+                <span className="text-xs font-medium text-emerald-300 truncate">
+                  AI 표시 문구 사용
+                </span>
+              </div>
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (!aiDisclosure.enabled) {
+                    updateAiDisclosure({ enabled: true });
+                  }
+                  selectAiDisclosure(true);
+                  playRange(aiDisclosure.startSec, aiDisclosure.startSec + aiDisclosure.durationSec);
+                }}
+                className="p-1 rounded bg-emerald-600/25 hover:bg-emerald-500/40 border border-emerald-500/40 text-emerald-200 cursor-pointer shrink-0"
+                title="AI 표시제 구간 애니메이션만 미리보기 재생"
+              >
+                <Play className="w-3 h-3" />
+              </button>
+            </div>
+            <div className="relative flex-1 bg-zinc-950/35">
+              {aiDisclosure.enabled ? (
+                <div
+                  data-timeline-item-kind="ai-disclosure"
+                  data-timeline-item-id="ai-disclosure"
+                  onMouseDown={(e) =>
+                    startAiDisclosureDrag(e, 'move', aiDisclosure.startSec, aiDisclosure.durationSec)
+                  }
+                  onContextMenu={(e) =>
+                    openItemContextMenu(e, 'ai-disclosure', 'ai-disclosure', aiDisclosure.text || 'AI 활용 제작')
+                  }
+                  style={{
+                    left: `${aiDisclosure.startSec * timelineZoom}px`,
+                    width: `${Math.max(28, aiDisclosure.durationSec * timelineZoom)}px`,
+                  }}
+                  title="드래그하여 시작 위치 이동 / 좌우 끝을 드래그하여 길이 조절"
+                  className={`absolute top-1 bottom-1 rounded px-2.5 text-xs font-medium flex items-center justify-between cursor-grab active:cursor-grabbing border group ${
+                    selectedAiDisclosure
+                      ? 'bg-emerald-600/50 border-emerald-300 ring-1 ring-emerald-400/60 text-white'
+                      : 'bg-emerald-600/25 border-emerald-500/45 text-emerald-100 hover:border-emerald-300'
+                  }`}
+                >
+                  <div
+                    onMouseDown={(e) =>
+                      startAiDisclosureDrag(e, 'left', aiDisclosure.startSec, aiDisclosure.durationSec)
+                    }
+                    className="z-10 absolute left-0 top-0 bottom-0 w-2 bg-emerald-300/0 hover:bg-emerald-300/80 cursor-ew-resize rounded-l"
+                    title="드래그하여 시작 시간 조절"
+                  />
+                  <span className="truncate pointer-events-none">
+                    {aiDisclosure.text || 'AI 활용 제작'}
+                  </span>
+                  <span className="text-xs text-emerald-200/80 ml-1.5 shrink-0 pointer-events-none">
+                    {aiDisclosure.durationSec.toFixed(1)}s
+                  </span>
+                  <div
+                    onMouseDown={(e) =>
+                      startAiDisclosureDrag(e, 'right', aiDisclosure.startSec, aiDisclosure.durationSec)
+                    }
+                    className="z-10 absolute right-0 top-0 bottom-0 w-2 bg-emerald-300/0 hover:bg-emerald-300/80 cursor-ew-resize rounded-r"
+                    title="드래그하여 표시 길이 조절"
+                  />
+                </div>
+              ) : (
+                <button
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={() => {
+                    updateAiDisclosure({ enabled: true });
+                    selectAiDisclosure(true);
+                    setCurrentTime(
+                      Number(
+                        (
+                          aiDisclosure.startSec + Math.min(0.6, aiDisclosure.durationSec * 0.45)
+                        ).toFixed(2),
+                      ),
+                    );
+                  }}
+                  style={{
+                    left: `${aiDisclosure.startSec * timelineZoom}px`,
+                    width: `${Math.max(150, aiDisclosure.durationSec * timelineZoom)}px`,
+                  }}
+                  className="absolute top-1 bottom-1 rounded px-2.5 text-xs border border-dashed border-emerald-700/60 bg-emerald-950/20 text-emerald-300/75 hover:border-emerald-400 hover:text-emerald-200 truncate text-left cursor-pointer"
+                  title="클릭하거나 왼쪽 'AI 표시 문구' 체크박스를 켜면 활성화됩니다"
+                >
+                  체크 시 "{aiDisclosure.text || 'AI 활용 제작'}" ({aiDisclosure.startSec.toFixed(1)}~
+                  {(aiDisclosure.startSec + aiDisclosure.durationSec).toFixed(1)}초)
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* T2: Free Text Overlays */}
+          <div className="h-10 flex border-b border-zinc-800/70">
+            <div
+              onMouseDown={(e) => e.stopPropagation()}
+              className="w-[204px] shrink-0 border-r border-zinc-800 px-2.5 flex items-center text-xs font-medium text-fuchsia-300 bg-zinc-900 sticky left-0 z-40"
+            >
+              T2 자유 텍스트
+            </div>
+            <div className="relative flex-1 bg-zinc-950/30">
+              {timeline.textOverlays.map((txt) => {
+                const txtDur = Math.max(0.3, txt.endSec - txt.startSec);
+                const txtWidthPx = Math.max(24, txtDur * timelineZoom);
+                const hasFadeIn = Boolean(txt.fadeInSec && txt.fadeInSec > 0);
+                const hasFadeOut = Boolean(txt.fadeOutSec && txt.fadeOutSec > 0);
+                return (
+                <div
+                  key={txt.id}
+                  data-timeline-item-kind="text"
+                  data-timeline-item-id={txt.id}
+                  onMouseDown={(e) =>
+                    startRangeTrackDrag(e, {
+                      mode: 'move',
+                      origStart: txt.startSec,
+                      origEnd: txt.endSec,
+                      minDurationSec: 0.3,
+                      excludeTarget: { kind: 'text', id: txt.id },
+                      onSelect: () => selectText(txt.id),
+                      onUpdate: (nextStart, nextEnd, recordUndo) =>
+                        updateTextOverlay(txt.id, { startSec: nextStart, endSec: nextEnd }, recordUndo),
+                    })
+                  }
+                  onContextMenu={(e) => openItemContextMenu(e, 'text', txt.id, txt.text || '자유 텍스트')}
+                  style={{
+                    left: `${txt.startSec * timelineZoom}px`,
+                    width: `${txtWidthPx}px`,
+                  }}
+                  title="드래그: 이동 · 좌우 끝 클릭: 페이드 인/아웃 · 좌우 끝 드래그: 길이 조절"
+                  className={`absolute top-1 bottom-1 rounded px-2 text-xs font-medium flex items-center cursor-grab active:cursor-grabbing border overflow-hidden ${
+                    selectedTextIds.includes(txt.id) || selectedTextId === txt.id
+                      ? 'bg-fuchsia-600/50 border-fuchsia-300 ring-1 ring-fuchsia-400/60 text-white'
+                      : 'bg-fuchsia-600/25 border-fuchsia-500/40 text-fuchsia-200'
+                  }`}
+                >
+                  {hasFadeIn && (
+                    <div
+                      className="absolute left-0 top-0 bottom-0 bg-fuchsia-200/35 pointer-events-none"
+                      style={{
+                        width: `${Math.min(txtWidthPx * 0.48, Math.max(8, (txt.fadeInSec ?? 0) * timelineZoom))}px`,
+                        clipPath: 'polygon(0 0, 100% 0, 0 100%)',
+                      }}
+                    />
+                  )}
+                  {hasFadeOut && (
+                    <div
+                      className="absolute right-0 top-0 bottom-0 bg-fuchsia-200/35 pointer-events-none"
+                      style={{
+                        width: `${Math.min(txtWidthPx * 0.48, Math.max(8, (txt.fadeOutSec ?? 0) * timelineZoom))}px`,
+                        clipPath: 'polygon(0 0, 100% 0, 100% 100%)',
+                      }}
+                    />
+                  )}
+                  <div
+                    onMouseDown={(e) =>
+                      startRangeTrackDrag(e, {
+                        mode: 'left',
+                        origStart: txt.startSec,
+                        origEnd: txt.endSec,
+                        minDurationSec: 0.3,
+                        excludeTarget: { kind: 'text', id: txt.id },
+                        onSelect: () => selectText(txt.id),
+                        onUpdate: (nextStart, nextEnd, recordUndo) =>
+                          updateTextOverlay(txt.id, { startSec: nextStart, endSec: nextEnd }, recordUndo),
+                        onClickWithoutDrag: () =>
+                          focusFadeSettings('text', txt.id, 'left'),
+                      })
+                    }
+                    title="클릭: 페이드 인 속성 열기 · 드래그: 시작 시간 조절"
+                    className={`z-10 absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize rounded-l ${
+                      hasFadeIn
+                        ? 'bg-fuchsia-300/70 hover:bg-fuchsia-200'
+                        : 'bg-fuchsia-300/0 hover:bg-fuchsia-300/75'
+                    }`}
+                  />
+                  <span className="truncate pointer-events-none">{txt.text}</span>
+                  <div
+                    onMouseDown={(e) =>
+                      startRangeTrackDrag(e, {
+                        mode: 'right',
+                        origStart: txt.startSec,
+                        origEnd: txt.endSec,
+                        minDurationSec: 0.3,
+                        excludeTarget: { kind: 'text', id: txt.id },
+                        onSelect: () => selectText(txt.id),
+                        onUpdate: (nextStart, nextEnd, recordUndo) =>
+                          updateTextOverlay(txt.id, { startSec: nextStart, endSec: nextEnd }, recordUndo),
+                        onClickWithoutDrag: () =>
+                          focusFadeSettings('text', txt.id, 'right'),
+                      })
+                    }
+                    title="클릭: 페이드 아웃 속성 열기 · 드래그: 끝 시간 조절"
+                    className={`z-10 absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize rounded-r ${
+                      hasFadeOut
+                        ? 'bg-fuchsia-300/70 hover:bg-fuchsia-200'
+                        : 'bg-fuchsia-300/0 hover:bg-fuchsia-300/75'
+                    }`}
+                  />
+                </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* T1: Subtitles */}
+          <div className="h-10 flex border-b border-zinc-800/70">
+            <div
+              onMouseDown={(e) => e.stopPropagation()}
+              className="w-[204px] shrink-0 border-r border-zinc-800 px-2.5 flex items-center text-xs font-medium text-amber-300 bg-zinc-900 sticky left-0 z-40"
+            >
+              T1 자동 자막
+            </div>
+            <div className="relative flex-1 bg-zinc-950/30">
+              {timeline.subtitles.map((sub) => {
+                const subDur = Math.max(0.25, sub.endSec - sub.startSec);
+                const subWidthPx = Math.max(20, subDur * timelineZoom);
+                const hasFadeIn = Boolean(sub.fadeInSec && sub.fadeInSec > 0);
+                const hasFadeOut = Boolean(sub.fadeOutSec && sub.fadeOutSec > 0);
+                return (
+                <div
+                  key={sub.id}
+                  data-timeline-item-kind="subtitle"
+                  data-timeline-item-id={sub.id}
+                  onMouseDown={(e) =>
+                    startRangeTrackDrag(e, {
+                      mode: 'move',
+                      origStart: sub.startSec,
+                      origEnd: sub.endSec,
+                      minDurationSec: 0.25,
+                      excludeTarget: { kind: 'subtitle', id: sub.id },
+                      onSelect: () => selectSubtitle(sub.id),
+                      onUpdate: (nextStart, nextEnd, recordUndo) =>
+                        updateSubtitle(sub.id, { startSec: nextStart, endSec: nextEnd }, recordUndo),
+                      onClickWithoutDrag: () => {
+                        selectSubtitle(sub.id, true);
+                      },
+                    })
+                  }
+                  onContextMenu={(e) => openItemContextMenu(e, 'subtitle', sub.id, sub.text || '자막')}
+                  style={{
+                    left: `${sub.startSec * timelineZoom}px`,
+                    width: `${subWidthPx}px`,
+                  }}
+                  title="드래그: 이동 · 좌우 끝 클릭: 페이드 인/아웃 · 좌우 끝 드래그: 길이 조절"
+                  className={`absolute top-1 bottom-1 rounded px-1.5 text-xs flex items-center cursor-grab active:cursor-grabbing border overflow-hidden ${
+                    selectedSubtitleIds.includes(sub.id) || selectedSubtitleId === sub.id
+                      ? 'bg-amber-500/50 border-amber-200 ring-1 ring-amber-300/60 text-white'
+                      : 'bg-amber-500/25 border-amber-500/40 text-amber-100'
+                  }`}
+                >
+                  {hasFadeIn && (
+                    <div
+                      className="absolute left-0 top-0 bottom-0 bg-amber-200/35 pointer-events-none"
+                      style={{
+                        width: `${Math.min(subWidthPx * 0.48, Math.max(8, (sub.fadeInSec ?? 0) * timelineZoom))}px`,
+                        clipPath: 'polygon(0 0, 100% 0, 0 100%)',
+                      }}
+                    />
+                  )}
+                  {hasFadeOut && (
+                    <div
+                      className="absolute right-0 top-0 bottom-0 bg-amber-200/35 pointer-events-none"
+                      style={{
+                        width: `${Math.min(subWidthPx * 0.48, Math.max(8, (sub.fadeOutSec ?? 0) * timelineZoom))}px`,
+                        clipPath: 'polygon(0 0, 100% 0, 100% 100%)',
+                      }}
+                    />
+                  )}
+                  <div
+                    onMouseDown={(e) =>
+                      startRangeTrackDrag(e, {
+                        mode: 'left',
+                        origStart: sub.startSec,
+                        origEnd: sub.endSec,
+                        minDurationSec: 0.25,
+                        excludeTarget: { kind: 'subtitle', id: sub.id },
+                        onSelect: () => selectSubtitle(sub.id),
+                        onUpdate: (nextStart, nextEnd, recordUndo) =>
+                          updateSubtitle(sub.id, { startSec: nextStart, endSec: nextEnd }, recordUndo),
+                        onClickWithoutDrag: () =>
+                          focusFadeSettings('subtitle', sub.id, 'left'),
+                      })
+                    }
+                    title="클릭: 페이드 인 속성 열기 · 드래그: 시작 시간 조절"
+                    className={`z-10 absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize rounded-l ${
+                      hasFadeIn
+                        ? 'bg-amber-300/70 hover:bg-amber-200'
+                        : 'bg-amber-300/0 hover:bg-amber-300/75'
+                    }`}
+                  />
+                  <span className="truncate pointer-events-none">{sub.text}</span>
+                  <div
+                    onMouseDown={(e) =>
+                      startRangeTrackDrag(e, {
+                        mode: 'right',
+                        origStart: sub.startSec,
+                        origEnd: sub.endSec,
+                        minDurationSec: 0.25,
+                        excludeTarget: { kind: 'subtitle', id: sub.id },
+                        onSelect: () => selectSubtitle(sub.id),
+                        onUpdate: (nextStart, nextEnd, recordUndo) =>
+                          updateSubtitle(sub.id, { startSec: nextStart, endSec: nextEnd }, recordUndo),
+                        onClickWithoutDrag: () =>
+                          focusFadeSettings('subtitle', sub.id, 'right'),
+                      })
+                    }
+                    title="클릭: 페이드 아웃 속성 열기 · 드래그: 끝 시간 조절"
+                    className={`z-10 absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize rounded-r ${
+                      hasFadeOut
+                        ? 'bg-amber-300/70 hover:bg-amber-200'
+                        : 'bg-amber-300/0 hover:bg-amber-300/75'
+                    }`}
+                  />
+                </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* V1: Main Video Clips */}
+          <div className="h-16 flex border-b border-zinc-800/70">
+            <div
+              onMouseDown={(e) => e.stopPropagation()}
+              className="w-[204px] shrink-0 border-r border-zinc-800 px-2.5 flex items-center justify-between gap-1 text-xs font-semibold text-sky-300 bg-zinc-900 sticky left-0 z-40"
+            >
+              <span className="whitespace-nowrap">V1 영상 클립</span>
+              <button
+                type="button"
+                onClick={() => setVideoAudioExpanded((v) => !v)}
+                className={`px-1.5 py-0.5 rounded border text-[11px] font-medium flex items-center gap-0.5 cursor-pointer shrink-0 transition ${
+                  videoAudioExpanded
+                    ? 'bg-sky-500/25 border-sky-400/50 text-sky-100'
+                    : 'bg-zinc-800 border-zinc-700 text-zinc-300 hover:text-sky-200'
+                }`}
+                title="영상 클립에 포함된 오디오 파형 트랙 펼치기/접기"
+              >
+                <Volume2 className="w-3 h-3" />
+                <span>오디오</span>
+                <ChevronDown
+                  className={`w-3 h-3 transition-transform ${videoAudioExpanded ? 'rotate-180' : ''}`}
+                />
+              </button>
+            </div>
+            <div className="relative flex-1 bg-zinc-950/40">
+              {windows.map((win, idx) => {
+                const selectionOrder = selectedClipIds.indexOf(win.clip.id);
+                const isSelected = selectionOrder !== -1 || selectedClipId === win.clip.id;
+                const widthPx = Math.max(36, win.effectiveDurationSec * timelineZoom);
+                const leftPx = win.timelineStartSec * timelineZoom;
+                const trans = timeline.transitions[win.clip.id];
+                const linkedScene = win.clip.sceneId
+                  ? project.plan.scenes.find((s) => s.id === win.clip.sceneId)
+                  : undefined;
+                const thumbWidthClass = project.format === 'shorts' ? 'w-8' : 'w-14';
+                const inMultiMove =
+                  totalSelectedCount >= 2 && selectedClipIds.includes(win.clip.id);
+
+                return (
+                  <React.Fragment key={win.clip.id}>
+                    <div
+                      draggable={!inMultiMove}
+                      data-timeline-item-kind="video"
+                      data-timeline-item-id={win.clip.id}
+                      onMouseDown={(e) => {
+                        if (isMovableMultiSelected('video', win.clip.id)) {
+                          startMultiItemMoveDrag(
+                            e,
+                            win.timelineStartSec,
+                            win.effectiveDurationSec,
+                            () => selectClip(win.clip.id),
+                          );
+                          return;
+                        }
+                        e.stopPropagation();
+                      }}
+                      onDragStart={() => setDraggedClipIndex(idx)}
+                      onDragOver={(e) => e.preventDefault()}
+                      onDrop={() => {
+                        if (draggedClipIndex !== null && draggedClipIndex !== idx) {
+                          const draggedClip = windows[draggedClipIndex]?.clip;
+                          if (
+                            draggedClip &&
+                            selectedClipIds.length >= 2 &&
+                            selectedClipIds.includes(draggedClip.id)
+                          ) {
+                            reorderSelectedClips(idx);
+                          } else {
+                            reorderClips(draggedClipIndex, idx);
+                          }
+                        }
+                        setDraggedClipIndex(null);
+                      }}
+                      onClick={(e) => {
+                        if (e.metaKey || e.ctrlKey) {
+                          toggleClipSelection(win.clip.id);
+                          return;
+                        }
+                        if (e.shiftKey) {
+                          selectClipPairRange(win.clip.id);
+                          return;
+                        }
+                        selectClip(win.clip.id);
+                      }}
+                      onContextMenu={(e) => openItemContextMenu(e, 'video', win.clip.id, win.clip.name)}
+                      style={{ left: `${leftPx}px`, width: `${widthPx}px` }}
+                      className={`absolute top-1.5 bottom-1.5 rounded-lg border overflow-hidden cursor-pointer flex items-center gap-2 pl-2 pr-2.5 group ${
+                        isSelected
+                          ? selectedClipIds.length >= 2 && selectionOrder !== -1
+                            ? 'bg-indigo-600/45 border-indigo-300 ring-2 ring-indigo-400/70 text-white'
+                            : 'bg-sky-600/40 border-sky-300 ring-1 ring-sky-400/50 text-white'
+                          : 'bg-sky-900/40 border-sky-700/60 text-sky-100 hover:border-sky-400'
+                      }`}
+                    >
+                      {selectedClipIds.length >= 2 && selectionOrder !== -1 && (
+                        <span className="z-20 w-5 h-5 shrink-0 rounded-full bg-indigo-500 text-white text-xs font-bold flex items-center justify-center shadow">
+                          {selectionOrder + 1}
+                        </span>
+                      )}
+                      {/* Video Fade In / Out corner wedges */}
+                      {Boolean(win.clip.fadeInSec && win.clip.fadeInSec > 0) && (
+                        <div
+                          className="absolute left-0 top-0 bottom-0 bg-sky-200/35 pointer-events-none z-[5]"
+                          style={{
+                            width: `${Math.min(widthPx * 0.48, Math.max(10, (win.clip.fadeInSec ?? 0) * timelineZoom))}px`,
+                            clipPath: 'polygon(0 0, 100% 0, 0 100%)',
+                          }}
+                        />
+                      )}
+                      {Boolean(win.clip.fadeOutSec && win.clip.fadeOutSec > 0) && (
+                        <div
+                          className="absolute right-0 top-0 bottom-0 bg-sky-200/35 pointer-events-none z-[5]"
+                          style={{
+                            width: `${Math.min(widthPx * 0.48, Math.max(10, (win.clip.fadeOutSec ?? 0) * timelineZoom))}px`,
+                            clipPath: 'polygon(0 0, 100% 0, 100% 100%)',
+                          }}
+                        />
+                      )}
+                      {/* Left trim & fade-in handle */}
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        onMouseDown={(e) =>
+                          startTrimDrag(
+                            e,
+                            win.clip.id,
+                            'left',
+                            win.timelineStartSec,
+                            win.clip.trimStartSec,
+                            win.clip.trimEndSec,
+                            win.clip.sourceDurationSec,
+                            win.clip.speed || 1,
+                            () =>
+                              focusFadeSettings('video', win.clip.id, 'left'),
+                          )
+                        }
+                        className={`z-10 absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize ${
+                          win.clip.fadeInSec && win.clip.fadeInSec > 0
+                            ? 'bg-sky-300/70 hover:bg-sky-200'
+                            : 'bg-sky-300/0 hover:bg-sky-300/70'
+                        }`}
+                        title="클릭: 페이드 인 속성 열기 · 드래그: 시작점 자르기"
+                      />
+                      {widthPx >= 56 && (
+                        <div
+                          className={`${thumbWidthClass} h-11 shrink-0 rounded overflow-hidden border border-white/15 bg-black/60`}
+                        >
+                          <ClipThumbnail
+                            filePath={win.clip.filePath}
+                            trimStartSec={win.clip.trimStartSec}
+                            fallbackImagePath={linkedScene?.imagePath}
+                            alt={win.clip.name}
+                          />
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-semibold truncate">{win.clip.name}</div>
+                        <div className="text-xs text-sky-200/70">
+                          {win.effectiveDurationSec.toFixed(1)}s • {win.clip.speed}x
+                        </div>
+                      </div>
+                      {/* Right trim & fade-out handle */}
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        onMouseDown={(e) =>
+                          startTrimDrag(
+                            e,
+                            win.clip.id,
+                            'right',
+                            win.timelineStartSec,
+                            win.clip.trimStartSec,
+                            win.clip.trimEndSec,
+                            win.clip.sourceDurationSec,
+                            win.clip.speed || 1,
+                            () =>
+                              focusFadeSettings('video', win.clip.id, 'right'),
+                          )
+                        }
+                        className={`z-10 absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize ${
+                          win.clip.fadeOutSec && win.clip.fadeOutSec > 0
+                            ? 'bg-sky-300/70 hover:bg-sky-200'
+                            : 'bg-sky-300/0 hover:bg-sky-300/70'
+                        }`}
+                        title="클릭: 페이드 아웃 속성 열기 · 드래그: 끝점 자르기"
+                      />
+                    </div>
+
+                    {/* Transition & AI bridge badge between clips */}
+                    {idx < windows.length - 1 && (
+                      <button
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          focusClipBridge(win.clip.id);
+                        }}
+                        style={{ left: `${leftPx + widthPx - 12}px` }}
+                        title="클립 연결 설정 / Google Flow AI 연결 영상 만들기"
+                        className={`absolute top-1/2 -translate-y-1/2 z-20 w-6 h-6 rounded-full flex items-center justify-center border text-xs cursor-pointer transition ${
+                          bridgeFocusRequest?.leftClipId === win.clip.id
+                            ? 'bg-amber-500 border-white text-white shadow ring-2 ring-amber-400/60'
+                            : trans && trans.type !== 'none'
+                              ? 'bg-indigo-500 border-white text-white shadow'
+                              : 'bg-zinc-800 border-zinc-500 text-zinc-200 hover:bg-indigo-600 hover:border-white hover:text-white'
+                        }`}
+                      >
+                        {trans && trans.type !== 'none' ? (
+                          <Sparkles className="w-3 h-3" />
+                        ) : (
+                          <ArrowLeftRight className="w-3 h-3" />
+                        )}
+                      </button>
+                    )}
+                  </React.Fragment>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* A1: Embedded Video Audio (expandable) */}
+          {videoAudioExpanded && (
+            <div
+              style={{ height: `${audioTrackHeights.a1}px` }}
+              className="flex border-b border-zinc-800/70 relative"
+            >
+              <div
+                onMouseDown={(e) => e.stopPropagation()}
+                className="w-[204px] shrink-0 border-r border-zinc-800 px-2.5 flex items-center justify-between gap-1 text-xs font-medium text-sky-300 bg-zinc-900 sticky left-0 z-40"
+              >
+                <span className="truncate">A1 영상 오디오</span>
+                <button
+                  type="button"
+                  onClick={() => toggleAudioTrackExpand('a1')}
+                  className="px-1.5 py-0.5 rounded bg-sky-500/15 hover:bg-sky-500/30 border border-sky-500/30 text-[11px] text-sky-200 cursor-pointer shrink-0"
+                  title="오디오 트랙 높이 확장/축소 (아래 경계선 드래그로도 조절 가능)"
+                >
+                  {audioTrackHeights.a1 > 80 ? '축소' : '확장'}
+                </button>
+              </div>
+              <div className="relative flex-1 bg-zinc-950/35">
+                {windows.map((win) => {
+                  const widthPx = Math.max(36, win.effectiveDurationSec * timelineZoom);
+                  const leftPx = win.timelineStartSec * timelineZoom;
+                  const isSelected =
+                    selectedClipIds.includes(win.clip.id) || selectedClipId === win.clip.id;
+                  const isMuted = win.clip.muted || !win.clip.hasAudio;
+                  return (
+                    <div
+                      key={`va_${win.clip.id}`}
+                      onMouseDown={(e) => {
+                        e.stopPropagation();
+                        selectClip(win.clip.id);
+                      }}
+                      style={{ left: `${leftPx}px`, width: `${widthPx}px` }}
+                      title={`${win.clip.name} 오디오 (${isMuted ? '음소거/오디오 없음' : `볼륨 ${Math.round(win.clip.volume * 100)}%`})`}
+                      className={`absolute top-1 bottom-1 rounded overflow-hidden cursor-pointer border ${
+                        isSelected
+                          ? 'bg-sky-950/70 border-sky-300 ring-1 ring-sky-400/50 text-white'
+                          : 'bg-sky-950/45 border-sky-700/50 text-sky-200 hover:border-sky-400'
+                      }`}
+                    >
+                      <AudioWaveform
+                        filePath={win.clip.filePath}
+                        sourceDurationSec={win.clip.sourceDurationSec}
+                        trimStartSec={win.clip.trimStartSec}
+                        trimEndSec={win.clip.trimEndSec}
+                        color="#38bdf8"
+                        muted={isMuted}
+                        volume={win.clip.volume}
+                      />
+                      <div className="relative z-10 px-2 py-0.5 flex items-center justify-between gap-1 text-[11px] pointer-events-none drop-shadow">
+                        <span className="truncate font-medium">{win.clip.name}</span>
+                        {isMuted && <VolumeX className="w-3 h-3 text-zinc-400 shrink-0" />}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              <div
+                onMouseDown={(e) => startAudioTrackResize(e, 'a1')}
+                title="드래그하여 영상 오디오 트랙 높이 조절"
+                className="absolute left-0 right-0 bottom-0 h-1.5 cursor-ns-resize z-40 hover:bg-sky-400/40"
+              />
+            </div>
+          )}
+
+          {/* A2: TTS / Voiceover */}
+          <div
+            style={{ height: `${audioTrackHeights.a2}px` }}
+            className="flex border-b border-zinc-800/70 relative"
+          >
+            <div
+              onMouseDown={(e) => e.stopPropagation()}
+              className="w-[204px] shrink-0 border-r border-zinc-800 px-2 flex items-center justify-between gap-1 text-xs font-medium text-violet-300 bg-zinc-900 sticky left-0 z-40"
+            >
+              <span className="truncate">A2 TTS</span>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => toggleAudioTrackExpand('a2')}
+                  className="px-1 py-0.5 rounded bg-violet-500/15 hover:bg-violet-500/30 border border-violet-500/30 text-[11px] text-violet-200 cursor-pointer"
+                  title="TTS 트랙 높이 확장/축소 (아래 경계선 드래그로도 조절 가능)"
+                >
+                  {audioTrackHeights.a2 > 80 ? '축소' : '확장'}
+                </button>
+                <button
+                  type="button"
+                  disabled={ttsGenerating}
+                  onClick={() => void handleGenerateMissingTts()}
+                  className="px-1.5 py-0.5 rounded bg-violet-500/15 hover:bg-violet-500/30 disabled:opacity-40 border border-violet-500/30 text-[11px] text-violet-200 flex items-center gap-1 cursor-pointer shrink-0"
+                  title="미생성 장면 내레이션 TTS를 생성해 타임라인에 배치"
+                >
+                  {ttsGenerating ? <Loader2 className="w-3 h-3 animate-spin" /> : null}
+                  + TTS
+                </button>
+              </div>
+            </div>
+            <div className="relative flex-1 bg-zinc-950/30">
+              {timeline.audioClips
+                .filter((a) => a.track !== 'bgm')
+                .map((ac) => {
+                  const dur = Math.max(0.2, ac.trimEndSec - ac.trimStartSec);
+                  return (
+                    <div
+                      key={ac.id}
+                      data-timeline-item-kind="audio"
+                      data-timeline-item-id={ac.id}
+                      onMouseDown={(e) => startAudioMoveDrag(e, ac.id, ac.startSec, dur)}
+                      onContextMenu={(e) => openItemContextMenu(e, 'audio', ac.id, ac.name)}
+                      style={{
+                        left: `${ac.startSec * timelineZoom}px`,
+                        width: `${Math.max(24, dur * timelineZoom)}px`,
+                      }}
+                      title="드래그하여 내레이션 위치 이동 (재생헤드에 스냅)"
+                      className={`absolute top-1 bottom-1 rounded overflow-hidden cursor-grab active:cursor-grabbing border ${
+                        selectedAudioIds.includes(ac.id) || selectedAudioId === ac.id
+                          ? 'bg-violet-950/75 border-violet-300 ring-1 ring-violet-400/60 text-white'
+                          : 'bg-violet-950/45 border-violet-500/40 text-violet-200'
+                      }`}
+                    >
+                      <AudioWaveform
+                        filePath={ac.filePath}
+                        sourceDurationSec={ac.sourceDurationSec}
+                        trimStartSec={ac.trimStartSec}
+                        trimEndSec={ac.trimEndSec}
+                        color="#c4b5fd"
+                        volume={ac.volume}
+                      />
+                      <div className="relative z-10 px-2 py-0.5 text-xs truncate pointer-events-none drop-shadow">
+                        {ac.name}
+                      </div>
+                    </div>
+                  );
+                })}
+            </div>
+            <div
+              onMouseDown={(e) => startAudioTrackResize(e, 'a2')}
+              title="드래그하여 TTS 트랙 높이 조절"
+              className="absolute left-0 right-0 bottom-0 h-1.5 cursor-ns-resize z-40 hover:bg-violet-400/40"
+            />
+          </div>
+
+          {/* A3: BGM */}
+          <div
+            style={{ height: `${audioTrackHeights.a3}px` }}
+            className="flex relative"
+          >
+            <div
+              onMouseDown={(e) => e.stopPropagation()}
+              className="w-[204px] shrink-0 border-r border-zinc-800 px-2 flex items-center justify-between gap-1 text-xs font-medium text-emerald-300 bg-zinc-900 sticky left-0 z-40"
+            >
+              <span className="truncate">A3 배경음악</span>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => toggleAudioTrackExpand('a3')}
+                  className="px-1 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/30 border border-emerald-500/30 text-[11px] text-emerald-200 cursor-pointer"
+                  title="배경음악 트랙 높이 확장/축소 (아래 경계선 드래그로도 조절 가능)"
+                >
+                  {audioTrackHeights.a3 > 80 ? '축소' : '확장'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBgmModalOpen(true)}
+                  className="px-1.5 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/30 border border-emerald-500/30 text-[11px] text-emerald-200 cursor-pointer shrink-0"
+                  title="AI로 배경음악 생성"
+                >
+                  + AI
+                </button>
+              </div>
+            </div>
+            <div className="relative flex-1 bg-zinc-950/30">
+              {timeline.audioClips
+                .filter((a) => a.track === 'bgm')
+                .map((ac) => {
+                  const visDur = getAudioClipTimelineDuration(
+                    ac,
+                    Math.max(10, computeTotalTimelineDuration(timeline) - ac.startSec),
+                  );
+                  return (
+                    <div
+                      key={ac.id}
+                      data-timeline-item-kind="audio"
+                      data-timeline-item-id={ac.id}
+                      onMouseDown={(e) => startAudioMoveDrag(e, ac.id, ac.startSec, visDur)}
+                      onContextMenu={(e) => openItemContextMenu(e, 'audio', ac.id, ac.name)}
+                      style={{
+                        left: `${ac.startSec * timelineZoom}px`,
+                        width: `${Math.max(36, visDur * timelineZoom)}px`,
+                      }}
+                      title="드래그하여 배경음악 시작 위치 이동 (앞/뒤 끝 드래그로 길이 조절)"
+                      className={`group absolute top-1.5 bottom-1.5 rounded overflow-hidden cursor-grab active:cursor-grabbing border ${
+                        selectedAudioIds.includes(ac.id) || selectedAudioId === ac.id
+                          ? 'bg-emerald-950/75 border-emerald-300 ring-1 ring-emerald-400/60 text-white'
+                          : 'bg-emerald-950/45 border-emerald-500/40 text-emerald-200'
+                      }`}
+                    >
+                      <div
+                        onMouseDown={(e) => startBgmResizeDrag(e, ac, 'left', visDur)}
+                        title="드래그하여 배경음악 앞부분 길이 조절"
+                        className="z-20 absolute left-0 top-0 bottom-0 w-2.5 cursor-ew-resize rounded-l bg-emerald-300/0 hover:bg-emerald-300/75"
+                      />
+                      <AudioWaveform
+                        filePath={ac.filePath}
+                        sourceDurationSec={ac.sourceDurationSec}
+                        trimStartSec={ac.trimStartSec}
+                        trimEndSec={ac.trimEndSec}
+                        color="#6ee7b7"
+                        loop={ac.loop}
+                        displayDurationSec={visDur}
+                        volume={ac.volume}
+                      />
+                      <div className="relative z-10 px-2.5 py-0.5 text-xs truncate flex items-center justify-between pointer-events-none drop-shadow">
+                        <span className="truncate">
+                          ♫ {ac.name} {ac.loop ? '(반복)' : ''}
+                        </span>
+                        <span className="text-xs opacity-75 ml-2 shrink-0">
+                          {visDur.toFixed(1)}s · 볼륨 {Math.round(ac.volume * 100)}%
+                        </span>
+                      </div>
+                      <div
+                        onMouseDown={(e) => startBgmResizeDrag(e, ac, 'right', visDur)}
+                        title="드래그하여 배경음악 뒷부분 길이 조절"
+                        className="z-20 absolute right-0 top-0 bottom-0 w-2.5 cursor-ew-resize rounded-r bg-emerald-300/0 hover:bg-emerald-300/75"
+                      />
+                    </div>
+                  );
+                })}
+            </div>
+            <div
+              onMouseDown={(e) => startAudioTrackResize(e, 'a3')}
+              title="드래그하여 배경음악 트랙 높이 조절"
+              className="absolute left-0 right-0 bottom-0 h-1.5 cursor-ns-resize z-40 hover:bg-emerald-400/40"
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Timeline Item Context Menu */}
+      {contextMenu && (
+        <div
+          ref={contextMenuRef}
+          style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
+          className="fixed z-50 w-52 rounded-xl bg-zinc-900 border border-zinc-700 shadow-2xl py-1.5 text-xs text-zinc-200"
+        >
+          <div className="px-3 py-1 text-xs text-zinc-400 truncate border-b border-zinc-800 mb-1">
+            {contextMenu.kind === 'video' &&
+            selectedClipIds.length === 2 &&
+            selectedClipIds.includes(contextMenu.id)
+              ? '선택한 영상 클립 2개'
+              : deletableSelectedCount > 1
+                ? `선택한 소스 ${deletableSelectedCount}개`
+                : contextMenu.label}
+          </div>
+          {contextMenu.kind === 'video' &&
+            selectedClipIds.length === 2 &&
+            selectedClipIds.includes(contextMenu.id) && (
+              <button
+                onClick={() => {
+                  setContextMenu(null);
+                  void handleSmoothConnectSelected();
+                }}
+                className="w-full px-3 py-1.5 text-left flex items-center gap-2 text-indigo-300 hover:bg-indigo-500/20 cursor-pointer font-medium"
+              >
+                <Wand2 className="w-3.5 h-3.5" />
+                <span>자연스럽게 연결하기</span>
+              </button>
+            )}
+          {contextMenu.kind === 'video' && (
+            <button
+              onClick={() => {
+                duplicateSelectedClip();
+                setContextMenu(null);
+              }}
+              className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-zinc-800 cursor-pointer"
+            >
+              <Copy className="w-3.5 h-3.5 text-zinc-300" />
+              <span>클립 복제</span>
+            </button>
+          )}
+          {(contextMenu.kind === 'video' ||
+            contextMenu.kind === 'subtitle' ||
+            contextMenu.kind === 'text') &&
+            (() => {
+              const targetItem =
+                contextMenu.kind === 'video'
+                  ? timeline.videoClips.find((c) => c.id === contextMenu.id)
+                  : contextMenu.kind === 'subtitle'
+                    ? timeline.subtitles.find((s) => s.id === contextMenu.id)
+                    : timeline.textOverlays.find((t) => t.id === contextMenu.id);
+              const hasIn = Boolean(targetItem?.fadeInSec && targetItem.fadeInSec > 0);
+              const hasOut = Boolean(targetItem?.fadeOutSec && targetItem.fadeOutSec > 0);
+              const toggleEdge = (edge: 'left' | 'right', curFade: number | undefined) => {
+                if (contextMenu.kind === 'video') {
+                  toggleVideoFade(contextMenu.id, edge, curFade);
+                } else if (contextMenu.kind === 'subtitle') {
+                  toggleSubtitleFade(contextMenu.id, edge, curFade);
+                } else {
+                  toggleTextFade(contextMenu.id, edge, curFade);
+                }
+                setContextMenu(null);
+              };
+              return (
+                <>
+                  <button
+                    onClick={() => toggleEdge('left', targetItem?.fadeInSec)}
+                    className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-zinc-800 cursor-pointer text-sky-200"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-sky-400" />
+                    <span>{hasIn ? '페이드 인 해제' : '페이드 인 적용 (1초)'}</span>
+                  </button>
+                  <button
+                    onClick={() => toggleEdge('right', targetItem?.fadeOutSec)}
+                    className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-zinc-800 cursor-pointer text-sky-200"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-sky-400" />
+                    <span>{hasOut ? '페이드 아웃 해제' : '페이드 아웃 적용 (1초)'}</span>
+                  </button>
+                </>
+              );
+            })()}
+          {contextMenu.kind === 'ai-disclosure' ? (
+            <button
+              onClick={() => {
+                updateAiDisclosure({ enabled: false });
+                setContextMenu(null);
+              }}
+              className="w-full px-3 py-1.5 text-left flex items-center justify-between gap-2 text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+            >
+              <span className="flex items-center gap-2">
+                <ShieldAlert className="w-3.5 h-3.5" />
+                <span>AI 표시 문구 끄기</span>
+              </span>
+            </button>
+          ) : (
+            <button
+              onClick={() => {
+                if (deletableSelectedCount > 1) {
+                  deleteSelectedTimelineItems();
+                } else if (contextMenu.kind === 'video') {
+                  deleteSelectedClip();
+                } else if (contextMenu.kind === 'audio') {
+                  deleteAudioClip(contextMenu.id);
+                } else if (contextMenu.kind === 'subtitle') {
+                  deleteSubtitle(contextMenu.id);
+                } else if (contextMenu.kind === 'text') {
+                  deleteTextOverlay(contextMenu.id);
+                }
+                setContextMenu(null);
+              }}
+              className="w-full px-3 py-1.5 text-left flex items-center justify-between gap-2 text-red-300 hover:bg-red-500/20 cursor-pointer"
+            >
+              <span className="flex items-center gap-2">
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>
+                  {deletableSelectedCount > 1 ? `선택한 ${deletableSelectedCount}개 삭제` : '삭제'}
+                </span>
+              </span>
+              <span className="text-xs text-zinc-500">Del</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      <BgmGeneratorModal open={bgmModalOpen} onClose={() => setBgmModalOpen(false)} />
+    </div>
+  );
+};

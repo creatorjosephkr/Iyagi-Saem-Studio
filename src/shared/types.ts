@@ -1,0 +1,472 @@
+export type VideoFormat = 'shorts' | 'longform';
+
+export type WorkflowStep = 'planner' | 'generator' | 'editor' | 'thumbnail' | 'upload';
+
+export type ThemeMode = 'dark' | 'light';
+
+export interface UpdateInfo {
+  hasUpdate: boolean;
+  currentVersion: string;
+  latestVersion: string;
+  releaseName: string;
+  releaseNotes: string;
+  releaseUrl: string;
+  publishedAt?: string;
+}
+
+export type WebAiProvider = 'chatgpt' | 'gemini-web' | 'google-flow';
+
+export type PlanProvider = 'browser-gemini' | 'browser-chatgpt' | 'gemini-api';
+
+export type ImageGenerationProvider =
+  | 'browser-gemini'
+  | 'browser-chatgpt'
+  | 'browser-flow'
+  | 'gemini-api';
+
+export type VideoGenerationProvider = 'browser-flow' | 'browser-gemini' | 'ken-burns-local';
+
+export type AssetStatus = 'pending' | 'running' | 'completed' | 'failed';
+
+export type TransitionType =
+  | 'none'
+  | 'fade'
+  | 'fadeblack'
+  | 'fadewhite'
+  | 'slideleft'
+  | 'slideright'
+  | 'wipeleft'
+  | 'zoomin'
+  | 'dissolve';
+
+export type SubtitlePresetId =
+  | 'shorts-karaoke'
+  | 'classic-youtube'
+  | 'variety-korean'
+  | 'cinematic'
+  | 'pill-box';
+
+export type TextAnimation = 'none' | 'fade' | 'pop' | 'slide-up';
+
+export interface CharacterSheet {
+  id: string;
+  name: string;
+  description: string;
+  visualPrompt: string;
+  assetPath?: string;
+  status: AssetStatus;
+  error?: string;
+}
+
+export interface ScenePlan {
+  id: string;
+  index: number;
+  title: string;
+  narration: string;
+  cameraMovement: string;
+  durationSec: number;
+  characterIds: string[];
+  imagePrompt: string;
+  videoPrompt: string;
+  bgmMood: string;
+  imagePath?: string;
+  clipPath?: string;
+  ttsAudioPath?: string;
+  ttsDurationSec?: number;
+  imageStatus: AssetStatus;
+  videoStatus: AssetStatus;
+  error?: string;
+}
+
+export interface ContentPlan {
+  topic: string;
+  format: VideoFormat;
+  targetDurationSec: number;
+  targetSceneCount?: number;
+  tone: string;
+  artStyle: string;
+  titleCandidates: string[];
+  selectedTitle: string;
+  hook: string;
+  summary: string;
+  characters: CharacterSheet[];
+  scenes: ScenePlan[];
+  thumbnailPlan: {
+    copyText: string;
+    subText: string;
+    visualPrompt: string;
+  };
+  youtubeMeta: {
+    title: string;
+    description: string;
+    tags: string[];
+    categoryId: string;
+  };
+}
+
+export interface VideoClip {
+  id: string;
+  sceneId?: string;
+  name: string;
+  filePath: string;
+  sourceDurationSec: number;
+  startSec?: number;
+  trimStartSec: number;
+  trimEndSec: number;
+  speed: number; // 0.5 ~ 2.0
+  volume: number; // 0 ~ 2.0
+  muted: boolean;
+  hasAudio: boolean;
+  fadeInSec?: number;
+  fadeOutSec?: number;
+}
+
+export interface TransitionItem {
+  id: string;
+  afterClipId: string;
+  type: TransitionType;
+  durationSec: number; // 0.2 ~ 1.5
+}
+
+export type AudioTrackType = 'tts' | 'bgm' | 'sfx';
+
+export interface AudioClip {
+  id: string;
+  track: AudioTrackType;
+  sceneId?: string;
+  name: string;
+  filePath: string;
+  sourceDurationSec: number;
+  startSec: number;
+  trimStartSec: number;
+  trimEndSec: number;
+  durationSec?: number; // explicit timeline playback duration (used when loop is true)
+  volume: number; // 0 ~ 2.0
+  fadeInSec: number;
+  fadeOutSec: number;
+  loop: boolean;
+}
+
+export interface SubtitleWord {
+  word: string;
+  startSec: number;
+  endSec: number;
+}
+
+export interface SubtitleStyleOverride {
+  fontSize?: number;
+  fontFamily?: string;
+  textColor?: string;
+  highlightColor?: string;
+  strokeColor?: string;
+  strokeWidth?: number;
+  strokeStyle?: ThumbnailStrokeStyle;
+  bgColor?: string;
+  bgOpacity?: number; // 0 ~ 100
+  bgRadius?: number; // 0 ~ 60
+  yPercent?: number; // 0 ~ 100
+}
+
+export interface SubtitleSegment {
+  id: string;
+  startSec: number;
+  endSec: number;
+  text: string;
+  words: SubtitleWord[];
+  presetId: SubtitlePresetId;
+  styleOverride?: SubtitleStyleOverride;
+  fadeInSec?: number;
+  fadeOutSec?: number;
+}
+
+export type TextBorderStyle = 'solid' | 'dashed' | 'dotted' | 'double';
+
+export interface TextOverlay {
+  id: string;
+  text: string;
+  startSec: number;
+  endSec: number;
+  xPercent: number; // 0 ~ 100 (center anchor)
+  yPercent: number; // 0 ~ 100 (center anchor)
+  maxWidthPercent: number; // 20 ~ 95
+  fontSize: number; // scaled on 1080 base width
+  fontFamily: string;
+  color: string;
+  bgColor: string;
+  bgEnabled?: boolean;
+  bgPaddingX?: number; // horizontal padding on 1080 base (default 24)
+  bgPaddingY?: number; // vertical padding on 1080 base (default 14)
+  bgRadius?: number; // corner radius on 1080 base (default 14)
+  strokeEnabled?: boolean;
+  strokeColor: string;
+  strokeWidth: number;
+  borderEnabled?: boolean;
+  borderColor?: string;
+  borderWidth?: number;
+  borderStyle?: TextBorderStyle;
+  rotation: number; // degrees
+  animation: TextAnimation;
+  bold: boolean;
+  align: 'left' | 'center' | 'right';
+  fadeInSec?: number;
+  fadeOutSec?: number;
+}
+
+export interface AudioMixSettings {
+  clipMasterVolume: number; // 0 ~ 2.0
+  ttsMasterVolume: number; // 0 ~ 2.0
+  bgmMasterVolume: number; // 0 ~ 2.0
+  autoDucking: boolean;
+  duckingAmountDb: number; // e.g. -12
+}
+
+export type AiDisclosureAnimation =
+  | 'none'
+  | 'fade'
+  | 'slide-vertical'
+  | 'zoom'
+  | 'slide-horizontal';
+
+export interface AiDisclosureConfig {
+  enabled: boolean;
+  text: string;
+  startSec: number;
+  durationSec: number;
+  xPercent: number; // 0 ~ 100 (center anchor)
+  yPercent: number; // 0 ~ 100 (center anchor)
+  fontSize: number; // base px (default 35)
+  fontFamily?: string;
+  color: string; // default '#FFFFFF'
+  bgColor: string; // default 'rgba(0,0,0,0.55)'
+  bold?: boolean;
+  animation?: AiDisclosureAnimation;
+  animationDurationSec?: number; // per-side enter/exit duration (default 0.45s)
+}
+
+export interface TimelineState {
+  fps: number;
+  videoClips: VideoClip[];
+  transitions: Record<string, TransitionItem>; // keyed by afterClipId
+  audioClips: AudioClip[];
+  subtitles: SubtitleSegment[];
+  defaultSubtitlePreset: SubtitlePresetId;
+  defaultSubtitleFontFamily?: string;
+  defaultSubtitleStyle?: SubtitleStyleOverride;
+  textOverlays: TextOverlay[];
+  aiDisclosure?: AiDisclosureConfig;
+  audioMix: AudioMixSettings;
+}
+
+export type ThumbnailScaleProgression = 'none' | 'grow' | 'shrink';
+export type ThumbnailStrokeStyle = 'solid' | 'double' | 'neon' | 'shadow3d';
+
+export interface ThumbnailTextLayer {
+  id: string;
+  text: string;
+  xPercent: number;
+  yPercent: number;
+  fontSize: number;
+  color: string;
+  strokeColor: string;
+  strokeWidth: number;
+  strokeStyle?: ThumbnailStrokeStyle;
+  shadowEnabled?: boolean;
+  shadowColor?: string;
+  shadowOpacity?: number; // 0 ~ 100
+  shadowBlur?: number; // 0 ~ 60
+  shadowOffsetX?: number; // -40 ~ 40
+  shadowOffsetY?: number; // -40 ~ 40
+  bgColor: string;
+  bgOpacity?: number; // 0 ~ 100
+  bgRadius?: number; // 0 ~ 60
+  fontFamily?: string;
+  rotation: number;
+  italicDeg?: number; // -25 ~ 25 character slant (italic style)
+  scaleProgression?: ThumbnailScaleProgression;
+  scaleStepPercent?: number; // 0 ~ 100 intensity
+  align?: 'left' | 'center' | 'right';
+  bold: boolean;
+}
+
+export interface ThumbnailProject {
+  format: VideoFormat;
+  baseImagePath?: string;
+  brightness: number; // 50 ~ 150
+  contrast: number; // 50 ~ 150
+  saturation: number; // 50 ~ 150
+  layers: ThumbnailTextLayer[];
+  outputPath?: string;
+}
+
+export interface YouTubeUploadConfig {
+  title: string;
+  description: string;
+  tags: string[];
+  categoryId: string;
+  privacyStatus: 'private' | 'unlisted' | 'public';
+  scheduledAt?: string;
+  madeForKids: boolean;
+  autoAppendShortsTag: boolean;
+  thumbnailPath?: string;
+  lastUploadedVideoId?: string;
+  lastUploadedUrl?: string;
+  lastStudioUrl?: string;
+  lastChannelUrl?: string;
+}
+
+export interface ProjectData {
+  id: string;
+  name: string;
+  format: VideoFormat;
+  createdAt: string;
+  updatedAt: string;
+  currentStep: WorkflowStep;
+  plan: ContentPlan;
+  timeline: TimelineState;
+  thumbnail: ThumbnailProject;
+  upload: YouTubeUploadConfig;
+  exportedVideoPath?: string;
+  flowTaskSpaceId?: number | null;
+  flowProjectUrl?: string;
+  providerTaskSpaceIds?: Partial<Record<WebAiProvider, number>>;
+}
+
+export interface ProjectSummary {
+  id: string;
+  name: string;
+  format: VideoFormat;
+  updatedAt: string;
+  sceneCount: number;
+  hasExportedVideo: boolean;
+}
+
+export type FlowImageModel =
+  | 'Nano Banana 3'
+  | 'Nano Banana 2.1'
+  | 'Nano Banana Pro'
+  | 'Nano Banana 2 Lite';
+export type FlowVideoModel = 'Omni 1.2 Flash' | 'Veo 3.1 - Lite';
+export type FlowVideoResolution = '360p' | '720p';
+export type BgmProvider = 'sa3-local' | 'gemini-lyria';
+export type Sa3ModelVariant = 'medium' | 'small-music' | 'small-sfx';
+
+export interface FlowGenerationConfig {
+  imageModel: FlowImageModel;
+  videoModel: FlowVideoModel;
+  videoResolution: FlowVideoResolution;
+  videoDurationSec?: number;
+  outputCount: 1 | 2 | 3 | 4;
+}
+
+export interface FlowSelectorConfig {
+  url: string;
+  newProjectButton: string;
+  promptTextarea: string;
+  generateButton: string;
+  uploadInput: string;
+  imageModeTab: string;
+  videoModeTab: string;
+  ingredientsModeTab: string;
+  downloadButton: string;
+}
+
+export interface CustomArtStyle {
+  id: string;
+  name: string;
+  description: string;
+  accentGradient: string;
+  prompt: string;
+  previewScenePrompt: string;
+}
+
+export interface AppSettings {
+  hasGeminiApiKey: boolean;
+  maskedGeminiApiKey: string;
+  planProvider: PlanProvider;
+  imageProvider: ImageGenerationProvider;
+  videoProvider: VideoGenerationProvider;
+  flowImageModel: FlowImageModel;
+  flowVideoModel: FlowVideoModel;
+  flowVideoResolution: FlowVideoResolution;
+  flowVideoDurationSec: number;
+  flowOutputCount: 1 | 2 | 3 | 4;
+  planningModel: 'gemini-4-hydrogen' | 'gemini-3.5-flash-lite' | 'gemini-4-neon';
+  ttsModel: 'gemini-3.8-flash-tts' | 'gemini-3.8-flash-lite-tts';
+  ttsVoice: string;
+  sttProvider: 'gemini' | 'whisper-local';
+  bgmProvider: BgmProvider;
+  sa3Model: Sa3ModelVariant;
+  customSa3Path: string;
+  customFfmpegPath: string;
+  customEgoBrowserPath: string;
+  customWhisperPath: string;
+  projectsRootDir: string;
+  hasYoutubeClientConfig: boolean;
+  youtubeClientId: string;
+  youtubeConnectedChannel?: {
+    id: string;
+    title: string;
+    thumbnailUrl?: string;
+  };
+  flowSelectors: FlowSelectorConfig;
+  customArtStyles: CustomArtStyle[];
+  theme: ThemeMode;
+}
+
+export interface EnvironmentDiagnostics {
+  platform: string;
+  arch: string;
+  ffmpeg: { found: boolean; path?: string; hwEncoder: string; encoders: string[] };
+  ffprobe: { found: boolean; path?: string };
+  egoBrowser: { found: boolean; path?: string; version?: string };
+  whisperCli: { found: boolean; path?: string };
+  sa3Cli: { found: boolean; path?: string; installedModels?: Sa3ModelVariant[] };
+}
+
+export interface Sa3InstallProgressEvent {
+  phase:
+    | 'checking'
+    | 'downloading_binary'
+    | 'extracting'
+    | 'downloading_model'
+    | 'completed'
+    | 'failed'
+    | 'cancelled';
+  percent: number;
+  message: string;
+  variant?: Sa3ModelVariant;
+}
+
+export interface FlowJobEvent {
+  projectId: string;
+  provider?: WebAiProvider;
+  stage: 'characters' | 'scenes' | 'videos' | 'bridge' | 'plan' | 'style-preview' | 'thumbnail' | 'idle';
+  itemId?: string;
+  status: 'running' | 'completed' | 'failed' | 'needs_user_action' | 'cancelled' | 'log' | 'preview';
+  message: string;
+  assetPath?: string;
+  previewPath?: string;
+  previewTs?: number;
+  durationSec?: number;
+  taskSpaceId?: number | null;
+  flowProjectUrl?: string;
+  errorCode?: 'flow_activity_blocked';
+}
+
+export interface ExportProgressEvent {
+  projectId: string;
+  phase: 'preparing' | 'rendering' | 'encoding' | 'completed' | 'failed' | 'cancelled';
+  percent: number;
+  message: string;
+  outputPath?: string;
+}
+
+export interface UploadProgressEvent {
+  projectId: string;
+  phase: 'uploading_video' | 'uploading_thumbnail' | 'completed' | 'failed';
+  percent: number;
+  message: string;
+  videoId?: string;
+  watchUrl?: string;
+  studioUrl?: string;
+}

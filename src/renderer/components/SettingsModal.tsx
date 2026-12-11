@@ -1,0 +1,880 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  X,
+  Key,
+  CheckCircle2,
+  AlertTriangle,
+  ExternalLink,
+  Youtube,
+  Wrench,
+  FolderOpen,
+  Globe,
+  Download,
+  Sun,
+  Moon,
+  Volume2,
+  Square,
+  Loader2,
+  HelpCircle,
+} from 'lucide-react';
+import { GEMINI_TTS_VOICES } from '../../shared/presets';
+import type {
+  ImageGenerationProvider,
+  PlanProvider,
+  ThemeMode,
+  VideoGenerationProvider,
+} from '../../shared/types';
+import { useAppStore } from '../store/useAppStore';
+import { toMediaUrl } from '../utils/mediaUrl';
+import { useDraggableModal } from '../utils/useDraggableModal';
+
+export const SettingsModal: React.FC = () => {
+  const {
+    project,
+    settingsOpen,
+    setSettingsOpen,
+    settings,
+    diagnostics,
+    sa3InstallProgress,
+    updateSettings,
+    refreshDiagnostics,
+    setSa3InstallProgress,
+    setToast,
+  } = useAppStore();
+
+  const [geminiKey, setGeminiKey] = useState('');
+  const [theme, setTheme] = useState<ThemeMode>('dark');
+  const [planProvider, setPlanProvider] = useState<PlanProvider>('browser-gemini');
+  const [imageProvider, setImageProvider] = useState<ImageGenerationProvider>('browser-gemini');
+  const [videoProvider, setVideoProvider] = useState<VideoGenerationProvider>('browser-flow');
+  const [planningModel, setPlanningModel] = useState<'gemini-4-hydrogen' | 'gemini-3.5-flash-lite' | 'gemini-4-neon'>('gemini-4-hydrogen');
+  const [ttsModel, setTtsModel] = useState<'gemini-3.8-flash-tts' | 'gemini-3.8-flash-lite-tts'>('gemini-3.8-flash-tts');
+  const [ttsVoice, setTtsVoice] = useState('Kore');
+  const [sttProvider, setSttProvider] = useState<'gemini' | 'whisper-local'>('gemini');
+  const [ffmpegPath, setFfmpegPath] = useState('');
+  const [egoPath, setEgoPath] = useState('');
+  const [whisperPath, setWhisperPath] = useState('');
+  const [sa3Path, setSa3Path] = useState('');
+  const [projectsDir, setProjectsDir] = useState('');
+  const [ytClientId, setYtClientId] = useState('');
+  const [ytClientSecret, setYtClientSecret] = useState('');
+  const [flowUrl, setFlowUrl] = useState('');
+  const [testingKey, setTestingKey] = useState(false);
+  const [keyTestResult, setKeyTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [connectingYt, setConnectingYt] = useState(false);
+  const [ytGuideOpen, setYtGuideOpen] = useState(false);
+  const [previewingTts, setPreviewingTts] = useState(false);
+  const [playingTts, setPlayingTts] = useState(false);
+  const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
+  const { dragProps, isDragging } = useDraggableModal(settingsOpen);
+  const {
+    dragProps: ytGuideDragProps,
+    isDragging: isYtGuideDragging,
+    handleBackdropClick: handleYtGuideBackdropClick,
+  } = useDraggableModal(ytGuideOpen);
+
+  useEffect(() => {
+    if (settings && settingsOpen) {
+      setTheme(settings.theme === 'light' ? 'light' : 'dark');
+      setPlanProvider(settings.planProvider || 'browser-gemini');
+      setImageProvider(settings.imageProvider || 'browser-gemini');
+      setVideoProvider(settings.videoProvider || 'browser-flow');
+      setPlanningModel(settings.planningModel);
+      setTtsModel(settings.ttsModel);
+      setTtsVoice(settings.ttsVoice);
+      setSttProvider(settings.sttProvider);
+      setFfmpegPath(settings.customFfmpegPath);
+      setEgoPath(settings.customEgoBrowserPath);
+      setWhisperPath(settings.customWhisperPath);
+      setSa3Path(settings.customSa3Path || '');
+      setProjectsDir(settings.projectsRootDir);
+      setYtClientId(settings.youtubeClientId);
+      setFlowUrl(settings.flowSelectors.url);
+      setGeminiKey('');
+      setYtClientSecret('');
+      setKeyTestResult(null);
+      void refreshDiagnostics();
+    }
+  }, [settings, settingsOpen, refreshDiagnostics]);
+
+  const stopTtsPreviewAudio = () => {
+    if (ttsAudioRef.current) {
+      ttsAudioRef.current.pause();
+      ttsAudioRef.current.currentTime = 0;
+      ttsAudioRef.current = null;
+    }
+    setPlayingTts(false);
+  };
+
+  useEffect(() => {
+    if (!settingsOpen) {
+      stopTtsPreviewAudio();
+      setYtGuideOpen(false);
+    }
+    return () => {
+      stopTtsPreviewAudio();
+    };
+  }, [settingsOpen]);
+
+  useEffect(() => {
+    if (!ytGuideOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setYtGuideOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [ytGuideOpen]);
+
+  const handlePreviewTtsVoice = async () => {
+    if (playingTts) {
+      stopTtsPreviewAudio();
+      return;
+    }
+    if (!settings?.hasGeminiApiKey && !geminiKey.trim()) {
+      setToast('TTS 음성 미리듣기를 사용하려면 Gemini API 키를 먼저 입력해주세요.');
+      return;
+    }
+    setPreviewingTts(true);
+    try {
+      let audioPath: string;
+      try {
+        const res = await window.flowcut.previewTtsVoice({
+          voice: ttsVoice,
+          ttsModel,
+          apiKeyOverride: geminiKey.trim() || undefined,
+        });
+        audioPath = res.audioPath;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes('No handler registered') && project) {
+          const fallback = await window.flowcut.generateTts({
+            projectId: project.id,
+            text: '안녕하세요, 이야기샘 스튜디오 기본 음성 미리듣기입니다.',
+            voice: ttsVoice,
+            filename: `preview_${ttsVoice}.wav`,
+          });
+          audioPath = fallback.audioPath;
+        } else if (msg.includes('No handler registered')) {
+          throw new Error('새 음성 미리듣기 기능을 적용하려면 앱(npm run dev)을 한 번 재시작해주세요.');
+        } else {
+          throw err;
+        }
+      }
+      stopTtsPreviewAudio();
+      const audio = new Audio(toMediaUrl(audioPath));
+      ttsAudioRef.current = audio;
+      audio.onended = () => {
+        if (ttsAudioRef.current === audio) {
+          ttsAudioRef.current = null;
+        }
+        setPlayingTts(false);
+      };
+      audio.onerror = () => {
+        if (ttsAudioRef.current === audio) {
+          ttsAudioRef.current = null;
+        }
+        setPlayingTts(false);
+        setToast('음성 미리듣기 재생에 실패했습니다.');
+      };
+      setPlayingTts(true);
+      await audio.play();
+    } catch (err) {
+      setPlayingTts(false);
+      setToast(`음성 미리듣기 실패: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setPreviewingTts(false);
+    }
+  };
+
+  if (!settingsOpen || !settings) return null;
+
+  const handleSave = async () => {
+    const patch: Record<string, unknown> = {
+      theme,
+      planProvider,
+      imageProvider,
+      videoProvider,
+      planningModel,
+      ttsModel,
+      ttsVoice,
+      sttProvider,
+      customFfmpegPath: ffmpegPath,
+      customEgoBrowserPath: egoPath,
+      customWhisperPath: whisperPath,
+      customSa3Path: sa3Path,
+      projectsRootDir: projectsDir,
+      youtubeClientId: ytClientId,
+      flowSelectors: { ...settings.flowSelectors, url: flowUrl },
+    };
+    if (geminiKey.trim()) patch.geminiApiKey = geminiKey.trim();
+    if (ytClientSecret.trim()) patch.youtubeClientSecret = ytClientSecret.trim();
+    await updateSettings(patch);
+    setToast('설정이 저장되었습니다.');
+    setSettingsOpen(false);
+  };
+
+  const handleTestKey = async () => {
+    setTestingKey(true);
+    try {
+      const res = await window.flowcut.testGeminiKey(geminiKey.trim());
+      setKeyTestResult(res);
+    } finally {
+      setTestingKey(false);
+    }
+  };
+
+  const handleConnectYouTube = async () => {
+    setConnectingYt(true);
+    try {
+      await handleSavePartialForOAuth();
+      const ch = await window.flowcut.connectYouTube();
+      const updated = await window.flowcut.getSettings();
+      useAppStore.setState({ settings: updated });
+      setToast(`YouTube 채널 "${ch?.title}" 연결 완료!`);
+    } catch (err) {
+      setToast(`YouTube 연결 실패: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setConnectingYt(false);
+    }
+  };
+
+  const handleSavePartialForOAuth = async () => {
+    const patch: Record<string, unknown> = { youtubeClientId: ytClientId };
+    if (ytClientSecret.trim()) patch.youtubeClientSecret = ytClientSecret.trim();
+    await updateSettings(patch);
+  };
+
+  const handleDisconnectYouTube = async () => {
+    await window.flowcut.disconnectYouTube();
+    const updated = await window.flowcut.getSettings();
+    useAppStore.setState({ settings: updated });
+    setToast('YouTube 연결이 해제되었습니다.');
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+      <div
+        {...dragProps}
+        className={`w-full max-w-4xl max-h-[88vh] bg-zinc-900 border border-zinc-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden ${
+          isDragging ? 'select-none cursor-grabbing' : ''
+        }`}
+      >
+        <div className="px-6 py-4 border-b border-zinc-800 flex items-center justify-between">
+          <h2 className="text-lg font-bold text-white">환경 설정 & API / 도구 연동</h2>
+          <button
+            onClick={() => setSettingsOpen(false)}
+            className="p-1.5 rounded-lg hover:bg-zinc-800 text-zinc-400 hover:text-white cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-6 space-y-6">
+          {/* Theme */}
+          <section className="p-4 rounded-xl bg-zinc-950 border border-zinc-800 flex flex-wrap items-center justify-between gap-3">
+            <div className="text-sm font-semibold text-zinc-200">앱 실행 기본 색상 테마</div>
+            <div className="inline-flex rounded-lg bg-zinc-900 border border-zinc-800 p-1 gap-1">
+              <button
+                type="button"
+                onClick={() => setTheme('dark')}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer ${
+                  theme === 'dark'
+                    ? 'bg-indigo-600 text-white shadow'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <Moon className="w-3.5 h-3.5" />
+                다크
+              </button>
+              <button
+                type="button"
+                onClick={() => setTheme('light')}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer ${
+                  theme === 'light'
+                    ? 'bg-indigo-600 text-white shadow'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <Sun className="w-3.5 h-3.5" />
+                라이트
+              </button>
+            </div>
+          </section>
+
+          {/* Diagnostics */}
+          <section className="p-4 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-sm font-semibold text-zinc-200">
+                <Wrench className="w-4 h-4 text-indigo-400" />
+                시스템 환경 진단 ({diagnostics?.platform} / {diagnostics?.arch})
+              </div>
+              <button
+                onClick={() => void refreshDiagnostics()}
+                className="text-xs text-indigo-400 hover:underline cursor-pointer"
+              >
+                다시 검사
+              </button>
+            </div>
+            <div className="grid grid-cols-3 gap-2 text-sm">
+              <div className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800">
+                <div className="text-zinc-400 text-xs">FFmpeg & HW 인코더</div>
+                <div className="mt-1 font-medium flex items-center gap-1.5">
+                  {diagnostics?.ffmpeg.found ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 text-red-400" />
+                  )}
+                  <span className="truncate">{diagnostics?.ffmpeg.hwEncoder || '미설치'}</span>
+                </div>
+              </div>
+              <div className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800">
+                <div className="text-zinc-400 text-xs">ego-browser</div>
+                <div className="mt-1 font-medium flex items-center gap-1.5">
+                  {diagnostics?.egoBrowser.found ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 text-red-400" />
+                  )}
+                  <span className="truncate">
+                    {diagnostics?.egoBrowser.found ? diagnostics.egoBrowser.version || '설치됨' : '미설치'}
+                  </span>
+                </div>
+              </div>
+              <div className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800">
+                <div className="text-zinc-400 text-xs">whisper-cli (옵션)</div>
+                <div className="mt-1 font-medium flex items-center gap-1.5">
+                  {diagnostics?.whisperCli.found ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                  ) : (
+                    <span className="text-zinc-500 text-xs">미설치 (Gemini STT 사용)</span>
+                  )}
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* AI Service Provider Modes (Free Web Account Default vs Optional Paid API) */}
+          <section className="p-4 rounded-xl bg-indigo-500/5 border border-indigo-500/25 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-base font-semibold text-white">
+                <Globe className="w-4 h-4 text-sky-400" />
+                AI 생성 서비스 선택 (무료 웹 계정 기본 · 유료 API 선택)
+              </div>
+              <span className="text-xs px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-semibold">
+                초보자 무료 체험 권장
+              </span>
+            </div>
+            <p className="text-xs text-zinc-400 leading-relaxed">
+              유료 API 키 없이도 Ego 브라우저로 ChatGPT · Gemini 웹 · Google Flow 무료 계정에 로그인해 기획·이미지·영상을 만들 수 있습니다.
+            </p>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs text-zinc-300 mb-1 font-medium">1) 기획·대본 생성 방식</label>
+                <select
+                  value={planProvider}
+                  onChange={(e) => setPlanProvider(e.target.value as PlanProvider)}
+                  className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-sm text-white"
+                >
+                  <option value="browser-gemini">Gemini 웹 (무료 브라우저)</option>
+                  <option value="browser-chatgpt">ChatGPT 웹 (무료 브라우저)</option>
+                  <option value="gemini-api">Gemini API 키 (선택)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-zinc-300 mb-1 font-medium">2) 이미지 생성 방식</label>
+                <select
+                  value={imageProvider}
+                  onChange={(e) => setImageProvider(e.target.value as ImageGenerationProvider)}
+                  className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-sm text-white"
+                >
+                  <option value="browser-gemini">Gemini 웹 (무료 브라우저)</option>
+                  <option value="browser-chatgpt">ChatGPT 웹 (무료 브라우저)</option>
+                  <option value="browser-flow">Google Flow (무료 브라우저)</option>
+                  <option value="gemini-api">Gemini 유료 이미지 API (선택)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-zinc-300 mb-1 font-medium">3) 영상 클립 생성 방식</label>
+                <select
+                  value={videoProvider}
+                  onChange={(e) => setVideoProvider(e.target.value as VideoGenerationProvider)}
+                  className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-sm text-white"
+                >
+                  <option value="browser-flow">Google Flow AI 영상 (무료)</option>
+                  <option value="ken-burns-local">장면 이미지 움직임 변환 (무료·즉시)</option>
+                  <option value="browser-gemini">Gemini 웹 영상 (무료)</option>
+                </select>
+              </div>
+            </div>
+          </section>
+
+          {/* Gemini API */}
+          <section className="space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-base font-semibold text-white">
+                <Key className="w-4 h-4 text-amber-400" />
+                Gemini API 설정 (선택 · 자체 TTS · STT · 유료 이미지용)
+              </div>
+              <button
+                onClick={() => void window.flowcut.openExternal('https://aistudio.google.com/apikey')}
+                className="flex items-center gap-1 text-sm text-indigo-400 hover:underline cursor-pointer"
+              >
+                Google AI Studio 무료 키 발급 <ExternalLink className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="flex gap-2">
+              <input
+                type="password"
+                value={geminiKey}
+                onChange={(e) => setGeminiKey(e.target.value)}
+                placeholder={
+                  settings.hasGeminiApiKey
+                    ? `저장됨: ${settings.maskedGeminiApiKey} (변경 시에만 새 키 입력)`
+                    : 'AIza... Gemini API 키 입력'
+                }
+                className="flex-1 px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-sm text-white focus:outline-none focus:border-indigo-500"
+              />
+              <button
+                onClick={() => void handleTestKey()}
+                disabled={testingKey || !geminiKey.trim()}
+                className="px-3.5 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-sm font-medium text-white cursor-pointer"
+              >
+                {testingKey ? '테스트 중...' : '연결 테스트'}
+              </button>
+            </div>
+            {keyTestResult && (
+              <div
+                className={`text-sm px-3 py-2 rounded-lg ${
+                  keyTestResult.ok
+                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                    : 'bg-red-500/15 text-red-300 border border-red-500/30'
+                }`}
+              >
+                {keyTestResult.message}
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-3 pt-1">
+              <div>
+                <label className="block text-xs text-zinc-400 mb-1">기획 생성 모델 (무료 티어 권장)</label>
+                <select
+                  value={planningModel}
+                  onChange={(e) => setPlanningModel(e.target.value as typeof planningModel)}
+                  className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-sm text-white"
+                >
+                  <option value="gemini-4-hydrogen">gemini-4-hydrogen (균형/추천)</option>
+                  <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (초고속/저비용)</option>
+                  <option value="gemini-4-neon">gemini-4-neon (고지능 기획)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-zinc-400 mb-1">자체 TTS 모델 & 기본 음성</label>
+                <div className="flex gap-2">
+                  <select
+                    value={ttsModel}
+                    onChange={(e) => {
+                      stopTtsPreviewAudio();
+                      setTtsModel(e.target.value as typeof ttsModel);
+                    }}
+                    className="flex-1 min-w-0 px-2 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-sm text-white"
+                  >
+                    <option value="gemini-3.8-flash-tts">3.8 Flash TTS</option>
+                    <option value="gemini-3.8-flash-lite-tts">3.8 Lite TTS</option>
+                  </select>
+                  <select
+                    value={ttsVoice}
+                    onChange={(e) => {
+                      stopTtsPreviewAudio();
+                      setTtsVoice(e.target.value);
+                    }}
+                    className="flex-1 min-w-0 px-2 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-sm text-white"
+                  >
+                    {GEMINI_TTS_VOICES.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.id}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={previewingTts}
+                    onClick={() => void handlePreviewTtsVoice()}
+                    title={playingTts ? '미리듣기 중지' : '선택한 기본 음성 미리듣기'}
+                    className="shrink-0 px-2.5 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-xs font-semibold text-zinc-200 flex items-center gap-1 cursor-pointer"
+                  >
+                    {previewingTts ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        생성 중
+                      </>
+                    ) : playingTts ? (
+                      <>
+                        <Square className="w-3.5 h-3.5 text-red-400" />
+                        중지
+                      </>
+                    ) : (
+                      <>
+                        <Volume2 className="w-3.5 h-3.5 text-indigo-400" />
+                        미리듣기
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-zinc-400 mb-1">음성 인식(STT) 엔진</label>
+                <select
+                  value={sttProvider}
+                  onChange={(e) => setSttProvider(e.target.value as typeof sttProvider)}
+                  className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-sm text-white"
+                >
+                  <option value="gemini">Gemini 멀티모달 STT (기본/정확한 한국어)</option>
+                  <option value="whisper-local">로컬 whisper.cpp CLI (오프라인)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-zinc-400 mb-1">프로젝트 저장 폴더</label>
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={projectsDir}
+                    onChange={(e) => setProjectsDir(e.target.value)}
+                    className="flex-1 px-2.5 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-sm text-white"
+                  />
+                  <button
+                    onClick={async () => {
+                      const d = await window.flowcut.pickDirectory('프로젝트 저장 폴더 선택');
+                      if (d) setProjectsDir(d);
+                    }}
+                    className="px-2.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 cursor-pointer"
+                  >
+                    <FolderOpen className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* YouTube OAuth */}
+          <section className="space-y-3 pt-2 border-t border-zinc-800">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-2 text-base font-semibold text-white whitespace-nowrap">
+                  <Youtube className="w-4 h-4 text-red-500 shrink-0" />
+                  유튜브 자동 업로드 OAuth 2.0 설정 (내부용 데스크톱 앱)
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setYtGuideOpen(true)}
+                  className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-medium text-zinc-200 flex items-center gap-1 cursor-pointer"
+                >
+                  <HelpCircle className="w-3.5 h-3.5 text-indigo-400" />
+                  설정 방법 안내
+                </button>
+              </div>
+              <div className="flex items-center gap-3 shrink-0">
+                <button
+                  onClick={() =>
+                    void window.flowcut.openExternal(
+                      'https://console.cloud.google.com/apis/library/youtube.googleapis.com',
+                    )
+                  }
+                  className="flex items-center gap-1 text-sm text-indigo-400 hover:underline cursor-pointer whitespace-nowrap"
+                >
+                  YouTube Data API v3 활성화 <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                </button>
+                <button
+                  onClick={() =>
+                    void window.flowcut.openExternal(
+                      'https://console.cloud.google.com/apis/credentials',
+                    )
+                  }
+                  className="flex items-center gap-1 text-sm text-indigo-400 hover:underline cursor-pointer whitespace-nowrap"
+                >
+                  Google Cloud Console <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                </button>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <input
+                type="text"
+                value={ytClientId}
+                onChange={(e) => setYtClientId(e.target.value)}
+                placeholder="OAuth Client ID (데스크톱 앱 유형)"
+                className="px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-sm text-white"
+              />
+              <input
+                type="password"
+                value={ytClientSecret}
+                onChange={(e) => setYtClientSecret(e.target.value)}
+                placeholder={
+                  settings.hasYoutubeClientConfig
+                    ? 'Client Secret 저장됨 (변경 시에만 입력)'
+                    : 'OAuth Client Secret'
+                }
+                className="px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-sm text-white"
+              />
+            </div>
+
+            <div className="flex items-center justify-between p-3 rounded-lg bg-zinc-950 border border-zinc-800">
+              {settings.youtubeConnectedChannel ? (
+                <>
+                  <div className="flex items-center gap-2.5">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                    <div className="text-sm">
+                      <span className="text-zinc-400">연결된 채널: </span>
+                      <span className="font-semibold text-white">
+                        {settings.youtubeConnectedChannel.title}
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => void handleDisconnectYouTube()}
+                    className="px-3 py-1.5 rounded bg-zinc-800 hover:bg-red-500/20 text-sm text-zinc-300 hover:text-red-300 cursor-pointer"
+                  >
+                    연결 해제
+                  </button>
+                </>
+              ) : (
+                <>
+                  <div className="text-sm text-zinc-400">
+                    Client ID/Secret 입력 후 버튼을 누르면 브라우저에서 Google 로그인으로 채널을 연결합니다.
+                  </div>
+                  <button
+                    onClick={() => void handleConnectYouTube()}
+                    disabled={connectingYt || !ytClientId.trim()}
+                    className="px-3.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-40 text-sm font-semibold text-white cursor-pointer"
+                  >
+                    {connectingYt ? '인증 대기 중...' : 'YouTube 채널 연결'}
+                  </button>
+                </>
+              )}
+            </div>
+          </section>
+
+          {/* Binary Paths */}
+          <section className="space-y-2.5 pt-2 border-t border-zinc-800">
+            <div className="flex items-center justify-between">
+              <div className="text-sm font-semibold text-zinc-300">
+                고급 경로 설정 (자동 감지 실패 시에만 입력)
+              </div>
+              <button
+                onClick={() => void window.flowcut.openExternal('https://ffmpeg.org/download.html')}
+                className="flex items-center gap-1 text-sm text-indigo-400 hover:underline cursor-pointer"
+              >
+                FFmpeg 다운로드 <ExternalLink className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <input
+                type="text"
+                value={ffmpegPath}
+                onChange={(e) => setFfmpegPath(e.target.value)}
+                placeholder="FFmpeg 경로 (옵션)"
+                className="px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-sm text-white"
+              />
+              <input
+                type="text"
+                value={egoPath}
+                onChange={(e) => setEgoPath(e.target.value)}
+                placeholder="ego-browser 경로 (옵션)"
+                className="px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-sm text-white"
+              />
+              <input
+                type="text"
+                value={flowUrl}
+                onChange={(e) => setFlowUrl(e.target.value)}
+                placeholder="Google Flow URL"
+                className="px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-sm text-white"
+              />
+            </div>
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={sa3Path}
+                  onChange={(e) => setSa3Path(e.target.value)}
+                  placeholder="로컬 SA3 CLI 경로 (sa3-generate, 옵션)"
+                  className="flex-1 min-w-[220px] px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-sm text-white"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const picked = await window.flowcut.pickFile({
+                      title: '로컬 SA3 CLI 실행 파일 선택 (sa3-generate)',
+                    });
+                    if (picked) setSa3Path(picked);
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  찾기
+                </button>
+                {(() => {
+                  const isSa3Installed = Boolean(
+                    diagnostics?.sa3Cli?.found &&
+                      (diagnostics.sa3Cli.installedModels?.length ?? 0) > 0,
+                  );
+                  return (
+                    <button
+                      type="button"
+                      disabled={Boolean(
+                        sa3InstallProgress &&
+                          ['checking', 'downloading_binary', 'extracting', 'downloading_model'].includes(
+                            sa3InstallProgress.phase,
+                          ),
+                      )}
+                      onClick={async () => {
+                        const targetVariant = settings.sa3Model ?? 'small-music';
+                        setSa3InstallProgress({
+                          phase: 'checking',
+                          percent: 1,
+                          message: 'SA3 자동 설치 준비 중...',
+                          variant: targetVariant,
+                        });
+                        try {
+                          await window.flowcut.installSa3({ variant: targetVariant });
+                          await refreshDiagnostics();
+                          setToast(`SA3 (${targetVariant}) 자동 설치 완료!`);
+                        } catch (err) {
+                          setToast(err instanceof Error ? err.message : String(err));
+                        }
+                      }}
+                      className={`px-3 py-1.5 rounded-lg disabled:opacity-50 text-xs font-semibold flex items-center gap-1 cursor-pointer shrink-0 transition ${
+                        isSa3Installed
+                          ? 'bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-400'
+                          : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                      }`}
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      SA3 자동 설치 ({isSa3Installed ? '설치됨' : '미설치'})
+                    </button>
+                  );
+                })()}
+              </div>
+              {sa3InstallProgress &&
+                ['checking', 'downloading_binary', 'extracting', 'downloading_model'].includes(
+                  sa3InstallProgress.phase,
+                ) && (
+                  <div className="text-xs text-emerald-300 flex items-center justify-between gap-2">
+                    <span className="truncate">
+                      {sa3InstallProgress.message} ({sa3InstallProgress.percent}%)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void window.flowcut.cancelSa3Install()}
+                      className="text-red-300 hover:underline shrink-0 cursor-pointer"
+                    >
+                      취소
+                    </button>
+                  </div>
+                )}
+            </div>
+          </section>
+        </div>
+
+        <div className="px-6 py-3.5 border-t border-zinc-800 flex justify-end gap-2 bg-zinc-950/60">
+          <button
+            onClick={() => setSettingsOpen(false)}
+            className="px-4 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-sm font-medium text-zinc-200 cursor-pointer"
+          >
+            닫기
+          </button>
+          <button
+            onClick={() => void handleSave()}
+            className="px-5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-sm font-semibold text-white cursor-pointer"
+          >
+            설정 저장
+          </button>
+        </div>
+      </div>
+
+      {ytGuideOpen && (
+        <div
+          onClick={handleYtGuideBackdropClick(() => setYtGuideOpen(false))}
+          className="fixed inset-0 z-[60] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            {...ytGuideDragProps}
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-2xl max-h-[85vh] bg-zinc-900 border border-zinc-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden ${
+              isYtGuideDragging ? 'select-none cursor-grabbing' : ''
+            }`}
+          >
+            <div className="px-6 py-4 border-b border-zinc-800 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-base font-bold text-white">
+                <Youtube className="w-5 h-5 text-red-500 shrink-0" />
+                유튜브 OAuth 2.0 설정 방법 안내 (개인 Google 계정 기준)
+              </div>
+              <button
+                type="button"
+                onClick={() => setYtGuideOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-zinc-800 text-zinc-400 hover:text-white cursor-pointer"
+                title="닫기 (Esc)"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-6 space-y-4 text-sm text-zinc-300 leading-relaxed">
+              <ol className="space-y-3 list-decimal list-inside">
+                <li className="p-3 rounded-xl bg-zinc-950 border border-zinc-800">
+                  <span className="font-semibold text-white">YouTube Data API v3 활성화</span>
+                  <p className="text-xs text-zinc-400 mt-1">
+                    Google Cloud 프로젝트에서 <strong>YouTube Data API v3</strong>를 검색해 사용 설정(Enable)합니다.
+                  </p>
+                </li>
+
+                <li className="p-3 rounded-xl bg-zinc-950 border border-zinc-800">
+                  <span className="font-semibold text-white">
+                    OAuth 동의 화면 / 대상 설정 (외부 선택 &amp; 테스트 사용자 추가)
+                  </span>
+                  <div className="text-xs text-zinc-400 mt-1 space-y-1">
+                    <p>
+                      • 대상(Audience) 단계에서 <strong>외부(External)</strong>를 선택하고 만들기까지 완료합니다.
+                      (앱 심사·프로덕션 게시는 하지 않아도 됩니다.)
+                    </p>
+                    <p>
+                      • 완료 후 왼쪽 메뉴 <strong>대상(Audience)</strong> → <strong>테스트 사용자(Test users)</strong>에서{' '}
+                      <strong>사용자 추가</strong>를 눌러 업로드에 사용할 본인 Google 이메일을 반드시 등록하세요.
+                    </p>
+                  </div>
+                </li>
+
+                <li className="p-3 rounded-xl bg-zinc-950 border border-zinc-800">
+                  <span className="font-semibold text-white">데스크톱 앱 OAuth 클라이언트 생성</span>
+                  <p className="text-xs text-zinc-400 mt-1">
+                    <strong>클라이언트(Clients)</strong>(또는 사용자 인증 정보) → <strong>클라이언트 만들기</strong> →
+                    애플리케이션 유형을 <strong>데스크톱 앱(Desktop app)</strong>으로 선택해 발급된{' '}
+                    <strong>Client ID</strong>와 <strong>Client Secret</strong>을 설정 창에 입력합니다.
+                  </p>
+                </li>
+
+                <li className="p-3 rounded-xl bg-zinc-950 border border-zinc-800">
+                  <span className="font-semibold text-white">유튜브 채널 연결 시 보안 경고 통과</span>
+                  <p className="text-xs text-zinc-400 mt-1">
+                    테스트 모드에서는 로그인 시 <em>&ldquo;Google에서 확인하지 않은 앱&rdquo;</em> 화면이 나올 수 있습니다.
+                    이때 <strong>고급 → (앱 이름)(안전하지 않음)(으)로 이동</strong>을 눌러 허용하면 정상 연결됩니다.
+                  </p>
+                </li>
+              </ol>
+            </div>
+
+            <div className="px-6 py-3.5 border-t border-zinc-800 flex justify-end bg-zinc-950/60">
+              <button
+                type="button"
+                onClick={() => setYtGuideOpen(false)}
+                className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-sm font-semibold text-white cursor-pointer"
+              >
+                확인
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
