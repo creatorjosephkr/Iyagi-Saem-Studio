@@ -4,6 +4,7 @@ import { applyProjectRename } from '../../shared/projectUtils';
 import {
   computeAlignedSceneTtsStarts,
   computeClipWindows,
+  deleteTimelineTrackGap,
   fitVideoClipToNarrationDuration,
   formatTimecode,
   reorderVideoClip,
@@ -16,6 +17,7 @@ import {
   splitVideoClip,
   trimSelectedTimelineItemsAtPlayhead,
   type MultiMoveSnapshot,
+  type TimelineGapTrack,
 } from '../../shared/timelineUtils';
 import type {
   AiDisclosureConfig,
@@ -74,6 +76,7 @@ interface AppState {
   selectedTextId: string | null;
   selectedTextIds: string[];
   selectedAiDisclosure: boolean;
+  selectedGap: { track: TimelineGapTrack; anchorId: string } | null;
   selectionNonce: number;
   bridgeFocusRequest: { leftClipId: string; nonce: number } | null;
   subtitleFocusRequest: { id: string; nonce: number } | null;
@@ -152,6 +155,7 @@ interface AppState {
   selectSubtitle: (id: string | null, focusListInput?: boolean) => void;
   selectText: (id: string | null) => void;
   selectAiDisclosure: (selected: boolean) => void;
+  selectTimelineGap: (gap: { track: TimelineGapTrack; anchorId: string } | null) => void;
   setMarqueeSelection: (selection: {
     clipIds: string[];
     audioIds: string[];
@@ -167,6 +171,7 @@ interface AppState {
   splitSelectedClipAtPlayhead: () => void;
   trimSelectedTimelineItemAtPlayhead: (side: 'left' | 'right') => void;
   deleteSelectedClip: () => void;
+  deleteTimelineGap: (track: TimelineGapTrack, anchorId: string) => void;
   deleteSelectedTimelineItems: () => void;
   moveSelectedTimelineItems: (
     snapshot: MultiMoveSnapshot,
@@ -269,6 +274,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   selectedTextId: null,
   selectedTextIds: [],
   selectedAiDisclosure: false,
+  selectedGap: null,
   selectionNonce: 0,
   bridgeFocusRequest: null,
   subtitleFocusRequest: null,
@@ -603,6 +609,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectedTextId: null,
       selectedTextIds: [],
       selectedAiDisclosure: false,
+      selectedGap: null,
       selectionNonce: id ? state.selectionNonce + 1 : state.selectionNonce,
     })),
 
@@ -626,6 +633,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectedTextId: null,
       selectedTextIds: [],
       selectedAiDisclosure: false,
+      selectedGap: null,
     });
   },
 
@@ -645,6 +653,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectedTextId: null,
       selectedTextIds: [],
       selectedAiDisclosure: false,
+      selectedGap: null,
     });
   },
 
@@ -659,6 +668,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectedTextId: null,
       selectedTextIds: [],
       selectedAiDisclosure: false,
+      selectedGap: null,
       bridgeFocusRequest: { leftClipId, nonce: Date.now() },
     }),
 
@@ -740,6 +750,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectedTextId: null,
       selectedTextIds: [],
       selectedAiDisclosure: false,
+      selectedGap: null,
       selectionNonce: id ? state.selectionNonce + 1 : state.selectionNonce,
     })),
   selectSubtitle: (id, focusListInput = false) =>
@@ -753,6 +764,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectedTextId: null,
       selectedTextIds: [],
       selectedAiDisclosure: false,
+      selectedGap: null,
       selectionNonce: id ? state.selectionNonce + 1 : state.selectionNonce,
       subtitleFocusRequest:
         id && focusListInput ? { id, nonce: Date.now() } : state.subtitleFocusRequest,
@@ -768,6 +780,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectedSubtitleId: null,
       selectedSubtitleIds: [],
       selectedAiDisclosure: false,
+      selectedGap: null,
       selectionNonce: id ? state.selectionNonce + 1 : state.selectionNonce,
     })),
   selectAiDisclosure: (selected) =>
@@ -783,10 +796,25 @@ export const useAppStore = create<AppState>((set, get) => ({
             selectedSubtitleIds: [],
             selectedTextId: null,
             selectedTextIds: [],
+            selectedGap: null,
             selectionNonce: state.selectionNonce + 1,
           }
         : { selectedAiDisclosure: false },
     ),
+  selectTimelineGap: (gap) =>
+    set({
+      selectedGap: gap,
+      selectedClipId: null,
+      selectedClipIds: [],
+      selectedAudioId: null,
+      selectedAudioIds: [],
+      selectedSubtitleId: null,
+      selectedSubtitleIds: [],
+      selectedTextId: null,
+      selectedTextIds: [],
+      selectedAiDisclosure: false,
+      bridgeFocusRequest: null,
+    }),
   setMarqueeSelection: ({ clipIds, audioIds, subtitleIds, textIds, aiDisclosure }) => {
     const uniqClips = Array.from(new Set(clipIds));
     const uniqAudios = Array.from(new Set(audioIds));
@@ -802,6 +830,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectedTextIds: uniqTexts,
       selectedTextId: uniqTexts[0] ?? null,
       selectedAiDisclosure: Boolean(aiDisclosure),
+      selectedGap: null,
       bridgeFocusRequest: null,
     });
   },
@@ -816,6 +845,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectedTextId: null,
       selectedTextIds: [],
       selectedAiDisclosure: false,
+      selectedGap: null,
       bridgeFocusRequest: null,
       fadeFocusRequest: null,
     }),
@@ -825,44 +855,49 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!currentProject) return;
     const autoFitVideoToTts = Boolean(get().settings?.autoFitVideoToTts);
 
-    const existingByScene = new Map(
-      currentProject.timeline.videoClips.filter((c) => c.sceneId).map((c) => [c.sceneId!, c]),
-    );
+    const sceneByIdForVideo = new Map(currentProject.plan.scenes.map((sc) => [sc.id, sc]));
+    const syncedSceneIds = new Set<string>();
     const nextClips: VideoClip[] = [];
     let videoChanged = false;
 
-    for (const scene of currentProject.plan.scenes) {
-      if (!scene.clipPath) continue;
-      const prev = existingByScene.get(scene.id);
-      if (prev && prev.filePath === scene.clipPath) {
+    // Preserve existing timeline clips in order (including multiple split clips sharing a sceneId)
+    for (const prev of currentProject.timeline.videoClips) {
+      if (!prev.sceneId) {
         nextClips.push(prev);
+        continue;
+      }
+      const scene = sceneByIdForVideo.get(prev.sceneId);
+      if (scene?.clipPath && prev.filePath === scene.clipPath) {
+        nextClips.push(prev);
+        syncedSceneIds.add(prev.sceneId);
       } else {
         videoChanged = true;
-        const dur = scene.durationSec || 5;
-        const baseClip: VideoClip = {
-          id: uuidv4(),
-          sceneId: scene.id,
-          name: `씬 ${scene.index}: ${scene.title}`,
-          filePath: scene.clipPath,
-          sourceDurationSec: dur,
-          trimStartSec: 0,
-          trimEndSec: dur,
-          speed: 1,
-          volume: 1,
-          muted: false,
-          hasAudio: true,
-        };
-        nextClips.push(
-          autoFitVideoToTts && scene.ttsDurationSec && scene.ttsDurationSec > 0
-            ? fitVideoClipToNarrationDuration(baseClip, scene.ttsDurationSec)
-            : baseClip,
-        );
       }
     }
 
-    // Preserve manually imported clips without sceneId
-    for (const manual of currentProject.timeline.videoClips) {
-      if (!manual.sceneId) nextClips.push(manual);
+    // Append newly generated scene clips that are not yet on the timeline
+    for (const scene of currentProject.plan.scenes) {
+      if (!scene.clipPath || syncedSceneIds.has(scene.id)) continue;
+      videoChanged = true;
+      const dur = scene.durationSec || 5;
+      const baseClip: VideoClip = {
+        id: uuidv4(),
+        sceneId: scene.id,
+        name: `씬 ${scene.index}: ${scene.title}`,
+        filePath: scene.clipPath,
+        sourceDurationSec: dur,
+        trimStartSec: 0,
+        trimEndSec: dur,
+        speed: 1,
+        volume: 1,
+        muted: false,
+        hasAudio: true,
+      };
+      nextClips.push(
+        autoFitVideoToTts && scene.ttsDurationSec && scene.ttsDurationSec > 0
+          ? fitVideoClipToNarrationDuration(baseClip, scene.ttsDurationSec)
+          : baseClip,
+      );
     }
 
     if (nextClips.length !== currentProject.timeline.videoClips.length) {
@@ -1170,6 +1205,25 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ selectedClipId: null, selectedClipIds: [] });
   },
 
+  deleteTimelineGap: (track, anchorId) => {
+    const cur = get().project;
+    if (!cur) return;
+    const check = deleteTimelineTrackGap(cur.timeline, track, anchorId);
+    if (check.deletedGapSec <= 0) {
+      set({ selectedGap: null });
+      return;
+    }
+    get().updateProject((p) => {
+      const res = deleteTimelineTrackGap(p.timeline, track, anchorId);
+      return {
+        ...p,
+        timeline: res.timeline,
+      };
+    }, true);
+    set({ selectedGap: null });
+    get().setToast('빈 공간을 삭제했습니다.');
+  },
+
   deleteSelectedTimelineItems: () => {
     const st = get();
     const clipIds = new Set(
@@ -1201,7 +1255,12 @@ export const useAppStore = create<AppState>((set, get) => ({
           : [],
     );
     const totalDeleted = clipIds.size + audioIds.size + subtitleIds.size + textIds.size;
-    if (totalDeleted === 0) return;
+    if (totalDeleted === 0) {
+      if (st.selectedGap) {
+        st.deleteTimelineGap(st.selectedGap.track, st.selectedGap.anchorId);
+      }
+      return;
+    }
 
     get().updateProject((p) => {
       const videoRes =

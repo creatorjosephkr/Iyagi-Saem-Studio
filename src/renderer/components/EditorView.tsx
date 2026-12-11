@@ -63,11 +63,21 @@ export const EditorView: React.FC = () => {
           setCurrentTime(maxDur);
         } else if (e.key === 'ArrowLeft') {
           setCurrentTime(
-            stepTimelineByFrames(st.currentTimeSec, st.project.timeline.fps, -1, maxDur),
+            stepTimelineByFrames(
+              st.currentTimeSec,
+              st.project.timeline.fps,
+              e.shiftKey ? -5 : -1,
+              maxDur,
+            ),
           );
         } else if (e.key === 'ArrowRight') {
           setCurrentTime(
-            stepTimelineByFrames(st.currentTimeSec, st.project.timeline.fps, 1, maxDur),
+            stepTimelineByFrames(
+              st.currentTimeSec,
+              st.project.timeline.fps,
+              e.shiftKey ? 5 : 1,
+              maxDur,
+            ),
           );
         } else if (e.key === 'ArrowUp') {
           setCurrentTime(
@@ -128,7 +138,11 @@ export const EditorView: React.FC = () => {
           st.selectedSubtitleIds.length > 0 ||
           st.selectedTextIds.length > 0 ||
           Boolean(
-            st.selectedClipId || st.selectedAudioId || st.selectedSubtitleId || st.selectedTextId,
+            st.selectedClipId ||
+              st.selectedAudioId ||
+              st.selectedSubtitleId ||
+              st.selectedTextId ||
+              st.selectedGap,
           );
         if (hasDeletableSelection) {
           e.preventDefault();

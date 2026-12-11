@@ -87,12 +87,14 @@ export const UploadView: React.FC = () => {
       }));
       setToast('유튜브 채널에 영상이 업로드되었습니다!');
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
       setUploadProgress({
         projectId: project.id,
         phase: 'failed',
         percent: 0,
-        message: err instanceof Error ? err.message : String(err),
+        message: msg,
       });
+      setToast(msg);
     } finally {
       setUploading(false);
     }

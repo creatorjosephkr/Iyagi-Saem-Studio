@@ -138,8 +138,8 @@ export const AudioWaveform: React.FC<AudioWaveformProps> = ({
     if (slice.length === 0) return;
 
     const clipDur = Math.max(0.1, trimEndSec - trimStartSec);
-    const visDur = Math.max(clipDur, displayDurationSec ?? clipDur);
-    const repeatRatio = loop ? visDur / clipDur : 1;
+    const visDur = Math.max(0.1, displayDurationSec ?? clipDur);
+    const repeatRatio = loop ? visDur / clipDur : Math.min(1, visDur / clipDur);
 
     const maxBarHalfH = Math.max(2, size.h * 0.44);
     const volScale = Math.max(0.15, Math.min(1.4, volume));

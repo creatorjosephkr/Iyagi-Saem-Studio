@@ -317,15 +317,16 @@ export function computeClipWindows(
       : 0;
     const defaultStart = Math.max(0, cursor - rawOverlap);
     const hasExplicitStart = typeof clip.startSec === 'number' && Number.isFinite(clip.startSec);
-    const start = hasExplicitStart ? Math.max(defaultStart, Math.max(0, clip.startSec!)) : defaultStart;
-    const overlapIn =
-      i > 0
+    const hasGapFromPrev = i > 0 && hasExplicitStart && clip.startSec! > cursor + 0.02;
+    const start =
+      i === 0
         ? hasExplicitStart
-          ? start <= cursor + 0.02
-            ? Math.max(0, cursor - start)
-            : 0
-          : rawOverlap
-        : 0;
+          ? Math.max(0, clip.startSec!)
+          : 0
+        : hasGapFromPrev
+          ? Math.max(defaultStart, clip.startSec!)
+          : defaultStart;
+    const overlapIn = i > 0 && !hasGapFromPrev ? Math.max(0, cursor - start) : 0;
     const end = start + dur;
 
     if (windows.length > 0) {
@@ -500,6 +501,235 @@ export function rippleDeleteVideoClips(
     }
   }
   return { clips: nextClips, transitions: nextTransitions };
+}
+
+export interface VideoTimelineGap {
+  id: string;
+  clipId: string;
+  clipIndex: number;
+  startSec: number;
+  endSec: number;
+  durationSec: number;
+}
+
+export function computeVideoTimelineGaps(windows: ClipWindow[]): VideoTimelineGap[] {
+  const gaps: VideoTimelineGap[] = [];
+  for (let i = 0; i < windows.length; i++) {
+    const win = windows[i];
+    const prevEnd = i === 0 ? 0 : windows[i - 1].timelineEndSec;
+    const durationSec = Number((win.timelineStartSec - prevEnd).toFixed(3));
+    if (durationSec > 0.02) {
+      gaps.push({
+        id: `gap:${win.clip.id}`,
+        clipId: win.clip.id,
+        clipIndex: i,
+        startSec: prevEnd,
+        endSec: win.timelineStartSec,
+        durationSec,
+      });
+    }
+  }
+  return gaps;
+}
+
+export function deleteVideoTimelineGap(
+  clips: VideoClip[],
+  transitions: Record<string, TransitionItem>,
+  targetClipId: string,
+): { clips: VideoClip[]; transitions: Record<string, TransitionItem>; deletedGapSec: number } {
+  const windows = computeClipWindows(clips, transitions);
+  const idx = windows.findIndex((w) => w.clip.id === targetClipId);
+  if (idx === -1) return { clips, transitions, deletedGapSec: 0 };
+
+  const prevWin = idx > 0 ? windows[idx - 1] : null;
+  const prevEnd = prevWin ? prevWin.timelineEndSec : 0;
+  const gapDur = windows[idx].timelineStartSec - prevEnd;
+  if (gapDur <= 0.02) return { clips, transitions, deletedGapSec: 0 };
+
+  const rawOverlap = prevWin
+    ? getEffectiveTransitionDuration(
+        prevWin.effectiveDurationSec,
+        windows[idx].effectiveDurationSec,
+        transitions[prevWin.clip.id],
+      )
+    : 0;
+  const defaultStart = Math.max(0, prevEnd - rawOverlap);
+  const shiftSec = Math.max(0, windows[idx].timelineStartSec - defaultStart);
+
+  const nextClips = clips.map((c, i) => {
+    if (i < idx) return c;
+    if (i === idx) {
+      return { ...c, startSec: undefined };
+    }
+    if (typeof c.startSec === 'number' && Number.isFinite(c.startSec)) {
+      return {
+        ...c,
+        startSec: Math.max(0, Number((c.startSec - shiftSec).toFixed(2))),
+      };
+    }
+    return c;
+  });
+
+  return {
+    clips: nextClips,
+    transitions,
+    deletedGapSec: Number(shiftSec.toFixed(2)),
+  };
+}
+
+export type TimelineGapTrack = 'video' | 'tts' | 'bgm' | 'subtitle' | 'text';
+
+export interface TimelineTrackGap {
+  id: string;
+  track: TimelineGapTrack;
+  anchorId: string;
+  startSec: number;
+  endSec: number;
+  durationSec: number;
+}
+
+export function computeSpanTrackGaps(
+  track: Exclude<TimelineGapTrack, 'video'>,
+  spans: Array<{ id: string; startSec: number; endSec: number }>,
+  includeLeadingGap = false,
+): TimelineTrackGap[] {
+  if (spans.length === 0) return [];
+  const sorted = [...spans].sort((a, b) => a.startSec - b.startSec);
+  const gaps: TimelineTrackGap[] = [];
+  let maxEnd = 0;
+
+  for (let i = 0; i < sorted.length; i++) {
+    const item = sorted[i];
+    if (i === 0) {
+      if (includeLeadingGap && item.startSec > 0.02) {
+        const dur = Number(item.startSec.toFixed(3));
+        gaps.push({
+          id: `gap:${track}:${item.id}`,
+          track,
+          anchorId: item.id,
+          startSec: 0,
+          endSec: item.startSec,
+          durationSec: dur,
+        });
+      }
+      maxEnd = Math.max(0, item.endSec);
+      continue;
+    }
+
+    const dur = Number((item.startSec - maxEnd).toFixed(3));
+    if (dur > 0.02) {
+      gaps.push({
+        id: `gap:${track}:${item.id}`,
+        track,
+        anchorId: item.id,
+        startSec: maxEnd,
+        endSec: item.startSec,
+        durationSec: dur,
+      });
+    }
+    maxEnd = Math.max(maxEnd, item.endSec);
+  }
+
+  return gaps;
+}
+
+export function deleteTimelineTrackGap(
+  timeline: TimelineState,
+  track: TimelineGapTrack,
+  anchorId: string,
+): { timeline: TimelineState; deletedGapSec: number } {
+  if (track === 'video') {
+    const res = deleteVideoTimelineGap(timeline.videoClips, timeline.transitions, anchorId);
+    if (res.deletedGapSec <= 0) return { timeline, deletedGapSec: 0 };
+    return {
+      timeline: {
+        ...timeline,
+        videoClips: res.clips,
+        transitions: res.transitions,
+      },
+      deletedGapSec: res.deletedGapSec,
+    };
+  }
+
+  if (track === 'tts' || track === 'bgm') {
+    const fallbackEnd = Math.max(10, computeTotalTimelineDuration(timeline));
+    const isBgm = track === 'bgm';
+    const trackClips = timeline.audioClips.filter((ac) => (isBgm ? ac.track === 'bgm' : ac.track !== 'bgm'));
+    const spans = trackClips.map((ac) => ({
+      id: ac.id,
+      startSec: ac.startSec,
+      endSec: ac.startSec + getAudioClipTimelineDuration(ac, Math.max(10, fallbackEnd - ac.startSec)),
+    }));
+    const gap = computeSpanTrackGaps(track, spans).find((g) => g.anchorId === anchorId);
+    if (!gap) return { timeline, deletedGapSec: 0 };
+
+    const audioClips = timeline.audioClips.map((ac) => {
+      const matchesTrack = isBgm ? ac.track === 'bgm' : ac.track !== 'bgm';
+      if (!matchesTrack || ac.startSec < gap.endSec - 0.02) return ac;
+      return {
+        ...ac,
+        startSec: Math.max(0, Number((ac.startSec - gap.durationSec).toFixed(2))),
+      };
+    });
+    return {
+      timeline: { ...timeline, audioClips },
+      deletedGapSec: Number(gap.durationSec.toFixed(2)),
+    };
+  }
+
+  if (track === 'subtitle') {
+    const spans = timeline.subtitles.map((s) => ({
+      id: s.id,
+      startSec: s.startSec,
+      endSec: s.endSec,
+    }));
+    const gap = computeSpanTrackGaps('subtitle', spans).find((g) => g.anchorId === anchorId);
+    if (!gap) return { timeline, deletedGapSec: 0 };
+
+    const subtitles = timeline.subtitles.map((sub) => {
+      if (sub.startSec < gap.endSec - 0.02) return sub;
+      const nextStart = Math.max(0, Number((sub.startSec - gap.durationSec).toFixed(2)));
+      const nextEnd = Math.max(nextStart + 0.2, Number((sub.endSec - gap.durationSec).toFixed(2)));
+      return {
+        ...sub,
+        startSec: nextStart,
+        endSec: nextEnd,
+        words: sub.words.map((w) => ({
+          ...w,
+          startSec: Math.max(0, Number((w.startSec - gap.durationSec).toFixed(3))),
+          endSec: Math.max(0.08, Number((w.endSec - gap.durationSec).toFixed(3))),
+        })),
+      };
+    });
+    return {
+      timeline: { ...timeline, subtitles },
+      deletedGapSec: Number(gap.durationSec.toFixed(2)),
+    };
+  }
+
+  // track === 'text'
+  const spans = timeline.textOverlays.map((t) => ({
+    id: t.id,
+    startSec: t.startSec,
+    endSec: t.endSec,
+  }));
+  const gap = computeSpanTrackGaps('text', spans).find((g) => g.anchorId === anchorId);
+  if (!gap) return { timeline, deletedGapSec: 0 };
+
+  const textOverlays = timeline.textOverlays.map((txt) => {
+    if (txt.startSec < gap.endSec - 0.02) return txt;
+    const nextStart = Math.max(0, Number((txt.startSec - gap.durationSec).toFixed(2)));
+    const nextEnd = Math.max(nextStart + 0.2, Number((txt.endSec - gap.durationSec).toFixed(2)));
+    return {
+      ...txt,
+      startSec: nextStart,
+      endSec: nextEnd,
+    };
+  });
+  return {
+    timeline: { ...timeline, textOverlays },
+    deletedGapSec: Number(gap.durationSec.toFixed(2)),
+  };
 }
 
 export function reorderVideoClip(
@@ -1005,7 +1235,7 @@ export function snapTimelinePoint(
     return { valueSec: snapped, snappedToSec: snapped };
   }
 
-  const secondaryThreshold = thresholdSec * 0.75;
+  const secondaryThreshold = thresholdSec * 0.9;
   let bestTarget: number | null = null;
   let bestDist = Infinity;
   for (const t of extraTargetsSec) {
@@ -1061,8 +1291,8 @@ export function snapTimelineSpanMove(
     };
   }
 
-  // 2) Secondary targets (timeline start 0, video clip seam edges)
-  const secondaryThreshold = thresholdSec * 0.75;
+  // 2) Secondary targets (timeline start 0, all track clip left/right edges)
+  const secondaryThreshold = thresholdSec * 0.9;
   let bestStart: number | null = null;
   let bestTarget: number | null = null;
   let bestDist = Infinity;
@@ -1366,16 +1596,27 @@ export interface SnapExcludeTarget {
   id?: string;
 }
 
+export interface SnapExcludeMulti {
+  clipIds?: Set<string>;
+  audioIds?: Set<string>;
+  subtitleIds?: Set<string>;
+  textIds?: Set<string>;
+  aiDisclosure?: boolean;
+}
+
 export function getTimelineAllTrackBoundaries(
   timeline: TimelineState,
-  exclude?: SnapExcludeTarget,
+  exclude?: SnapExcludeTarget | SnapExcludeMulti,
 ): number[] {
   const raw: number[] = [0];
+  const single = exclude && 'kind' in exclude ? exclude : undefined;
+  const multi = exclude && !('kind' in exclude) ? exclude : undefined;
 
   // V1 video clips
   const windows = computeClipWindows(timeline.videoClips, timeline.transitions);
   for (const w of windows) {
-    if (exclude?.kind === 'video' && exclude.id === w.clip.id) {
+    if (multi?.clipIds?.has(w.clip.id)) continue;
+    if (single?.kind === 'video' && single.id === w.clip.id) {
       raw.push(w.timelineStartSec);
     } else {
       raw.push(w.timelineStartSec, w.timelineEndSec);
@@ -1384,25 +1625,28 @@ export function getTimelineAllTrackBoundaries(
 
   // AI disclosure track
   const ai = resolveAiDisclosure(timeline);
-  if (ai.enabled && exclude?.kind !== 'ai-disclosure') {
+  if (ai.enabled && single?.kind !== 'ai-disclosure' && !multi?.aiDisclosure) {
     raw.push(ai.startSec, ai.startSec + ai.durationSec);
   }
 
   // T2 text overlays
   for (const txt of timeline.textOverlays) {
-    if (exclude?.kind === 'text' && exclude.id === txt.id) continue;
+    if (single?.kind === 'text' && single.id === txt.id) continue;
+    if (multi?.textIds?.has(txt.id)) continue;
     raw.push(txt.startSec, txt.endSec);
   }
 
   // T1 subtitles
   for (const sub of timeline.subtitles) {
-    if (exclude?.kind === 'subtitle' && exclude.id === sub.id) continue;
+    if (single?.kind === 'subtitle' && single.id === sub.id) continue;
+    if (multi?.subtitleIds?.has(sub.id)) continue;
     raw.push(sub.startSec, sub.endSec);
   }
 
   // A2 TTS & A3 BGM audio clips
   for (const ac of timeline.audioClips) {
-    if (exclude?.kind === 'audio' && exclude.id === ac.id) continue;
+    if (single?.kind === 'audio' && single.id === ac.id) continue;
+    if (multi?.audioIds?.has(ac.id)) continue;
     raw.push(ac.startSec);
     const hasExplicitDur =
       typeof ac.durationSec === 'number' && Number.isFinite(ac.durationSec) && ac.durationSec > 0;
@@ -1836,6 +2080,23 @@ export function shiftSelectedTimelineItems(
         })
       : timeline.videoClips;
 
+  let nextTransitions = timeline.transitions;
+  if (clipSet.size > 0 && Math.abs(clampedDelta) > 0.01) {
+    const updatedTransitions = { ...timeline.transitions };
+    let transChanged = false;
+    for (let i = 0; i < timeline.videoClips.length - 1; i++) {
+      const cur = timeline.videoClips[i];
+      const nxt = timeline.videoClips[i + 1];
+      if (clipSet.has(cur.id) !== clipSet.has(nxt.id) && updatedTransitions[cur.id]) {
+        delete updatedTransitions[cur.id];
+        transChanged = true;
+      }
+    }
+    if (transChanged) {
+      nextTransitions = updatedTransitions;
+    }
+  }
+
   const nextAudioClips =
     audioSet.size > 0
       ? timeline.audioClips.map((ac) => {
@@ -1889,6 +2150,7 @@ export function shiftSelectedTimelineItems(
   return {
     ...timeline,
     videoClips: nextVideoClips,
+    transitions: nextTransitions,
     audioClips: nextAudioClips,
     subtitles: nextSubtitles,
     textOverlays: nextTextOverlays,

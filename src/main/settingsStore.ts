@@ -232,6 +232,7 @@ export class SettingsStore {
     const raw = await this.loadRaw();
     const geminiKey = decryptSecret(raw.geminiApiKeyEnc) || process.env.GEMINI_API_KEY || '';
     const ytSecret = decryptSecret(raw.youtubeClientSecretEnc);
+    const hasValidYtTokens = Boolean(decryptSecret(raw.youtubeTokensEnc));
     return {
       hasGeminiApiKey: Boolean(geminiKey),
       maskedGeminiApiKey: maskKey(geminiKey),
@@ -257,7 +258,10 @@ export class SettingsStore {
       projectsRootDir: raw.projectsRootDir,
       hasYoutubeClientConfig: Boolean(raw.youtubeClientId && ytSecret),
       youtubeClientId: raw.youtubeClientId,
-      youtubeConnectedChannel: raw.youtubeConnectedChannel,
+      youtubeConnectedChannel:
+        raw.youtubeClientId && ytSecret && hasValidYtTokens
+          ? raw.youtubeConnectedChannel
+          : undefined,
       flowSelectors: raw.flowSelectors,
       customArtStyles: raw.customArtStyles ?? [],
       theme: raw.theme === 'light' ? 'light' : 'dark',

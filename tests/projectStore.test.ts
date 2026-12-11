@@ -697,4 +697,52 @@ describe('scene count to duration helpers', () => {
     expect(after?.timeline.videoClips[0]?.trimEndSec).toBe(2.25);
     expect(after?.timeline.videoClips[0]?.speed).toBe(1);
   });
+
+  it('preserves all split video clips sharing the same sceneId across syncGeneratedClipsToTimeline', async () => {
+    const { useAppStore } = await import('../src/renderer/store/useAppStore');
+    const proj = createEmptyProject('split-preserve', 'shorts');
+    proj.plan.scenes = [
+      {
+        id: 'sc1',
+        index: 1,
+        title: 'Scene 1',
+        narration: '안녕하세요',
+        imagePrompt: '',
+        videoPrompt: '',
+        cameraMovement: '',
+        bgmMood: '',
+        durationSec: 5,
+        characterIds: [],
+        imageStatus: 'completed',
+        videoStatus: 'completed',
+        clipPath: '/tmp/sc1.mp4',
+      },
+    ];
+    proj.timeline.videoClips = [
+      {
+        id: 'vc1',
+        sceneId: 'sc1',
+        name: '씬 1: Scene 1',
+        filePath: '/tmp/sc1.mp4',
+        sourceDurationSec: 5,
+        trimStartSec: 0,
+        trimEndSec: 5,
+        speed: 1,
+        volume: 1,
+        muted: false,
+        hasAudio: true,
+      },
+    ];
+
+    useAppStore.setState({ project: proj, settings: null, selectedClipId: 'vc1', currentTimeSec: 2.0 });
+    useAppStore.getState().splitSelectedClipAtPlayhead();
+    expect(useAppStore.getState().project?.timeline.videoClips).toHaveLength(2);
+
+    // Reopening project triggers syncGeneratedClipsToTimeline
+    useAppStore.getState().syncGeneratedClipsToTimeline();
+    const after = useAppStore.getState().project;
+    expect(after?.timeline.videoClips).toHaveLength(2);
+    expect(after?.timeline.videoClips[0]?.trimEndSec).toBe(2);
+    expect(after?.timeline.videoClips[1]?.trimStartSec).toBe(2);
+  });
 });

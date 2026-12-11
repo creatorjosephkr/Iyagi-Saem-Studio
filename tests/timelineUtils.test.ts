@@ -12,11 +12,15 @@ import {
   computeFadeAlpha,
   computeFitToViewZoom,
   computeOverlayFrameKey,
+  computeSpanTrackGaps,
   computeThumbnailCharScales,
   computeThumbnailLayerCenterY,
   computeTimelineTrackLayout,
   computeTotalTimelineDuration,
   computeTotalVideoDuration,
+  computeVideoTimelineGaps,
+  deleteTimelineTrackGap,
+  deleteVideoTimelineGap,
   findAdjacentClipBoundary,
   fitVideoClipToNarrationDuration,
   formatRgbaColor,
@@ -1310,5 +1314,234 @@ describe('timelineUtils', () => {
     // Boundary continuity at 0 -> 20 and 70 -> 100
     expect(computeThumbnailLayerCenterY(0, H, blockH) - blockH / 2).toBeCloseTo(0, 4);
     expect(computeThumbnailLayerCenterY(100, H, blockH) + blockH / 2).toBeCloseTo(H, 4);
+  });
+
+  it('detects and deletes V1 video timeline gaps while preserving subsequent relative gaps', () => {
+    const c1 = makeClip('c1', 3);
+    const c2 = { ...makeClip('c2', 3), startSec: 5 };
+    const c3 = { ...makeClip('c3', 2), startSec: 10 };
+
+    const windowsBefore = computeClipWindows([c1, c2, c3], {});
+    const gapsBefore = computeVideoTimelineGaps(windowsBefore);
+    expect(gapsBefore).toHaveLength(2);
+    expect(gapsBefore[0]).toMatchObject({
+      clipId: 'c2',
+      startSec: 3,
+      endSec: 5,
+      durationSec: 2,
+    });
+    expect(gapsBefore[1]).toMatchObject({
+      clipId: 'c3',
+      startSec: 8,
+      endSec: 10,
+      durationSec: 2,
+    });
+
+    const deleted = deleteVideoTimelineGap([c1, c2, c3], {}, 'c2');
+    expect(deleted.deletedGapSec).toBe(2);
+    const windowsAfter = computeClipWindows(deleted.clips, deleted.transitions);
+    expect(windowsAfter[1].timelineStartSec).toBe(3);
+    expect(windowsAfter[2].timelineStartSec).toBe(8);
+    expect(computeVideoTimelineGaps(windowsAfter)).toHaveLength(1);
+  });
+
+  it('collects other-track boundaries while excluding dragged items and steps 5 frames', () => {
+    const project = createEmptyProject('snap-multi', 'shorts');
+    project.timeline.videoClips = [makeClip('v1', 4)];
+    project.timeline.audioClips = [
+      {
+        id: 'a1',
+        track: 'tts',
+        name: 'TTS 1',
+        filePath: '/tmp/a1.wav',
+        sourceDurationSec: 2,
+        startSec: 1.5,
+        trimStartSec: 0,
+        trimEndSec: 2,
+        volume: 1,
+        fadeInSec: 0,
+        fadeOutSec: 0,
+        loop: false,
+      },
+    ];
+    project.timeline.subtitles = [
+      {
+        id: 's1',
+        text: 'hello',
+        startSec: 5.0,
+        endSec: 7.0,
+        presetId: 'classic-youtube',
+        words: [],
+      },
+    ];
+
+    const boundaries = getTimelineAllTrackBoundaries(project.timeline, {
+      audioIds: new Set(['a1']),
+    });
+    expect(boundaries).toContain(0);
+    expect(boundaries).toContain(4);
+    expect(boundaries).toContain(5);
+    expect(boundaries).toContain(7);
+    expect(boundaries).not.toContain(1.5);
+    expect(boundaries).not.toContain(3.5);
+
+    // Dragged 2s clip right edge snaps to subtitle start (5.0s) -> startSec = 3.0s
+    const snapRightEdge = snapTimelineSpanMove(2.92, 2.0, 20.0, boundaries, 0.2);
+    expect(snapRightEdge.startSec).toBe(3.0);
+    expect(snapRightEdge.snappedToSec).toBe(5.0);
+
+    // 5-frame step at 30fps (5/30 = 0.1667s)
+    expect(stepTimelineByFrames(1.0, 30, 5, 10)).toBeCloseTo(1.167, 3);
+    expect(stepTimelineByFrames(1.0, 30, -5, 10)).toBeCloseTo(0.833, 3);
+  });
+
+  it('deletes gaps on TTS, subtitle, and text tracks and shifts all right-side clips on that track', () => {
+    const project = createEmptyProject('track-gaps', 'shorts');
+    project.timeline.audioClips = [
+      {
+        id: 't1',
+        track: 'tts',
+        name: 'TTS 1',
+        filePath: '/tmp/t1.wav',
+        sourceDurationSec: 2,
+        startSec: 1,
+        trimStartSec: 0,
+        trimEndSec: 2,
+        volume: 1,
+        fadeInSec: 0,
+        fadeOutSec: 0,
+        loop: false,
+      },
+      {
+        id: 't2',
+        track: 'tts',
+        name: 'TTS 2',
+        filePath: '/tmp/t2.wav',
+        sourceDurationSec: 2,
+        startSec: 5,
+        trimStartSec: 0,
+        trimEndSec: 2,
+        volume: 1,
+        fadeInSec: 0,
+        fadeOutSec: 0,
+        loop: false,
+      },
+      {
+        id: 't3',
+        track: 'tts',
+        name: 'TTS 3',
+        filePath: '/tmp/t3.wav',
+        sourceDurationSec: 2,
+        startSec: 8,
+        trimStartSec: 0,
+        trimEndSec: 2,
+        volume: 1,
+        fadeInSec: 0,
+        fadeOutSec: 0,
+        loop: false,
+      },
+    ];
+    project.timeline.subtitles = [
+      {
+        id: 's1',
+        text: 'one',
+        startSec: 0,
+        endSec: 2,
+        presetId: 'classic-youtube',
+        words: [],
+      },
+      {
+        id: 's2',
+        text: 'two',
+        startSec: 4.5,
+        endSec: 6.5,
+        presetId: 'classic-youtube',
+        words: [{ word: 'two', startSec: 4.5, endSec: 6.5 }],
+      },
+      {
+        id: 's3',
+        text: 'three',
+        startSec: 8,
+        endSec: 10,
+        presetId: 'classic-youtube',
+        words: [],
+      },
+    ];
+
+    const ttsGaps = computeSpanTrackGaps(
+      'tts',
+      project.timeline.audioClips.map((a) => ({
+        id: a.id,
+        startSec: a.startSec,
+        endSec: a.startSec + (a.trimEndSec - a.trimStartSec),
+      })),
+    );
+    expect(ttsGaps).toHaveLength(2);
+    expect(ttsGaps[0]).toMatchObject({ anchorId: 't2', startSec: 3, endSec: 5, durationSec: 2 });
+
+    const afterTts = deleteTimelineTrackGap(project.timeline, 'tts', 't2');
+    expect(afterTts.deletedGapSec).toBe(2);
+    expect(afterTts.timeline.audioClips.map((a) => a.startSec)).toEqual([1, 3, 6]);
+    // Subtitles untouched when deleting TTS gap
+    expect(afterTts.timeline.subtitles.map((s) => s.startSec)).toEqual([0, 4.5, 8]);
+
+    const afterSub = deleteTimelineTrackGap(afterTts.timeline, 'subtitle', 's2');
+    expect(afterSub.deletedGapSec).toBe(2.5);
+    expect(afterSub.timeline.subtitles.map((s) => [s.startSec, s.endSec])).toEqual([
+      [0, 2],
+      [2, 4],
+      [5.5, 7.5],
+    ]);
+    expect(afterSub.timeline.subtitles[1].words[0]).toMatchObject({
+      startSec: 2,
+      endSec: 4,
+    });
+  });
+
+  it('restores transition overlap when separated video clips are brought back together', () => {
+    const c1 = makeClip('c1', 3);
+    const c2Separated = { ...makeClip('c2', 3), startSec: 5 };
+    const transitions = {
+      c1: { id: 'tr1', afterClipId: 'c1', type: 'fade' as const, durationSec: 1 },
+    };
+
+    // With gap (3s -> 5s), transition overlap is 0
+    const separatedWins = computeClipWindows([c1, c2Separated], transitions);
+    expect(separatedWins[1].timelineStartSec).toBe(5);
+    expect(separatedWins[1].transitionInSec).toBe(0);
+
+    // When c2 is dragged back to touch c1's end (startSec: 3), transition overlap (1s) applies
+    const c2Touching = { ...makeClip('c2', 3), startSec: 3 };
+    const touchingWins = computeClipWindows([c1, c2Touching], transitions);
+    expect(touchingWins[1].timelineStartSec).toBe(2);
+    expect(touchingWins[1].transitionInSec).toBe(1);
+    expect(touchingWins[0].transitionOutSec).toBe(1);
+  });
+
+  it('clears transition and moves clip to dragged position when separating a clip with transition', () => {
+    const project = createEmptyProject('drag-clear-trans', 'shorts');
+    project.timeline.videoClips = [makeClip('c1', 3), makeClip('c2', 3)];
+    project.timeline.transitions = {
+      c1: { id: 'tr1', afterClipId: 'c1', type: 'fade', durationSec: 1 },
+    };
+
+    const snapshot = {
+      clipStarts: { c2: 2 },
+      audioStarts: {},
+      subtitleRanges: {},
+      textRanges: {},
+    };
+    const shifted = shiftSelectedTimelineItems(
+      project.timeline,
+      { clipIds: ['c2'], audioIds: [], subtitleIds: [], textIds: [] },
+      snapshot,
+      2.5,
+    );
+
+    expect(shifted.transitions.c1).toBeUndefined();
+    expect(shifted.videoClips[1].startSec).toBe(4.5);
+    const wins = computeClipWindows(shifted.videoClips, shifted.transitions);
+    expect(wins[1].timelineStartSec).toBe(4.5);
+    expect(wins[1].transitionInSec).toBe(0);
   });
 });

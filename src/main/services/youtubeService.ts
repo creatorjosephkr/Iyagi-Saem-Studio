@@ -155,19 +155,46 @@ export async function uploadVideoToYouTube(options: {
   const oauth2Client = createOAuthClient(clientId, clientSecret);
   oauth2Client.setCredentials(tokens);
 
+  // Persist refreshed access/refresh tokens so subsequent uploads stay authorized
+  oauth2Client.on('tokens', (newTokens) => {
+    const merged: YouTubeTokens = {
+      ...tokens,
+      ...(newTokens as YouTubeTokens),
+      refresh_token: newTokens.refresh_token || tokens.refresh_token,
+    };
+    void settingsStore.getPublicSettings().then((pub) =>
+      settingsStore.setYouTubeAuth(merged, pub.youtubeConnectedChannel),
+    );
+  });
+
   const yt = google.youtube({ version: 'v3', auth: oauth2Client });
   const fileStat = fs.statSync(project.exportedVideoPath);
   const totalBytes = Math.max(1, fileStat.size);
 
-  let description = config.description || '';
-  const tags = [...(config.tags || [])];
+  const safeTitle = (config.title || project.plan.selectedTitle || project.name || '새 영상')
+    .replace(/[<>]/g, '')
+    .trim()
+    .slice(0, 100) || '새 영상';
+
+  let description = (config.description || '').replace(/[<>]/g, '');
+  const rawTags = [...(config.tags || [])]
+    .map((t) => t.replace(/[<>]/g, '').trim())
+    .filter(Boolean);
   if (project.format === 'shorts' && config.autoAppendShortsTag) {
     if (!description.toLowerCase().includes('#shorts')) {
       description = `${description.trim()}\n\n#Shorts`.trim();
     }
-    if (!tags.some((t) => t.toLowerCase() === 'shorts')) {
-      tags.unshift('Shorts');
+    if (!rawTags.some((t) => t.toLowerCase() === 'shorts')) {
+      rawTags.unshift('Shorts');
     }
+  }
+  const tags: string[] = [];
+  let tagChars = 0;
+  for (const t of rawTags) {
+    const nextChars = tagChars + t.length + (tags.length > 0 ? 1 : 0);
+    if (nextChars > 480) break;
+    tags.push(t);
+    tagChars = nextChars;
   }
 
   onProgress({
@@ -186,38 +213,73 @@ export async function uploadVideoToYouTube(options: {
     selfDeclaredMadeForKids: config.madeForKids,
   };
   if (config.scheduledAt) {
-    statusPayload.publishAt = new Date(config.scheduledAt).toISOString();
+    const scheduledDate = new Date(config.scheduledAt);
+    if (!Number.isNaN(scheduledDate.getTime())) {
+      statusPayload.publishAt = scheduledDate.toISOString();
+    }
   }
 
-  const insertRes = await yt.videos.insert(
-    {
-      part: ['snippet', 'status'],
-      requestBody: {
-        snippet: {
-          title: config.title.slice(0, 100),
-          description,
-          tags,
-          categoryId: config.categoryId || '24',
-          defaultLanguage: 'ko',
+  let insertRes;
+  try {
+    insertRes = await yt.videos.insert(
+      {
+        part: ['snippet', 'status'],
+        requestBody: {
+          snippet: {
+            title: safeTitle,
+            description,
+            tags,
+            categoryId: config.categoryId || '24',
+            defaultLanguage: 'ko',
+          },
+          status: statusPayload,
         },
-        status: statusPayload,
+        media: {
+          body: fs.createReadStream(project.exportedVideoPath),
+        },
       },
-      media: {
-        body: fs.createReadStream(project.exportedVideoPath),
+      {
+        onUploadProgress: (evt) => {
+          const pct = Math.min(95, Math.round((evt.bytesRead / totalBytes) * 95));
+          onProgress({
+            projectId: project.id,
+            phase: 'uploading_video',
+            percent: pct,
+            message: `영상 업로드 중... ${pct}%`,
+          });
+        },
       },
-    },
-    {
-      onUploadProgress: (evt) => {
-        const pct = Math.min(95, Math.round((evt.bytesRead / totalBytes) * 95));
-        onProgress({
-          projectId: project.id,
-          phase: 'uploading_video',
-          percent: pct,
-          message: `영상 업로드 중... ${pct}%`,
-        });
-      },
-    },
-  );
+    );
+  } catch (err: unknown) {
+    const anyErr = err as {
+      message?: string;
+      response?: { status?: number; data?: { error?: string | { message?: string; errors?: Array<{ reason?: string; message?: string }> } } };
+    };
+    const apiErr = anyErr?.response?.data?.error;
+    const apiMsg =
+      typeof apiErr === 'string'
+        ? apiErr
+        : apiErr?.message || apiErr?.errors?.[0]?.message || anyErr?.message || String(err);
+    const reason = typeof apiErr === 'object' ? apiErr?.errors?.[0]?.reason : undefined;
+    const status = anyErr?.response?.status;
+
+    if (
+      status === 401 ||
+      apiMsg.toLowerCase().includes('invalid_grant') ||
+      apiMsg.toLowerCase().includes('invalid credentials')
+    ) {
+      throw new Error(
+        'YouTube 인증 토큰이 만료되었거나 유효하지 않습니다. 설정에서 YouTube 채널 연결을 해제한 뒤 다시 연결해주세요.',
+      );
+    }
+    if (reason === 'youtubeSignupRequired') {
+      throw new Error('연결된 Google 계정에 YouTube 채널이 생성되어 있지 않습니다.');
+    }
+    if (reason === 'uploadLimitExceeded') {
+      throw new Error('YouTube 일일 업로드 한도를 초과했습니다. 잠시 후 다시 시도해주세요.');
+    }
+    throw new Error(`YouTube 업로드 실패${status ? ` (${status})` : ''}: ${apiMsg}`);
+  }
 
   const videoId = insertRes.data.id;
   if (!videoId) {

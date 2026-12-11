@@ -29,8 +29,10 @@ import {
   buildSmoothConnectionPatch,
   computeClipWindows,
   computeFitToViewZoom,
+  computeSpanTrackGaps,
   computeTimelineTrackLayout,
   computeTotalTimelineDuration,
+  computeVideoTimelineGaps,
   formatTimecode,
   getAudioClipTimelineDuration,
   getTimelineAllTrackBoundaries,
@@ -43,6 +45,8 @@ import {
   type MultiMoveSnapshot,
   type SnapExcludeTarget,
   type StillInfoByClipId,
+  type TimelineGapTrack,
+  type TimelineTrackGap,
 } from '../../shared/timelineUtils';
 import { useAppStore } from '../store/useAppStore';
 import { AudioWaveform } from './AudioWaveform';
@@ -69,6 +73,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
     selectedTextId,
     selectedTextIds,
     selectedAiDisclosure,
+    selectedGap,
     bridgeFocusRequest,
     pastTimelines,
     futureTimelines,
@@ -84,10 +89,12 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
     selectSubtitle,
     selectText,
     selectAiDisclosure,
+    selectTimelineGap,
     setMarqueeSelection,
     clearSelection,
     splitSelectedClipAtPlayhead,
     deleteSelectedClip,
+    deleteTimelineGap,
     deleteSelectedTimelineItems,
     moveSelectedTimelineItems,
     duplicateSelectedClip,
@@ -127,6 +134,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
   const scrubCleanupRef = useRef<(() => void) | null>(null);
   const marqueeCleanupRef = useRef<(() => void) | null>(null);
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
+  const sceneClipPickerRef = useRef<HTMLDivElement | null>(null);
   const [draggedClipIndex, setDraggedClipIndex] = useState<number | null>(null);
   const [smoothConnecting, setSmoothConnecting] = useState(false);
   const [ttsGenerating, setTtsGenerating] = useState(false);
@@ -149,10 +157,14 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
-    kind: 'video' | 'audio' | 'subtitle' | 'text' | 'ai-disclosure';
+    kind: 'video' | 'audio' | 'subtitle' | 'text' | 'ai-disclosure' | 'gap';
     id: string;
     label: string;
+    gapTrack?: TimelineGapTrack;
   } | null>(null);
+  const [sceneClipPickerPos, setSceneClipPickerPos] = useState<{ x: number; y: number } | null>(
+    null,
+  );
 
   useEffect(() => {
     return () => {
@@ -182,11 +194,33 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
     };
   }, [contextMenu]);
 
+  useEffect(() => {
+    if (!sceneClipPickerPos) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (sceneClipPickerRef.current?.contains(e.target as Node)) return;
+      setSceneClipPickerPos(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSceneClipPickerPos(null);
+    };
+    const onScroll = () => setSceneClipPickerPos(null);
+    const el = tracksRef.current;
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    el?.addEventListener('scroll', onScroll);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+      el?.removeEventListener('scroll', onScroll);
+    };
+  }, [sceneClipPickerPos]);
+
   const openItemContextMenu = (
     e: React.MouseEvent,
-    kind: 'video' | 'audio' | 'subtitle' | 'text' | 'ai-disclosure',
+    kind: 'video' | 'audio' | 'subtitle' | 'text' | 'ai-disclosure' | 'gap',
     id: string,
     label: string,
+    gapTrack?: TimelineGapTrack,
   ) => {
     e.preventDefault();
     e.stopPropagation();
@@ -213,6 +247,8 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
         selectSubtitle(id);
       } else if (kind === 'text') {
         selectText(id);
+      } else if (kind === 'gap' && gapTrack) {
+        selectTimelineGap({ track: gapTrack, anchorId: id });
       } else if (kind === 'ai-disclosure') {
         selectAiDisclosure(true);
       }
@@ -226,7 +262,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
       e.clientY + estimatedHeight > window.innerHeight - 8
         ? Math.max(8, e.clientY - estimatedHeight)
         : e.clientY;
-    setContextMenu({ x, y, kind, id, label });
+    setContextMenu({ x, y, kind, id, label, gapTrack });
   };
 
   const zoomTo = useCallback(
@@ -443,12 +479,50 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
   const aiDisclosure = resolveAiDisclosure(timeline);
   const windows = computeClipWindows(timeline.videoClips, timeline.transitions);
   const totalDur = trackLayout.rulerDurationSec;
+  const videoGaps: TimelineTrackGap[] = computeVideoTimelineGaps(windows).map((g) => ({
+    id: g.id,
+    track: 'video',
+    anchorId: g.clipId,
+    startSec: g.startSec,
+    endSec: g.endSec,
+    durationSec: g.durationSec,
+  }));
+  const textGaps = computeSpanTrackGaps(
+    'text',
+    timeline.textOverlays.map((t) => ({ id: t.id, startSec: t.startSec, endSec: t.endSec })),
+  );
+  const subtitleGaps = computeSpanTrackGaps(
+    'subtitle',
+    timeline.subtitles.map((s) => ({ id: s.id, startSec: s.startSec, endSec: s.endSec })),
+  );
+  const ttsGaps = computeSpanTrackGaps(
+    'tts',
+    timeline.audioClips
+      .filter((a) => a.track !== 'bgm')
+      .map((a) => ({
+        id: a.id,
+        startSec: a.startSec,
+        endSec: a.startSec + Math.max(0.2, a.trimEndSec - a.trimStartSec),
+      })),
+  );
+  const bgmGaps = computeSpanTrackGaps(
+    'bgm',
+    timeline.audioClips
+      .filter((a) => a.track === 'bgm')
+      .map((a) => ({
+        id: a.id,
+        startSec: a.startSec,
+        endSec:
+          a.startSec +
+          getAudioClipTimelineDuration(a, Math.max(10, totalDur - a.startSec)),
+      })),
+  );
   const timelineWidthPx = trackLayout.timelineWidthPx;
 
   const getSnapThresholdSec = () => {
     if (!snapEnabled) return 0;
     const zoom = Math.max(5, useAppStore.getState().timelineZoom);
-    return 11 / zoom;
+    return 14 / zoom;
   };
 
   const getAllTrackSnapTargets = (exclude?: SnapExcludeTarget) =>
@@ -689,6 +763,41 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
     setToast('영상 클립을 타임라인에 추가했습니다.');
   };
 
+  const handleAddGeneratedSceneClip = (sceneId: string) => {
+    const sc = project.plan.scenes.find((s) => s.id === sceneId);
+    if (!sc || !sc.clipPath) return;
+    const newId = uuidv4();
+    const dur = sc.durationSec || 5;
+    updateProject(
+      (p) => ({
+        ...p,
+        timeline: {
+          ...p.timeline,
+          videoClips: [
+            ...p.timeline.videoClips,
+            {
+              id: newId,
+              sceneId: sc.id,
+              name: `씬 ${sc.index}: ${sc.title}`,
+              filePath: sc.clipPath!,
+              sourceDurationSec: dur,
+              trimStartSec: 0,
+              trimEndSec: dur,
+              speed: 1,
+              volume: 1,
+              muted: false,
+              hasAudio: true,
+            },
+          ],
+        },
+      }),
+      true,
+    );
+    selectClip(newId);
+    setSceneClipPickerPos(null);
+    setToast(`씬 ${sc.index} 영상을 타임라인에 추가했습니다.`);
+  };
+
   const handleImportBgm = async () => {
     const picked = await window.flowcut.pickFile({
       title: '배경음악(BGM) 가져오기',
@@ -736,26 +845,48 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
     const playhead = useAppStore.getState().currentTimeSec;
     const threshold = getSnapThresholdSec();
     const targets = getAllTrackSnapTargets({ kind: 'video', id: clipId });
+    const clipIdx = windows.findIndex((w) => w.clip.id === clipId);
+    const prevWin = clipIdx > 0 ? windows[clipIdx - 1] : null;
+    const origTimelineEnd = winTimelineStartSec + (origTrimEnd - origTrimStart) / speed;
+    const minTimelineStart = prevWin
+      ? Math.max(0, prevWin.timelineEndSec - (windows[clipIdx]?.transitionInSec ?? 0))
+      : 0;
 
     const onMove = (mv: MouseEvent) => {
       const pxDelta = mv.clientX - startX;
       if (!moved && Math.abs(pxDelta) < 3) return;
       moved = true;
-      const dxSec = (pxDelta / timelineZoom) * speed;
+      const dxTimelineSec = pxDelta / timelineZoom;
+      const dxSec = dxTimelineSec * speed;
       const shouldRecord = !recordedUndo;
       recordedUndo = true;
 
       if (edge === 'left') {
-        const rawStart = Math.max(0, Math.min(origTrimEnd - 0.3, origTrimStart + dxSec));
-        const rawTimelineEnd = winTimelineStartSec + (origTrimEnd - rawStart) / speed;
-        const snap = snapTimelinePoint(rawTimelineEnd, playhead, targets, threshold);
+        const minBySource = winTimelineStartSec - origTrimStart / speed;
+        const minAllowedStart = Math.max(minTimelineStart, minBySource);
+        const maxAllowedStart = origTimelineEnd - 0.3 / speed;
+        const rawTimelineStart = Math.max(
+          minAllowedStart,
+          Math.min(maxAllowedStart, winTimelineStartSec + dxTimelineSec),
+        );
+        const snap = snapTimelinePoint(rawTimelineStart, playhead, targets, threshold);
         setActiveSnapSec(snap.snappedToSec);
-        const targetDur = snap.valueSec - winTimelineStartSec;
-        const nextStart =
-          snap.snappedToSec !== null
-            ? Math.max(0, Math.min(origTrimEnd - 0.3, origTrimEnd - targetDur * speed))
-            : rawStart;
-        updateClip(clipId, { trimStartSec: Number(nextStart.toFixed(2)) }, shouldRecord);
+        const nextTimelineStart = Math.max(
+          minAllowedStart,
+          Math.min(maxAllowedStart, snap.valueSec),
+        );
+        const nextTrimStart = Math.max(
+          0,
+          Math.min(origTrimEnd - 0.3, origTrimStart + (nextTimelineStart - winTimelineStartSec) * speed),
+        );
+        updateClip(
+          clipId,
+          {
+            startSec: Number(nextTimelineStart.toFixed(2)),
+            trimStartSec: Number(nextTrimStart.toFixed(2)),
+          },
+          shouldRecord,
+        );
       } else {
         const rawEnd = Math.min(sourceDur, Math.max(origTrimStart + 0.3, origTrimEnd + dxSec));
         const rawTimelineEnd = winTimelineStartSec + (rawEnd - origTrimStart) / speed;
@@ -929,10 +1060,13 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
     const minOrigStart = origStarts.length > 0 ? Math.min(...origStarts) : 0;
     const playhead = st.currentTimeSec;
     const threshold = getSnapThresholdSec();
-    const targets = getTimelineAllTrackBoundaries(curTimeline).filter(
-      (pt) =>
-        !origStarts.some((s) => Math.abs(s - pt) < 0.001),
-    );
+    const targets = getTimelineAllTrackBoundaries(curTimeline, {
+      clipIds: clipSet,
+      audioIds: audioSet,
+      subtitleIds: subSet,
+      textIds: textSet,
+      aiDisclosure: st.selectedAiDisclosure,
+    });
 
     const startX = e.clientX;
     let moved = false;
@@ -1319,11 +1453,69 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
     selectedClipIds.length +
     selectedAudioIds.length +
     selectedSubtitleIds.length +
-    selectedTextIds.length;
+    selectedTextIds.length +
+    (selectedGap ? 1 : 0);
   const totalSelectedCount = deletableSelectedCount + (selectedAiDisclosure ? 1 : 0);
   const canMatchNarrationDuration =
     timeline.videoClips.some((c) => Boolean(c.sceneId)) &&
     timeline.audioClips.some((a) => a.track === 'tts' && Boolean(a.sceneId));
+
+  const renderTrackGaps = (gaps: TimelineTrackGap[], insetClass = 'top-1.5 bottom-1.5') =>
+    gaps.map((gap) => {
+      const isGapSelected =
+        selectedGap?.track === gap.track && selectedGap.anchorId === gap.anchorId;
+      const gapLeftPx = gap.startSec * timelineZoom;
+      const gapWidthPx = Math.max(8, gap.durationSec * timelineZoom);
+      return (
+        <div
+          key={gap.id}
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            selectTimelineGap({ track: gap.track, anchorId: gap.anchorId });
+          }}
+          onDoubleClick={(e) => {
+            e.stopPropagation();
+            deleteTimelineGap(gap.track, gap.anchorId);
+          }}
+          onContextMenu={(e) =>
+            openItemContextMenu(
+              e,
+              'gap',
+              gap.anchorId,
+              `빈 공간 (${gap.durationSec.toFixed(1)}s)`,
+              gap.track,
+            )
+          }
+          style={{ left: `${gapLeftPx}px`, width: `${gapWidthPx}px` }}
+          title={`빈 공간 ${gap.durationSec.toFixed(1)}s — 클릭 후 Delete 또는 더블클릭으로 오른쪽 클립 당겨 채우기`}
+          className={`absolute ${insetClass} rounded-lg border border-dashed cursor-pointer flex items-center justify-center transition ${
+            isGapSelected
+              ? 'bg-rose-500/20 border-rose-400 ring-1 ring-rose-400/60 text-rose-200 z-10'
+              : 'bg-zinc-800/35 border-zinc-600/60 text-zinc-400 hover:bg-rose-500/15 hover:border-rose-400/70 hover:text-rose-200'
+          }`}
+        >
+          {gapWidthPx >= 44 && (
+            <span className="text-[11px] font-medium truncate px-1.5 pointer-events-none">
+              {isGapSelected ? '삭제 (Del)' : `${gap.durationSec.toFixed(1)}s`}
+            </span>
+          )}
+          {isGapSelected && gapWidthPx >= 24 && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                deleteTimelineGap(gap.track, gap.anchorId);
+              }}
+              className="ml-0.5 p-0.5 rounded bg-rose-500/80 hover:bg-rose-500 text-white cursor-pointer shrink-0"
+              title="빈 공간 삭제"
+            >
+              <Trash2 className="w-3 h-3" />
+            </button>
+          )}
+        </div>
+      );
+    });
 
   const focusTimelineContainer = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement | null;
@@ -1767,6 +1959,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
               T2 자유 텍스트
             </div>
             <div className="relative flex-1 bg-zinc-950/30">
+              {renderTrackGaps(textGaps, 'top-1 bottom-1')}
               {timeline.textOverlays.map((txt) => {
                 const txtDur = Math.max(0.3, txt.endSec - txt.startSec);
                 const txtWidthPx = Math.max(24, txtDur * timelineZoom);
@@ -1879,6 +2072,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
               T1 자동 자막
             </div>
             <div className="relative flex-1 bg-zinc-950/30">
+              {renderTrackGaps(subtitleGaps, 'top-1 bottom-1')}
               {timeline.subtitles.map((sub) => {
                 const subDur = Math.max(0.25, sub.endSec - sub.startSec);
                 const subWidthPx = Math.max(20, subDur * timelineZoom);
@@ -2010,6 +2204,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
               </button>
             </div>
             <div className="relative flex-1 bg-zinc-950/40">
+              {renderTrackGaps(videoGaps)}
               {windows.map((win, idx) => {
                 const selectionOrder = selectedClipIds.indexOf(win.clip.id);
                 const isSelected = selectionOrder !== -1 || selectedClipId === win.clip.id;
@@ -2026,11 +2221,13 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                 return (
                   <React.Fragment key={win.clip.id}>
                     <div
-                      draggable={!inMultiMove}
                       data-timeline-item-kind="video"
                       data-timeline-item-id={win.clip.id}
                       onMouseDown={(e) => {
-                        if (isMovableMultiSelected('video', win.clip.id)) {
+                        if (e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+                          if (!isMovableMultiSelected('video', win.clip.id)) {
+                            selectClip(win.clip.id);
+                          }
                           startMultiItemMoveDrag(
                             e,
                             win.timelineStartSec,
@@ -2040,23 +2237,6 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                           return;
                         }
                         e.stopPropagation();
-                      }}
-                      onDragStart={() => setDraggedClipIndex(idx)}
-                      onDragOver={(e) => e.preventDefault()}
-                      onDrop={() => {
-                        if (draggedClipIndex !== null && draggedClipIndex !== idx) {
-                          const draggedClip = windows[draggedClipIndex]?.clip;
-                          if (
-                            draggedClip &&
-                            selectedClipIds.length >= 2 &&
-                            selectedClipIds.includes(draggedClip.id)
-                          ) {
-                            reorderSelectedClips(idx);
-                          } else {
-                            reorderClips(draggedClipIndex, idx);
-                          }
-                        }
-                        setDraggedClipIndex(null);
                       }}
                       onClick={(e) => {
                         if (e.metaKey || e.ctrlKey) {
@@ -2172,7 +2352,8 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                     </div>
 
                     {/* Transition & AI bridge badge between clips */}
-                    {idx < windows.length - 1 && (
+                    {idx < windows.length - 1 &&
+                      windows[idx + 1].timelineStartSec <= win.timelineEndSec + 0.02 && (
                       <button
                         onMouseDown={(e) => e.stopPropagation()}
                         onClick={(e) => {
@@ -2199,6 +2380,42 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                   </React.Fragment>
                 );
               })}
+              {/* Trailing empty-space hover area to add a video clip */}
+              <div
+                style={{
+                  left: `${
+                    (windows.length > 0 ? windows[windows.length - 1].timelineEndSec : 0) *
+                      timelineZoom +
+                    (windows.length > 0 ? 6 : 0)
+                  }px`,
+                  right: 0,
+                }}
+                className="group/v1-add absolute top-1.5 bottom-1.5 flex items-center pl-1.5"
+              >
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const menuW = 280;
+                    const menuH = 260;
+                    const x = Math.max(8, Math.min(rect.left, window.innerWidth - menuW - 8));
+                    const y =
+                      rect.bottom + 6 + menuH > window.innerHeight - 8
+                        ? Math.max(8, rect.top - menuH - 6)
+                        : rect.bottom + 6;
+                    setSceneClipPickerPos({ x, y });
+                  }}
+                  title="2단계에서 만든 영상 목록에서 추가"
+                  aria-label="영상 클립 추가"
+                  className={`${
+                    sceneClipPickerPos ? 'opacity-100' : 'opacity-0 group-hover/v1-add:opacity-100 focus:opacity-100'
+                  } transition-opacity w-9 h-9 rounded-lg border border-dashed border-sky-400/60 bg-sky-500/15 hover:bg-sky-500/30 hover:border-sky-300 text-sky-200 flex items-center justify-center cursor-pointer shadow-sm`}
+                >
+                  <Plus className="w-4 h-4" />
+                </button>
+              </div>
             </div>
           </div>
 
@@ -2301,6 +2518,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
               </div>
             </div>
             <div className="relative flex-1 bg-zinc-950/30">
+              {renderTrackGaps(ttsGaps)}
               {timeline.audioClips
                 .filter((a) => a.track !== 'bgm')
                 .map((ac) => {
@@ -2375,6 +2593,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
               </div>
             </div>
             <div className="relative flex-1 bg-zinc-950/30">
+              {renderTrackGaps(bgmGaps)}
               {timeline.audioClips
                 .filter((a) => a.track === 'bgm')
                 .map((ac) => {
@@ -2550,6 +2769,8 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                   deleteSubtitle(contextMenu.id);
                 } else if (contextMenu.kind === 'text') {
                   deleteTextOverlay(contextMenu.id);
+                } else if (contextMenu.kind === 'gap' && contextMenu.gapTrack) {
+                  deleteTimelineGap(contextMenu.gapTrack, contextMenu.id);
                 }
                 setContextMenu(null);
               }}
@@ -2558,7 +2779,11 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
               <span className="flex items-center gap-2">
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>
-                  {deletableSelectedCount > 1 ? `선택한 ${deletableSelectedCount}개 삭제` : '삭제'}
+                  {contextMenu.kind === 'gap'
+                    ? '빈 공간 삭제'
+                    : deletableSelectedCount > 1
+                      ? `선택한 ${deletableSelectedCount}개 삭제`
+                      : '삭제'}
                 </span>
               </span>
               <span className="text-xs text-zinc-500">Del</span>
@@ -2568,6 +2793,66 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
       )}
 
       <BgmGeneratorModal open={bgmModalOpen} onClose={() => setBgmModalOpen(false)} />
+
+      {sceneClipPickerPos && (
+        <div
+          ref={sceneClipPickerRef}
+          style={{ left: `${sceneClipPickerPos.x}px`, top: `${sceneClipPickerPos.y}px` }}
+          onMouseDown={(e) => e.stopPropagation()}
+          className="fixed z-50 w-[280px] rounded-xl bg-zinc-900 border border-zinc-700 shadow-2xl py-1.5 text-xs text-zinc-200"
+        >
+          <div className="px-3 py-1.5 text-xs font-semibold text-sky-300 border-b border-zinc-800">
+            2단계 생성 영상 추가
+          </div>
+          <div className="max-h-56 overflow-y-auto py-1">
+            {project.plan.scenes.filter((s) => Boolean(s.clipPath)).length === 0 ? (
+              <div className="px-3 py-3 text-zinc-400 text-center">
+                2단계에서 생성된 영상이 없습니다.
+              </div>
+            ) : (
+              project.plan.scenes
+                .filter((s) => Boolean(s.clipPath))
+                .map((sc) => (
+                  <button
+                    key={sc.id}
+                    type="button"
+                    onClick={() => handleAddGeneratedSceneClip(sc.id)}
+                    className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-sky-500/20 cursor-pointer transition"
+                  >
+                    <div className="w-10 h-6 shrink-0 rounded overflow-hidden border border-zinc-700 bg-black/60">
+                      <ClipThumbnail
+                        filePath={sc.clipPath!}
+                        trimStartSec={0}
+                        fallbackImagePath={sc.imagePath}
+                        alt={sc.title}
+                      />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="font-medium text-zinc-100 truncate">
+                        씬 {sc.index}: {sc.title}
+                      </div>
+                      <div className="text-[11px] text-zinc-400">{sc.durationSec}s</div>
+                    </div>
+                    <Plus className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                  </button>
+                ))
+            )}
+          </div>
+          <div className="border-t border-zinc-800 pt-1 mt-0.5 px-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setSceneClipPickerPos(null);
+                void handleImportClip();
+              }}
+              className="w-full px-2 py-1.5 rounded-lg text-left flex items-center gap-1.5 text-zinc-300 hover:bg-zinc-800 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5 text-zinc-400" />
+              <span>내 컴퓨터에서 영상 파일 가져오기...</span>
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
