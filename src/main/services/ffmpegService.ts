@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
+import { createGunzip } from 'node:zlib';
 import { FORMAT_SPECS } from '../../shared/presets';
 import {
   computeClipWindows,
@@ -12,7 +14,7 @@ import {
   getClipEffectiveDuration,
   getEffectiveTransitionDuration,
 } from '../../shared/timelineUtils';
-import type { ProjectData, VideoFormat } from '../../shared/types';
+import type { FfmpegInstallProgressEvent, ProjectData, VideoFormat } from '../../shared/types';
 
 const execFileAsync = promisify(execFile);
 
@@ -36,6 +38,12 @@ export interface ExportFilterPlan {
   fps: number;
 }
 
+let managedFfmpegBinDir: string | null = null;
+
+export function setManagedFfmpegBinDir(dir: string): void {
+  managedFfmpegBinDir = dir;
+}
+
 function getBinaryCandidatePaths(name: 'ffmpeg' | 'ffprobe', customFfmpegPath?: string): string[] {
   const isWin = process.platform === 'win32';
   const exe = isWin ? `${name}.exe` : name;
@@ -48,6 +56,10 @@ function getBinaryCandidatePaths(name: 'ffmpeg' | 'ffprobe', customFfmpegPath?: 
       const sibling = path.join(path.dirname(customFfmpegPath), exe);
       if (fs.existsSync(sibling)) candidates.push(sibling);
     }
+  }
+
+  if (managedFfmpegBinDir) {
+    candidates.push(path.join(managedFfmpegBinDir, exe));
   }
 
   if (isWin) {
@@ -1059,4 +1071,231 @@ export async function extractAudioWaveformPeaks(
       finish({ peaks, hasAudio: peaks.length > 0 });
     });
   });
+}
+
+const FFMPEG_STATIC_RELEASES_API =
+  'https://api.github.com/repos/eugeneware/ffmpeg-static/releases/latest';
+const FFMPEG_STATIC_FALLBACK_TAG = 'b6.1.1';
+
+/**
+ * Select the compressed static binary asset name on `eugeneware/ffmpeg-static` for the current platform/arch.
+ */
+export function selectFfmpegStaticAssetName(
+  binary: 'ffmpeg' | 'ffprobe',
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): string {
+  if (platform === 'darwin') {
+    const targetArch = arch === 'arm64' ? 'arm64' : 'x64';
+    return `${binary}-darwin-${targetArch}.gz`;
+  }
+  if (platform === 'win32') {
+    return `${binary}-win32-x64.gz`;
+  }
+  if (platform === 'linux') {
+    const targetArch = arch === 'arm64' ? 'arm64' : 'x64';
+    return `${binary}-linux-${targetArch}.gz`;
+  }
+  throw new Error(`자동 FFmpeg 설치를 지원하지 않는 운영체제입니다: ${platform}/${arch}`);
+}
+
+async function resolveFfmpegStaticReleaseTag(signal?: AbortSignal): Promise<string> {
+  try {
+    const res = await fetch(FFMPEG_STATIC_RELEASES_API, {
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'IyagiSaemStudio' },
+      signal,
+    });
+    if (res.ok) {
+      const data = (await res.json()) as { tag_name?: string };
+      if (data.tag_name) return data.tag_name;
+    }
+  } catch (err) {
+    if (err instanceof Error && (err.name === 'AbortError' || err.message.includes('aborted'))) {
+      throw err;
+    }
+  }
+  return FFMPEG_STATIC_FALLBACK_TAG;
+}
+
+async function downloadAndGunzipBinary(options: {
+  url: string;
+  destPath: string;
+  label: string;
+  basePercent: number;
+  spanPercent: number;
+  signal?: AbortSignal;
+  onProgress?: (ev: FfmpegInstallProgressEvent) => void;
+}): Promise<void> {
+  const { url, destPath, label, basePercent, spanPercent, signal, onProgress } = options;
+  await fsp.mkdir(path.dirname(destPath), { recursive: true });
+  const gzPartPath = `${destPath}.gz.part`;
+  const binPartPath = `${destPath}.part`;
+
+  const cleanupParts = async () => {
+    await fsp.unlink(gzPartPath).catch(() => undefined);
+    await fsp.unlink(binPartPath).catch(() => undefined);
+  };
+
+  try {
+    const res = await fetch(url, { redirect: 'follow', signal });
+    if (!res.ok || !res.body) {
+      throw new Error(`FFmpeg 다운로드 실패 (HTTP ${res.status}): ${url}`);
+    }
+
+    const totalBytes = Number(res.headers.get('content-length') || 0);
+    const reader = res.body.getReader();
+    const outStream = fs.createWriteStream(gzPartPath);
+
+    let downloaded = 0;
+    let lastEmit = 0;
+    try {
+      while (true) {
+        if (signal?.aborted) {
+          throw new DOMException('Aborted', 'AbortError');
+        }
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          downloaded += value.byteLength;
+          if (!outStream.write(value)) {
+            await new Promise<void>((resolve) => outStream.once('drain', resolve));
+          }
+          const now = Date.now();
+          if (now - lastEmit >= 120) {
+            lastEmit = now;
+            const ratio = totalBytes > 0 ? Math.min(1, downloaded / totalBytes) : 0;
+            const dlMb = (downloaded / (1024 * 1024)).toFixed(1);
+            const totalMb = totalBytes > 0 ? ` / ${(totalBytes / (1024 * 1024)).toFixed(1)} MB` : '';
+            onProgress?.({
+              phase: 'downloading',
+              percent: Math.round(basePercent + ratio * spanPercent * 0.85),
+              message: `${label} 다운로드 중... (${dlMb}${totalMb} MB)`,
+            });
+          }
+        }
+      }
+      await new Promise<void>((resolve, reject) => {
+        outStream.on('error', reject);
+        outStream.end(resolve);
+      });
+    } catch (err) {
+      outStream.destroy();
+      throw err;
+    }
+
+    onProgress?.({
+      phase: 'extracting',
+      percent: Math.round(basePercent + spanPercent * 0.9),
+      message: `${label} 압축 해제 중...`,
+    });
+
+    await pipeline(
+      fs.createReadStream(gzPartPath),
+      createGunzip(),
+      fs.createWriteStream(binPartPath),
+      { signal },
+    );
+
+    if (process.platform !== 'win32') {
+      await fsp.chmod(binPartPath, 0o755);
+    }
+
+    await fsp.rename(binPartPath, destPath);
+    await fsp.unlink(gzPartPath).catch(() => undefined);
+  } catch (err) {
+    await cleanupParts();
+    throw err;
+  }
+}
+
+/**
+ * Automatically downloads and installs `ffmpeg` and `ffprobe` static binaries into `managedBinDir`.
+ */
+export async function installFfmpegBinaries(options: {
+  managedBinDir: string;
+  customFfmpegPath?: string;
+  signal?: AbortSignal;
+  onProgress?: (ev: FfmpegInstallProgressEvent) => void;
+}): Promise<{ ffmpegPath: string; ffprobePath: string }> {
+  const { managedBinDir, customFfmpegPath, signal, onProgress } = options;
+  setManagedFfmpegBinDir(managedBinDir);
+
+  onProgress?.({
+    phase: 'checking',
+    percent: 2,
+    message: 'FFmpeg 설치 상태를 확인하는 중...',
+  });
+
+  let existingFfmpeg = await resolveBinaryPath('ffmpeg', customFfmpegPath);
+  let existingFfprobe = await resolveBinaryPath('ffprobe', customFfmpegPath);
+
+  if (existingFfmpeg && existingFfprobe) {
+    onProgress?.({
+      phase: 'completed',
+      percent: 100,
+      message: 'FFmpeg가 이미 설치되어 있습니다.',
+    });
+    return { ffmpegPath: existingFfmpeg, ffprobePath: existingFfprobe };
+  }
+
+  try {
+    const tag = await resolveFfmpegStaticReleaseTag(signal);
+    const isWin = process.platform === 'win32';
+
+    const tasks: Array<{ name: 'ffmpeg' | 'ffprobe'; dest: string }> = [];
+    if (!existingFfmpeg) {
+      tasks.push({
+        name: 'ffmpeg',
+        dest: path.join(managedBinDir, isWin ? 'ffmpeg.exe' : 'ffmpeg'),
+      });
+    }
+    if (!existingFfprobe) {
+      tasks.push({
+        name: 'ffprobe',
+        dest: path.join(managedBinDir, isWin ? 'ffprobe.exe' : 'ffprobe'),
+      });
+    }
+
+    const spanPerTask = Math.floor(90 / tasks.length);
+    for (let i = 0; i < tasks.length; i++) {
+      const task = tasks[i];
+      const assetName = selectFfmpegStaticAssetName(task.name);
+      const url = `https://github.com/eugeneware/ffmpeg-static/releases/download/${tag}/${assetName}`;
+      await downloadAndGunzipBinary({
+        url,
+        destPath: task.dest,
+        label: task.name,
+        basePercent: 5 + i * spanPerTask,
+        spanPercent: spanPerTask,
+        signal,
+        onProgress,
+      });
+    }
+
+    existingFfmpeg = await resolveBinaryPath('ffmpeg', customFfmpegPath);
+    existingFfprobe = await resolveBinaryPath('ffprobe', customFfmpegPath);
+    if (!existingFfmpeg || !existingFfprobe) {
+      throw new Error('FFmpeg 설치 후 실행 파일을 확인할 수 없습니다.');
+    }
+
+    await execFileAsync(existingFfmpeg, ['-version'], { timeout: 8000 });
+
+    onProgress?.({
+      phase: 'completed',
+      percent: 100,
+      message: 'FFmpeg 자동 설치가 완료되었습니다.',
+    });
+
+    return { ffmpegPath: existingFfmpeg, ffprobePath: existingFfprobe };
+  } catch (err) {
+    const isAbort =
+      err instanceof Error && (err.name === 'AbortError' || err.message.includes('aborted'));
+    const msg = err instanceof Error ? err.message : String(err);
+    onProgress?.({
+      phase: isAbort ? 'cancelled' : 'failed',
+      percent: 0,
+      message: isAbort ? 'FFmpeg 설치가 취소되었습니다.' : `FFmpeg 자동 설치 실패: ${msg}`,
+    });
+    throw err;
+  }
 }

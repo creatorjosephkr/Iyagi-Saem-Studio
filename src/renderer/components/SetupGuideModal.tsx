@@ -2,10 +2,12 @@ import React from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  Download,
   ExternalLink,
   Film,
   Globe,
   Key,
+  Loader2,
   RefreshCw,
   Settings,
   Sparkles,
@@ -15,15 +17,21 @@ import {
 import { useAppStore } from '../store/useAppStore';
 import { useDraggableModal } from '../utils/useDraggableModal';
 
+const EGO_BROWSER_DOWNLOAD_URL = 'https://github.com/citrolabs/ego-lite/releases/latest';
+
 export const SetupGuideModal: React.FC = () => {
   const {
     setupGuideOpen,
     settingsOpen,
     settings,
     diagnostics,
+    ffmpegInstalling,
+    ffmpegInstallProgress,
     setSetupGuideOpen,
     setSettingsOpen,
     refreshDiagnostics,
+    installFfmpeg,
+    cancelFfmpegInstall,
   } = useAppStore();
 
   const { dragProps, isDragging } = useDraggableModal(setupGuideOpen && !settingsOpen);
@@ -47,10 +55,17 @@ export const SetupGuideModal: React.FC = () => {
       title: 'ego-browser 무료 웹 AI 연동 (ChatGPT · Gemini · Google Flow)',
       statusText: diagnostics.egoBrowser.found
         ? `준비됨 (${diagnostics.egoBrowser.version || diagnostics.egoBrowser.path})`
-        : '미감지 — 무료 웹 계정으로 이미지·영상 자동 생성 및 다운로드에 필요',
-      description:
-        '유료 API 키 없이도 ChatGPT, Gemini 웹, Google Flow에 무료 계정으로 로그인하면 앱이 대신 그림과 영상을 만들어 내려받습니다.',
+        : '미설치 — 무료 웹 계정으로 이미지·영상 자동 생성 및 다운로드에 필요',
+      description: diagnostics.egoBrowser.found
+        ? '유료 API 키 없이도 ChatGPT, Gemini 웹, Google Flow에 무료 계정으로 로그인하면 앱이 대신 그림과 영상을 만들어 내려받습니다.'
+        : '먼저 ego-browser를 다운로드해 설치한 뒤 아래 "다시 검사"를 눌러주세요. 설치 후 무료 계정으로 로그인하면 유료 API 키 없이 바로 사용할 수 있습니다.',
+      primaryDownload: !diagnostics.egoBrowser.found
+        ? { label: 'ego-browser 다운로드', url: EGO_BROWSER_DOWNLOAD_URL }
+        : null,
       links: [
+        ...(diagnostics.egoBrowser.found
+          ? []
+          : [{ label: 'ego-browser 릴리즈 페이지', url: EGO_BROWSER_DOWNLOAD_URL }]),
         { label: 'Gemini 웹 (무료)', url: 'https://gemini.google.com/app' },
         { label: 'ChatGPT 웹 (무료)', url: 'https://chatgpt.com' },
         { label: 'Google Flow (무료)', url: settings.flowSelectors.url || 'https://flow.google.com/' },
@@ -65,10 +80,17 @@ export const SetupGuideModal: React.FC = () => {
       title: 'FFmpeg 영상 인코딩 & 이미지 모션 변환 엔진',
       statusText: diagnostics.ffmpeg.found
         ? `감지됨 (${diagnostics.ffmpeg.hwEncoder})`
-        : '미감지 — MP4 완성, 이미지→영상 무료 변환, 자막 합성에 필요',
-      description: isMac
-        ? 'macOS 터미널에서 `brew install ffmpeg` 로 설치하거나 환경 설정에서 경로를 지정하세요.'
-        : 'Windows 터미널에서 `winget install Gyan.FFmpeg` 로 설치하거나 환경 설정에서 ffmpeg.exe 경로를 지정하세요.',
+        : ffmpegInstalling
+          ? `자동 설치 중... (${ffmpegInstallProgress?.percent ?? 0}%)`
+          : ffmpegInstallProgress?.phase === 'failed'
+            ? '자동 설치 실패 — 아래 버튼으로 다시 시도하거나 직접 경로를 지정하세요'
+            : '미감지 — MP4 완성, 이미지→영상 무료 변환, 자막 합성에 필요',
+      description: diagnostics.ffmpeg.found
+        ? '영상 합성과 이미지 모션 변환 준비가 완료되었습니다.'
+        : isMac
+          ? '앱 실행 시 FFmpeg가 자동으로 다운로드·설치됩니다. 필요하면 macOS 터미널에서 `brew install ffmpeg` 로 설치하거나 환경 설정에서 경로를 지정할 수도 있습니다.'
+          : '앱 실행 시 FFmpeg가 자동으로 다운로드·설치됩니다. 필요하면 Windows 터미널에서 `winget install Gyan.FFmpeg` 로 설치하거나 환경 설정에서 경로를 지정할 수도 있습니다.',
+      primaryDownload: null,
       links: [{ label: 'FFmpeg 공식 다운로드', url: 'https://ffmpeg.org/download.html' }],
     },
     {
@@ -83,6 +105,7 @@ export const SetupGuideModal: React.FC = () => {
         : '미설정 — 없어도 무료 웹 AI로 체험 가능 (음성 TTS/유료 이미지 원할 때만 입력)',
       description:
         '무료 체험만 하실 때는 비워두셔도 됩니다. 한국어 AI 성우 내레이션이나 유료 초고속 이미지 API를 추가로 쓰고 싶을 때만 입력하세요.',
+      primaryDownload: null,
       links: [
         { label: 'Google AI Studio 무료 키 발급', url: 'https://aistudio.google.com/apikey' },
       ],
@@ -99,6 +122,7 @@ export const SetupGuideModal: React.FC = () => {
         : '미연결 — 완성된 MP4를 컴퓨터에 저장해 직접 올리거나, 나중에 연결 가능',
       description:
         '원클릭 유튜브 업로드가 필요할 때만 Google Cloud Console에서 OAuth Client ID/Secret을 발급받아 연결하세요.',
+      primaryDownload: null,
       links: [
         {
           label: 'YouTube Data API v3 활성화',
@@ -148,29 +172,34 @@ export const SetupGuideModal: React.FC = () => {
         <div className="flex-1 overflow-y-auto p-6 space-y-3">
           {items.map((item) => {
             const Icon = item.icon;
+            const isFfmpegCard = item.id === 'ffmpeg';
+            const cardStyle = item.required
+              ? item.ok
+                ? 'bg-emerald-500/10 border-2 border-emerald-500/50'
+                : 'bg-amber-500/15 border-2 border-amber-400/80 shadow-md shadow-amber-500/10'
+              : 'bg-zinc-950/60 border border-zinc-800';
+            const iconBoxStyle = item.required
+              ? item.ok
+                ? 'bg-emerald-500/20 border-emerald-500/40'
+                : 'bg-amber-500/20 border-amber-400/50'
+              : 'bg-zinc-900 border-zinc-800';
+
             return (
-              <div
-                key={item.id}
-                className={`p-4 rounded-xl border transition ${
-                  item.ok
-                    ? 'bg-zinc-950/60 border-zinc-800'
-                    : item.required
-                      ? 'bg-amber-500/5 border-amber-500/35'
-                      : 'bg-zinc-950/60 border-zinc-800'
-                }`}
-              >
+              <div key={item.id} className={`p-4 rounded-xl transition ${cardStyle}`}>
                 <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-start gap-3">
-                    <div className="mt-0.5 p-2 rounded-lg bg-zinc-900 border border-zinc-800">
+                  <div className="flex items-start gap-3 w-full">
+                    <div className={`mt-0.5 p-2 rounded-lg border ${iconBoxStyle}`}>
                       <Icon className={`w-4 h-4 ${item.iconColor}`} />
                     </div>
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
+                    <div className="space-y-1.5 flex-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-base font-bold text-white">{item.title}</span>
                         <span
-                          className={`text-xs px-1.5 py-0.5 rounded font-semibold ${
+                          className={`text-xs px-2 py-0.5 rounded-md font-bold ${
                             item.required
-                              ? 'bg-indigo-500/20 text-indigo-300'
+                              ? item.ok
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-red-600 text-white shadow-sm'
                               : 'bg-zinc-800 text-zinc-400'
                           }`}
                         >
@@ -178,37 +207,98 @@ export const SetupGuideModal: React.FC = () => {
                         </span>
                       </div>
                       <div
-                        className={`text-sm font-medium flex items-center gap-1.5 ${
+                        className={`text-sm font-semibold flex items-center gap-1.5 ${
                           item.ok
-                            ? 'text-emerald-400'
+                            ? 'text-emerald-300'
                             : item.required
-                              ? 'text-amber-300'
+                              ? 'text-amber-200'
                               : 'text-zinc-400'
                         }`}
                       >
                         {item.ok ? (
                           <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        ) : isFfmpegCard && ffmpegInstalling ? (
+                          <Loader2 className="w-4 h-4 shrink-0 animate-spin" />
                         ) : (
                           <AlertTriangle className="w-4 h-4 shrink-0" />
                         )}
                         <span>{item.statusText}</span>
                       </div>
-                      <p className="text-sm text-zinc-400 leading-relaxed">{item.description}</p>
+                      <p
+                        className={`text-sm leading-relaxed ${
+                          item.required ? 'text-zinc-200' : 'text-zinc-400'
+                        }`}
+                      >
+                        {item.description}
+                      </p>
 
-                      {item.links.length > 0 && (
-                        <div className="flex flex-wrap gap-2 pt-1.5">
-                          {item.links.map((link) => (
-                            <button
-                              key={link.url}
-                              onClick={() => void window.flowcut.openExternal(link.url)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-indigo-300 cursor-pointer"
-                            >
-                              {link.label}
-                              <ExternalLink className="w-3.5 h-3.5" />
-                            </button>
-                          ))}
+                      {isFfmpegCard && !item.ok && ffmpegInstallProgress && (
+                        <div className="pt-1 space-y-1.5">
+                          <div className="flex items-center justify-between text-xs text-zinc-200">
+                            <span className="truncate">{ffmpegInstallProgress.message}</span>
+                            {ffmpegInstalling && (
+                              <span className="font-semibold shrink-0 ml-2">
+                                {ffmpegInstallProgress.percent}%
+                              </span>
+                            )}
+                          </div>
+                          {ffmpegInstalling && (
+                            <div className="w-full h-2 rounded-full bg-zinc-800 overflow-hidden">
+                              <div
+                                className="h-full bg-emerald-500 transition-all duration-200"
+                                style={{
+                                  width: `${Math.max(4, Math.min(100, ffmpegInstallProgress.percent))}%`,
+                                }}
+                              />
+                            </div>
+                          )}
                         </div>
                       )}
+
+                      <div className="flex flex-wrap items-center gap-2 pt-1.5">
+                        {item.primaryDownload && (
+                          <button
+                            onClick={() =>
+                              void window.flowcut.openExternal(item.primaryDownload!.url)
+                            }
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs font-bold text-white cursor-pointer shadow-sm"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            {item.primaryDownload.label}
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+
+                        {isFfmpegCard && !item.ok && (
+                          ffmpegInstalling ? (
+                            <button
+                              onClick={() => void cancelFfmpegInstall()}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold text-zinc-200 cursor-pointer"
+                            >
+                              설치 취소
+                            </button>
+                          ) : (
+                            <button
+                              onClick={() => void installFfmpeg()}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white cursor-pointer shadow-sm"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              FFmpeg 자동 설치
+                            </button>
+                          )
+                        )}
+
+                        {item.links.map((link) => (
+                          <button
+                            key={link.url}
+                            onClick={() => void window.flowcut.openExternal(link.url)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-indigo-300 cursor-pointer"
+                          >
+                            {link.label}
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   </div>
                 </div>

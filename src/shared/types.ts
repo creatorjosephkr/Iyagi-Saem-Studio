@@ -437,6 +437,12 @@ export interface Sa3InstallProgressEvent {
   variant?: Sa3ModelVariant;
 }
 
+export interface FfmpegInstallProgressEvent {
+  phase: 'checking' | 'downloading' | 'extracting' | 'completed' | 'failed' | 'cancelled';
+  percent: number;
+  message: string;
+}
+
 export interface FlowJobEvent {
   projectId: string;
   provider?: WebAiProvider;

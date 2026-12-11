@@ -5,6 +5,7 @@ import type {
   ContentPlan,
   EnvironmentDiagnostics,
   ExportProgressEvent,
+  FfmpegInstallProgressEvent,
   FlowJobEvent,
   ImageGenerationProvider,
   PlanProvider,
@@ -127,6 +128,8 @@ export interface FlowCutApi {
     filePath: string;
     buckets?: number;
   }) => Promise<{ peaks: number[]; hasAudio: boolean }>;
+  installFfmpeg: () => Promise<{ ffmpegPath: string; ffprobePath: string }>;
+  cancelFfmpegInstall: () => Promise<void>;
 
   // Ego Browser + Google Flow
   openFlowWorkspace: (project: ProjectData) => Promise<number | null>;
@@ -276,6 +279,7 @@ export interface FlowCutApi {
   onExportProgress: (cb: (ev: ExportProgressEvent) => void) => () => void;
   onUploadProgress: (cb: (ev: UploadProgressEvent) => void) => () => void;
   onSa3InstallProgress: (cb: (ev: Sa3InstallProgressEvent) => void) => () => void;
+  onFfmpegInstallProgress: (cb: (ev: FfmpegInstallProgressEvent) => void) => () => void;
 }
 
 const api: FlowCutApi = {
@@ -316,6 +320,8 @@ const api: FlowCutApi = {
   captureFrameForThumbnail: (params) => ipcRenderer.invoke('ffmpeg:captureFrame', params),
   detectStillSegments: (params) => ipcRenderer.invoke('ffmpeg:detectStillSegments', params),
   getAudioWaveform: (params) => ipcRenderer.invoke('ffmpeg:getAudioWaveform', params),
+  installFfmpeg: () => ipcRenderer.invoke('ffmpeg:install'),
+  cancelFfmpegInstall: () => ipcRenderer.invoke('ffmpeg:cancelInstall'),
 
   openFlowWorkspace: (project) => ipcRenderer.invoke('flow:openWorkspace', project),
   runFlowStage: (params) => ipcRenderer.invoke('flow:runStage', params),
@@ -364,6 +370,12 @@ const api: FlowCutApi = {
       cb(payload);
     ipcRenderer.on('sa3:installProgress', handler);
     return () => ipcRenderer.removeListener('sa3:installProgress', handler);
+  },
+  onFfmpegInstallProgress: (cb) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: FfmpegInstallProgressEvent) =>
+      cb(payload);
+    ipcRenderer.on('ffmpeg:installProgress', handler);
+    return () => ipcRenderer.removeListener('ffmpeg:installProgress', handler);
   },
 };
 

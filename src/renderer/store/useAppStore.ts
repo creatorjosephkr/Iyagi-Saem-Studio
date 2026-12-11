@@ -24,6 +24,7 @@ import type {
   AudioMixSettings,
   EnvironmentDiagnostics,
   ExportProgressEvent,
+  FfmpegInstallProgressEvent,
   FlowJobEvent,
   ProjectData,
   ProjectSummary,
@@ -101,6 +102,8 @@ interface AppState {
   exportProgress: ExportProgressEvent | null;
   uploadProgress: UploadProgressEvent | null;
   sa3InstallProgress: Sa3InstallProgressEvent | null;
+  ffmpegInstallProgress: FfmpegInstallProgressEvent | null;
+  ffmpegInstalling: boolean;
   artStylePreviews: Record<string, string>;
   toastMessage: string | null;
   toastId: number;
@@ -109,6 +112,8 @@ interface AppState {
   // Actions
   initApp: () => Promise<void>;
   refreshDiagnostics: () => Promise<void>;
+  installFfmpeg: () => Promise<void>;
+  cancelFfmpegInstall: () => Promise<void>;
   refreshProjects: () => Promise<void>;
   createProject: (name: string, format: VideoFormat) => Promise<void>;
   openProject: (projectId: string) => Promise<void>;
@@ -197,6 +202,7 @@ interface AppState {
   setExportProgress: (ev: ExportProgressEvent | null) => void;
   setUploadProgress: (ev: UploadProgressEvent | null) => void;
   setSa3InstallProgress: (ev: Sa3InstallProgressEvent | null) => void;
+  setFfmpegInstallProgress: (ev: FfmpegInstallProgressEvent | null) => void;
   setArtStylePreview: (styleId: string, filePath: string) => void;
   capturePlayheadAsThumbnailBg: () => Promise<boolean>;
 }
@@ -279,6 +285,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   exportProgress: null,
   uploadProgress: null,
   sa3InstallProgress: null,
+  ffmpegInstallProgress: null,
+  ffmpegInstalling: false,
   artStylePreviews: {},
   toastMessage: null,
   toastId: 0,
@@ -294,6 +302,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       ]);
       const needsSetup = !diagnostics.ffmpeg.found || !diagnostics.egoBrowser.found;
       set({ settings, projects, diagnostics, artStylePreviews, setupGuideOpen: needsSetup });
+      if (!diagnostics.ffmpeg.found) {
+        void get().installFfmpeg();
+      }
     } finally {
       set({ initialized: true });
     }
@@ -302,6 +313,31 @@ export const useAppStore = create<AppState>((set, get) => ({
   refreshDiagnostics: async () => {
     const diagnostics = await window.flowcut.getDiagnostics();
     set({ diagnostics });
+  },
+
+  installFfmpeg: async () => {
+    if (get().ffmpegInstalling) return;
+    set({
+      ffmpegInstalling: true,
+      ffmpegInstallProgress: {
+        phase: 'checking',
+        percent: 2,
+        message: 'FFmpeg 자동 설치를 준비하는 중...',
+      },
+    });
+    try {
+      await window.flowcut.installFfmpeg();
+      const diagnostics = await window.flowcut.getDiagnostics();
+      set({ diagnostics });
+    } catch {
+      // Progress event already records failure/cancellation message
+    } finally {
+      set({ ffmpegInstalling: false });
+    }
+  },
+
+  cancelFfmpegInstall: async () => {
+    await window.flowcut.cancelFfmpegInstall();
   },
 
   refreshProjects: async () => {
@@ -1824,6 +1860,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   setExportProgress: (ev) => set({ exportProgress: ev }),
   setUploadProgress: (ev) => set({ uploadProgress: ev }),
   setSa3InstallProgress: (ev) => set({ sa3InstallProgress: ev }),
+  setFfmpegInstallProgress: (ev) => set({ ffmpegInstallProgress: ev }),
   setArtStylePreview: (styleId, filePath) =>
     set((s) => ({
       artStylePreviews: { ...s.artStylePreviews, [styleId]: filePath },

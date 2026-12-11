@@ -12,6 +12,7 @@ import {
   detectHardwareEncoder,
   probeMedia,
   resolveBinaryPath,
+  selectFfmpegStaticAssetName,
   spawnFfmpegExport,
 } from '../src/main/services/ffmpegService';
 
@@ -397,5 +398,12 @@ describe('ffmpegService buildExportFilterGraph', () => {
     expect(peaks[0]).toBeCloseTo(0.25, 2);
     expect(peaks[1]).toBeCloseTo(1.0, 2);
     expect(peaks[2]).toBeCloseTo(0.125, 2);
+  });
+
+  it('selects platform/arch-specific ffmpeg-static gz assets', () => {
+    expect(selectFfmpegStaticAssetName('ffmpeg', 'darwin', 'arm64')).toBe('ffmpeg-darwin-arm64.gz');
+    expect(selectFfmpegStaticAssetName('ffprobe', 'darwin', 'x64')).toBe('ffprobe-darwin-x64.gz');
+    expect(selectFfmpegStaticAssetName('ffmpeg', 'win32', 'x64')).toBe('ffmpeg-win32-x64.gz');
+    expect(selectFfmpegStaticAssetName('ffprobe', 'linux', 'arm64')).toBe('ffprobe-linux-arm64.gz');
   });
 });

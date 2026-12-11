@@ -27,9 +27,11 @@ import {
   detectHardwareEncoder,
   extractAudioForStt,
   extractAudioWaveformPeaks,
+  installFfmpegBinaries,
   probeMedia,
   resolveBinaryPath,
   resolveWhisperCliPath,
+  setManagedFfmpegBinDir,
 } from './services/ffmpegService';
 import {
   type PlanGenerationInput,
@@ -85,9 +87,15 @@ const flowAdapter = new GoogleFlowAdapter();
 const webAiService = new WebAiBrowserService();
 const exportCoordinator = new VideoExportCoordinator();
 let activeSa3InstallAbort: AbortController | null = null;
+let activeFfmpegInstallAbort: AbortController | null = null;
+let activeFfmpegInstallPromise: Promise<{ ffmpegPath: string; ffprobePath: string }> | null = null;
 
 function getManagedSa3RootDir(): string {
   return path.join(app.getPath('userData'), 'sa3');
+}
+
+function getManagedFfmpegBinDir(): string {
+  return path.join(app.getPath('userData'), 'ffmpeg', 'bin');
 }
 
 function getMimeType(filePath: string): string {
@@ -241,6 +249,8 @@ function focusMainWindow(): void {
 }
 
 function registerIpcHandlers(): void {
+  setManagedFfmpegBinDir(getManagedFfmpegBinDir());
+
   ipcMain.handle('system:diagnostics', async (): Promise<EnvironmentDiagnostics> => {
     const settings = await settingsStore.getPublicSettings();
     const ffmpegPath = await resolveBinaryPath('ffmpeg', settings.customFfmpegPath);
@@ -540,6 +550,34 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('sa3:cancelInstall', () => {
     activeSa3InstallAbort?.abort();
+  });
+
+  ipcMain.handle('ffmpeg:install', async () => {
+    if (activeFfmpegInstallPromise) {
+      return activeFfmpegInstallPromise;
+    }
+    const settings = await settingsStore.getPublicSettings();
+    const controller = new AbortController();
+    activeFfmpegInstallAbort = controller;
+    const promise = installFfmpegBinaries({
+      managedBinDir: getManagedFfmpegBinDir(),
+      customFfmpegPath: settings.customFfmpegPath,
+      signal: controller.signal,
+      onProgress: (ev) => emitToRenderer('ffmpeg:installProgress', ev),
+    }).finally(() => {
+      if (activeFfmpegInstallAbort === controller) {
+        activeFfmpegInstallAbort = null;
+      }
+      if (activeFfmpegInstallPromise === promise) {
+        activeFfmpegInstallPromise = null;
+      }
+    });
+    activeFfmpegInstallPromise = promise;
+    return promise;
+  });
+
+  ipcMain.handle('ffmpeg:cancelInstall', () => {
+    activeFfmpegInstallAbort?.abort();
   });
 
   ipcMain.handle(
