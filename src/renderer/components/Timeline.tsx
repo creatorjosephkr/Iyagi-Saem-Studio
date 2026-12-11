@@ -115,8 +115,11 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
     setAudioScrubEnabled,
     setIsScrubbingPlayhead,
     setSettingsOpen,
+    updateSettings,
     setToast,
   } = useAppStore();
+
+  const autoFitVideoToTts = Boolean(settings?.autoFitVideoToTts);
 
   const timelineRootRef = useRef<HTMLDivElement | null>(null);
   const tracksRef = useRef<HTMLDivElement | null>(null);
@@ -1361,6 +1364,23 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
             </button>
           )}
           <button
+            onClick={undoTimeline}
+            disabled={pastTimelines.length === 0}
+            className="p-1.5 rounded-lg hover:bg-zinc-800 disabled:opacity-30 text-zinc-300 cursor-pointer shrink-0"
+            title="실행 취소 (Ctrl/Cmd+Z)"
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={redoTimeline}
+            disabled={futureTimelines.length === 0}
+            className="p-1.5 rounded-lg hover:bg-zinc-800 disabled:opacity-30 text-zinc-300 cursor-pointer shrink-0"
+            title="다시 실행 (Ctrl/Cmd+Shift+Z)"
+          >
+            <Redo2 className="w-3.5 h-3.5" />
+          </button>
+          <div className="h-4 w-px bg-zinc-800 mx-0.5 shrink-0" />
+          <button
             onClick={splitSelectedClipAtPlayhead}
             className="p-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer shrink-0"
             title="클립 분할 (Ctrl/Cmd+B)"
@@ -1432,24 +1452,17 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
             <Timer className="w-3.5 h-3.5 text-violet-300" />
             내레이션 길이 맞춤
           </button>
-
-          <div className="h-4 w-px bg-zinc-800 mx-0.5 shrink-0" />
-
           <button
-            onClick={undoTimeline}
-            disabled={pastTimelines.length === 0}
-            className="p-1.5 rounded-lg hover:bg-zinc-800 disabled:opacity-30 text-zinc-300 cursor-pointer shrink-0"
-            title="실행 취소 (Ctrl/Cmd+Z)"
+            type="button"
+            onClick={() => void updateSettings({ autoFitVideoToTts: !autoFitVideoToTts })}
+            className={`flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium border cursor-pointer transition whitespace-nowrap shrink-0 ${
+              autoFitVideoToTts
+                ? 'bg-violet-500/20 border-violet-400/50 text-violet-200'
+                : 'bg-zinc-800 border-zinc-700 text-zinc-400 hover:text-zinc-200'
+            }`}
+            title="생성된 TTS 길이에 맞춰 영상 클립 길이를 자동으로 조절합니다 (기본: 꺼짐)"
           >
-            <Undo2 className="w-3.5 h-3.5" />
-          </button>
-          <button
-            onClick={redoTimeline}
-            disabled={futureTimelines.length === 0}
-            className="p-1.5 rounded-lg hover:bg-zinc-800 disabled:opacity-30 text-zinc-300 cursor-pointer shrink-0"
-            title="다시 실행 (Ctrl/Cmd+Shift+Z)"
-          >
-            <Redo2 className="w-3.5 h-3.5" />
+            자동 맞춤 {autoFitVideoToTts ? 'ON' : 'OFF'}
           </button>
         </div>
 

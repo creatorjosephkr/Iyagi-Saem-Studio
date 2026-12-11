@@ -634,4 +634,67 @@ describe('scene count to duration helpers', () => {
     const after = useAppStore.getState().project;
     expect(after?.timeline.audioClips[0]?.startSec).toBe(2.35);
   });
+
+  it('does not auto-fit video clip duration to TTS when autoFitVideoToTts is off (default)', async () => {
+    const { useAppStore } = await import('../src/renderer/store/useAppStore');
+    const proj = createEmptyProject('tts-no-autofit', 'shorts');
+    proj.plan.scenes = [
+      {
+        id: 'sc1',
+        index: 1,
+        title: 'Scene 1',
+        narration: '안녕하세요',
+        imagePrompt: '',
+        videoPrompt: '',
+        cameraMovement: '',
+        bgmMood: '',
+        durationSec: 5,
+        characterIds: [],
+        imageStatus: 'completed',
+        videoStatus: 'completed',
+        clipPath: '/tmp/sc1.mp4',
+        ttsAudioPath: '/tmp/sc1.wav',
+        ttsDurationSec: 2,
+      },
+    ];
+
+    useAppStore.setState({ project: proj, settings: null });
+    useAppStore.getState().syncGeneratedClipsToTimeline();
+    const after = useAppStore.getState().project;
+    expect(after?.timeline.videoClips[0]?.trimEndSec).toBe(5);
+    expect(after?.timeline.videoClips[0]?.speed).toBe(1);
+  });
+
+  it('auto-fits video clip duration to TTS when autoFitVideoToTts is enabled', async () => {
+    const { useAppStore } = await import('../src/renderer/store/useAppStore');
+    const proj = createEmptyProject('tts-autofit-on', 'shorts');
+    proj.plan.scenes = [
+      {
+        id: 'sc1',
+        index: 1,
+        title: 'Scene 1',
+        narration: '안녕하세요',
+        imagePrompt: '',
+        videoPrompt: '',
+        cameraMovement: '',
+        bgmMood: '',
+        durationSec: 5,
+        characterIds: [],
+        imageStatus: 'completed',
+        videoStatus: 'completed',
+        clipPath: '/tmp/sc1.mp4',
+        ttsAudioPath: '/tmp/sc1.wav',
+        ttsDurationSec: 2,
+      },
+    ];
+
+    useAppStore.setState({
+      project: proj,
+      settings: { autoFitVideoToTts: true } as AppSettings,
+    });
+    useAppStore.getState().syncGeneratedClipsToTimeline();
+    const after = useAppStore.getState().project;
+    expect(after?.timeline.videoClips[0]?.trimEndSec).toBe(2.25);
+    expect(after?.timeline.videoClips[0]?.speed).toBe(1);
+  });
 });

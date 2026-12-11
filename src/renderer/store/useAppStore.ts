@@ -823,6 +823,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   syncGeneratedClipsToTimeline: () => {
     const currentProject = get().project;
     if (!currentProject) return;
+    const autoFitVideoToTts = Boolean(get().settings?.autoFitVideoToTts);
 
     const existingByScene = new Map(
       currentProject.timeline.videoClips.filter((c) => c.sceneId).map((c) => [c.sceneId!, c]),
@@ -852,7 +853,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           hasAudio: true,
         };
         nextClips.push(
-          scene.ttsDurationSec && scene.ttsDurationSec > 0
+          autoFitVideoToTts && scene.ttsDurationSec && scene.ttsDurationSec > 0
             ? fitVideoClipToNarrationDuration(baseClip, scene.ttsDurationSec)
             : baseClip,
         );
@@ -900,24 +901,26 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     }
 
-    const fittedNextClips = nextClips.map((clip) => {
-      if (!clip.sceneId) return clip;
-      const ttsDur = ttsFitDurationsBySceneId.get(clip.sceneId);
-      if (!ttsDur) return clip;
-      const isUntouched =
-        clip.trimStartSec === 0 &&
-        Math.abs(clip.trimEndSec - clip.sourceDurationSec) < 0.05 &&
-        clip.speed === 1;
-      if (!isUntouched) return clip;
-      const fitted = fitVideoClipToNarrationDuration(clip, ttsDur);
-      if (
-        Math.abs(fitted.trimEndSec - clip.trimEndSec) > 0.05 ||
-        Math.abs(fitted.speed - clip.speed) > 0.01
-      ) {
-        videoChanged = true;
-      }
-      return fitted;
-    });
+    const fittedNextClips = autoFitVideoToTts
+      ? nextClips.map((clip) => {
+          if (!clip.sceneId) return clip;
+          const ttsDur = ttsFitDurationsBySceneId.get(clip.sceneId);
+          if (!ttsDur) return clip;
+          const isUntouched =
+            clip.trimStartSec === 0 &&
+            Math.abs(clip.trimEndSec - clip.sourceDurationSec) < 0.05 &&
+            clip.speed === 1;
+          if (!isUntouched) return clip;
+          const fitted = fitVideoClipToNarrationDuration(clip, ttsDur);
+          if (
+            Math.abs(fitted.trimEndSec - clip.trimEndSec) > 0.05 ||
+            Math.abs(fitted.speed - clip.speed) > 0.01
+          ) {
+            videoChanged = true;
+          }
+          return fitted;
+        })
+      : nextClips;
 
     const windows = computeClipWindows(fittedNextClips, currentProject.timeline.transitions);
     const targetStartBySceneId = computeAlignedSceneTtsStarts(

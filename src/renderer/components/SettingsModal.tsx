@@ -50,6 +50,7 @@ export const SettingsModal: React.FC = () => {
   const [planningModel, setPlanningModel] = useState<'gemini-4-hydrogen' | 'gemini-3.5-flash-lite' | 'gemini-4-neon'>('gemini-4-hydrogen');
   const [ttsModel, setTtsModel] = useState<'gemini-3.8-flash-tts' | 'gemini-3.8-flash-lite-tts'>('gemini-3.8-flash-tts');
   const [ttsVoice, setTtsVoice] = useState('Kore');
+  const [autoFitVideoToTts, setAutoFitVideoToTts] = useState(false);
   const [sttProvider, setSttProvider] = useState<'gemini' | 'whisper-local'>('gemini');
   const [ffmpegPath, setFfmpegPath] = useState('');
   const [egoPath, setEgoPath] = useState('');
@@ -82,6 +83,7 @@ export const SettingsModal: React.FC = () => {
       setPlanningModel(settings.planningModel);
       setTtsModel(settings.ttsModel);
       setTtsVoice(settings.ttsVoice);
+      setAutoFitVideoToTts(Boolean(settings.autoFitVideoToTts));
       setSttProvider(settings.sttProvider);
       setFfmpegPath(settings.customFfmpegPath);
       setEgoPath(settings.customEgoBrowserPath);
@@ -197,6 +199,7 @@ export const SettingsModal: React.FC = () => {
       planningModel,
       ttsModel,
       ttsVoice,
+      autoFitVideoToTts,
       sttProvider,
       customFfmpegPath: ffmpegPath,
       customEgoBrowserPath: egoPath,
@@ -522,6 +525,16 @@ export const SettingsModal: React.FC = () => {
                 </div>
               </div>
             </div>
+
+            <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={autoFitVideoToTts}
+                onChange={(e) => setAutoFitVideoToTts(e.target.checked)}
+                className="w-3.5 h-3.5 rounded accent-violet-500 cursor-pointer"
+              />
+              <span>생성된 TTS 길이에 맞춰 영상 클립 길이 자동 조절</span>
+            </label>
 
             <div className="grid grid-cols-2 gap-3">
               <div>

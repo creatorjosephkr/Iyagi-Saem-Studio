@@ -25,6 +25,7 @@ interface StoredSettings {
   planningModel: AppSettings['planningModel'];
   ttsModel: AppSettings['ttsModel'];
   ttsVoice: string;
+  autoFitVideoToTts: boolean;
   sttProvider: AppSettings['sttProvider'];
   bgmProvider: AppSettings['bgmProvider'];
   sa3Model: AppSettings['sa3Model'];
@@ -187,6 +188,7 @@ export class SettingsStore {
       planningModel: 'gemini-4-hydrogen',
       ttsModel: 'gemini-3.8-flash-tts',
       ttsVoice: 'Kore',
+      autoFitVideoToTts: false,
       sttProvider: 'gemini',
       bgmProvider: 'sa3-local',
       sa3Model: 'small-music',
@@ -244,6 +246,7 @@ export class SettingsStore {
       planningModel: raw.planningModel,
       ttsModel: raw.ttsModel,
       ttsVoice: raw.ttsVoice,
+      autoFitVideoToTts: Boolean(raw.autoFitVideoToTts),
       sttProvider: raw.sttProvider,
       bgmProvider: raw.bgmProvider ?? 'sa3-local',
       sa3Model: raw.sa3Model ?? 'small-music',
@@ -301,6 +304,9 @@ export class SettingsStore {
     if (patch.planningModel) next.planningModel = patch.planningModel;
     if (patch.ttsModel) next.ttsModel = patch.ttsModel;
     if (patch.ttsVoice) next.ttsVoice = patch.ttsVoice;
+    if (typeof patch.autoFitVideoToTts === 'boolean') {
+      next.autoFitVideoToTts = patch.autoFitVideoToTts;
+    }
     if (patch.sttProvider) next.sttProvider = patch.sttProvider;
     if (patch.bgmProvider === 'sa3-local' || patch.bgmProvider === 'gemini-lyria') {
       next.bgmProvider = patch.bgmProvider;

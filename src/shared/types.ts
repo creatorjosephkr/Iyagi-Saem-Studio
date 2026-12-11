@@ -393,6 +393,7 @@ export interface AppSettings {
   planningModel: 'gemini-4-hydrogen' | 'gemini-3.5-flash-lite' | 'gemini-4-neon';
   ttsModel: 'gemini-3.8-flash-tts' | 'gemini-3.8-flash-lite-tts';
   ttsVoice: string;
+  autoFitVideoToTts: boolean;
   sttProvider: 'gemini' | 'whisper-local';
   bgmProvider: BgmProvider;
   sa3Model: Sa3ModelVariant;
