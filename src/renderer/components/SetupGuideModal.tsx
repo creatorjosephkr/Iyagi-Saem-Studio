@@ -17,7 +17,7 @@ import {
 import { useAppStore } from '../store/useAppStore';
 import { useDraggableModal } from '../utils/useDraggableModal';
 
-const EGO_BROWSER_DOWNLOAD_URL = 'https://github.com/citrolabs/ego-lite/releases/latest';
+const EGO_BROWSER_DOWNLOAD_URL = 'https://lite.ego.app/ko';
 
 export const SetupGuideModal: React.FC = () => {
   const {
@@ -63,9 +63,6 @@ export const SetupGuideModal: React.FC = () => {
         ? { label: 'ego-browser 다운로드', url: EGO_BROWSER_DOWNLOAD_URL }
         : null,
       links: [
-        ...(diagnostics.egoBrowser.found
-          ? []
-          : [{ label: 'ego-browser 릴리즈 페이지', url: EGO_BROWSER_DOWNLOAD_URL }]),
         { label: 'Gemini 웹 (무료)', url: 'https://gemini.google.com/app' },
         { label: 'ChatGPT 웹 (무료)', url: 'https://chatgpt.com' },
         { label: 'Google Flow (무료)', url: settings.flowSelectors.url || 'https://flow.google.com/' },
