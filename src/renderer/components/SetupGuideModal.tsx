@@ -139,7 +139,7 @@ export const SetupGuideModal: React.FC = () => {
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
       <div
         {...dragProps}
-        className={`w-full max-w-2xl max-h-[88vh] bg-zinc-900 border border-zinc-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden ${
+        className={`w-full max-w-4xl max-h-[88vh] bg-zinc-900 border border-zinc-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden ${
           isDragging ? 'select-none cursor-grabbing' : ''
         }`}
       >
@@ -252,13 +252,13 @@ export const SetupGuideModal: React.FC = () => {
                         </div>
                       )}
 
-                      <div className="flex flex-wrap items-center gap-2 pt-1.5">
+                      <div className="flex flex-nowrap items-center gap-2 pt-1.5 overflow-x-auto">
                         {item.primaryDownload && (
                           <button
                             onClick={() =>
                               void window.flowcut.openExternal(item.primaryDownload!.url)
                             }
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs font-bold text-white cursor-pointer shadow-sm"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-xs font-bold text-white cursor-pointer shadow-sm whitespace-nowrap shrink-0"
                           >
                             <Download className="w-3.5 h-3.5" />
                             {item.primaryDownload.label}
@@ -270,14 +270,14 @@ export const SetupGuideModal: React.FC = () => {
                           ffmpegInstalling ? (
                             <button
                               onClick={() => void cancelFfmpegInstall()}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold text-zinc-200 cursor-pointer"
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold text-zinc-200 cursor-pointer whitespace-nowrap shrink-0"
                             >
                               설치 취소
                             </button>
                           ) : (
                             <button
                               onClick={() => void installFfmpeg()}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white cursor-pointer shadow-sm"
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white cursor-pointer shadow-sm whitespace-nowrap shrink-0"
                             >
                               <Download className="w-3.5 h-3.5" />
                               FFmpeg 자동 설치
@@ -289,7 +289,7 @@ export const SetupGuideModal: React.FC = () => {
                           <button
                             key={link.url}
                             onClick={() => void window.flowcut.openExternal(link.url)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-indigo-300 cursor-pointer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-indigo-300 cursor-pointer whitespace-nowrap shrink-0"
                           >
                             {link.label}
                             <ExternalLink className="w-3.5 h-3.5" />
