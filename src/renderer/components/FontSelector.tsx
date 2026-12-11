@@ -4,6 +4,7 @@ import {
   THUMBNAIL_FONT_PRESETS,
   buildThumbnailFontsStylesheetUrl,
   resolveThumbnailFontPreset,
+  type ThumbnailFontPreset,
 } from '../../shared/presets';
 
 export const FONT_PREVIEW_SAMPLE = '한글字gil01234';
@@ -35,7 +36,7 @@ export function ensureFreeFontsLoaded(): Promise<void> {
             async (p) => {
               const primaryName = p.fontFamily.split(',')[0].replace(/["']/g, '').trim();
               if (!primaryName || !p.localFontUrl) return;
-              const face = new FontFace(primaryName, `url("${p.localFontUrl}")`, {
+              const face = new FontFace(primaryName, `url("${encodeURI(p.localFontUrl)}")`, {
                 weight: p.fontWeight ? String(p.fontWeight) : 'normal',
               });
               const loaded = await face.load();
@@ -43,11 +44,13 @@ export function ensureFreeFontsLoaded(): Promise<void> {
             },
           );
 
-          const webLoadPromises = THUMBNAIL_FONT_PRESETS.map((p) => {
-            const primaryName = p.fontFamily.split(',')[0].replace(/["']/g, '').trim();
-            const weight = p.fontWeight ?? 700;
-            return document.fonts.load(`${weight} 48px "${primaryName}"`, FONT_PREVIEW_SAMPLE);
-          });
+          const webLoadPromises = THUMBNAIL_FONT_PRESETS.filter((p) => p.googleFontsFamily).map(
+            (p) => {
+              const primaryName = p.fontFamily.split(',')[0].replace(/["']/g, '').trim();
+              const weight = p.fontWeight ?? 700;
+              return document.fonts.load(`${weight} 48px "${primaryName}"`, FONT_PREVIEW_SAMPLE);
+            },
+          );
 
           const timeoutPromise = new Promise<void>((resolve) => {
             setTimeout(resolve, 3000);
@@ -150,6 +153,19 @@ export const FontSelector: React.FC<FontSelectorProps> = ({ value, onChange, cla
   const currentFontPreset = resolveThumbnailFontPreset(value);
   const selectedFontFamily = currentFontPreset.fontFamily;
 
+  const groupedFonts: Array<{ category: string; items: ThumbnailFontPreset[] }> = [];
+  const categoryMap = new Map<string, ThumbnailFontPreset[]>();
+  for (const preset of THUMBNAIL_FONT_PRESETS) {
+    const cat = preset.category || '기타';
+    let list = categoryMap.get(cat);
+    if (!list) {
+      list = [];
+      categoryMap.set(cat, list);
+      groupedFonts.push({ category: cat, items: list });
+    }
+    list.push(preset);
+  }
+
   return (
     <div
       ref={containerRef}
@@ -166,7 +182,7 @@ export const FontSelector: React.FC<FontSelectorProps> = ({ value, onChange, cla
         <div className="grid grid-cols-2 items-center gap-3 min-w-0 flex-1 text-left">
           <span className="truncate text-zinc-200">{currentFontPreset.label}</span>
           <span
-            className="truncate text-white pl-3 border-l border-zinc-800"
+            className="truncate text-left text-white pl-3 border-l border-zinc-800"
             style={{
               fontFamily: currentFontPreset.fontFamily,
               fontWeight: currentFontPreset.fontWeight ?? 700,
@@ -187,44 +203,51 @@ export const FontSelector: React.FC<FontSelectorProps> = ({ value, onChange, cla
           role="listbox"
           className="absolute left-0 right-0 top-full mt-1 z-50 max-h-80 overflow-y-auto rounded-lg bg-zinc-950 border border-zinc-700 shadow-2xl py-1"
         >
-          {THUMBNAIL_FONT_PRESETS.map((f) => {
-            const active = f.fontFamily === selectedFontFamily;
-            return (
-              <button
-                key={f.id}
-                type="button"
-                role="option"
-                aria-selected={active}
-                onClick={() => {
-                  onChange(f.fontFamily);
-                  setOpen(false);
-                }}
-                className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 text-left text-xs cursor-pointer transition ${
-                  active
-                    ? 'bg-indigo-600/25 text-white'
-                    : 'text-zinc-300 hover:bg-zinc-800/80'
-                }`}
-              >
-                <div className="grid grid-cols-2 items-center gap-3 min-w-0 flex-1">
-                  <span className="truncate text-zinc-300">{f.label}</span>
-                  <span
-                    className="truncate text-sm text-white pl-3 border-l border-zinc-800"
-                    style={{
-                      fontFamily: f.fontFamily,
-                      fontWeight: f.fontWeight ?? 700,
+          {groupedFonts.map((group) => (
+            <div key={group.category}>
+              <div className="px-2.5 py-1 text-[11px] font-semibold text-indigo-300 bg-zinc-900/95 border-y border-zinc-800/80 sticky top-0 z-10">
+                {group.category}
+              </div>
+              {group.items.map((f) => {
+                const active = f.fontFamily === selectedFontFamily;
+                return (
+                  <button
+                    key={f.id}
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    onClick={() => {
+                      onChange(f.fontFamily);
+                      setOpen(false);
                     }}
+                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 text-left text-xs cursor-pointer transition ${
+                      active
+                        ? 'bg-indigo-600/25 text-white'
+                        : 'text-zinc-300 hover:bg-zinc-800/80'
+                    }`}
                   >
-                    {FONT_PREVIEW_SAMPLE}
-                  </span>
-                </div>
-                <span className="w-4 shrink-0 flex items-center justify-center">
-                  {active && <Check className="w-3.5 h-3.5 text-indigo-400" />}
-                </span>
-              </button>
-            );
-          })}
+                    <div className="grid grid-cols-2 items-center gap-3 min-w-0 flex-1 text-left">
+                      <span className="truncate text-zinc-300 text-left">{f.label}</span>
+                      <span
+                        className="truncate text-sm text-white text-left pl-3 border-l border-zinc-800"
+                        style={{
+                          fontFamily: f.fontFamily,
+                          fontWeight: f.fontWeight ?? 700,
+                        }}
+                      >
+                        {FONT_PREVIEW_SAMPLE}
+                      </span>
+                    </div>
+                    <span className="w-4 shrink-0 flex items-center justify-center">
+                      {active && <Check className="w-3.5 h-3.5 text-indigo-400" />}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
           <div className="px-2.5 py-1.5 mt-1 border-t border-zinc-800 text-[11px] text-zinc-500">
-            상업적 무료 폰트 ({currentFontPreset.license}) · 시스템 폰트 미사용
+            {currentFontPreset.license} · 시스템 폰트 미사용
           </div>
         </div>
       )}
