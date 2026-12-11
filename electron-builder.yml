@@ -22,6 +22,18 @@ mac:
     - dmg
 dmg:
   title: Iyagi Saem Studio ${version}
+  background: build/dmg-background.png
+  iconSize: 108
+  window:
+    width: 660
+    height: 400
+  contents:
+    - x: 185
+      y: 210
+    - x: 475
+      y: 210
+      type: link
+      path: /Applications
 win:
   icon: build/icon.ico
   artifactName: iyagi-saem-studio-${version}-windows.${ext}
@@ -34,3 +46,9 @@ nsis:
   allowToChangeInstallationDirectory: true
   shortcutName: 이야기샘 스튜디오
   uninstallDisplayName: 이야기샘 스튜디오 (Iyagi Saem Studio)
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
+  installerHeader: build/installerHeader.bmp
+  installerSidebar: build/installerSidebar.bmp
+  uninstallerSidebar: build/uninstallerSidebar.bmp
