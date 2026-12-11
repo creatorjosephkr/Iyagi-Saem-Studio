@@ -8,6 +8,8 @@ vi.mock('electron', () => ({
 
 import {
   buildWindowsEgoFocusScript,
+  buildWindowsEgoRestartScript,
+  buildWindowsEgoRunningCheckScript,
   encodePowerShellCommand,
   wrapEgoScript,
 } from '../src/main/services/egoBrowserService';
@@ -221,38 +223,62 @@ describe('Google Flow media generation script', () => {
 });
 
 describe('Windows ego-browser focus script', () => {
-  it('encodes to UTF-16LE base64 and uses valid PowerShell 5.1 + C# 5 syntax without \\" escapes', () => {
-    const script = buildWindowsEgoFocusScript();
+  it.each([
+    ['focus', buildWindowsEgoFocusScript()],
+    ['restart', buildWindowsEgoRestartScript()],
+  ] as const)(
+    'encodes %s script to UTF-16LE base64 and uses valid PowerShell 5.1 + C# 5 syntax without \\" escapes',
+    (kind, script) => {
+      const encoded = encodePowerShellCommand(script);
+      expect(Buffer.from(encoded, 'base64').toString('utf16le')).toBe(script);
+
+      const hereStart = script.indexOf("$cs = @'\n");
+      const hereEnd = script.indexOf("\n'@\n");
+      expect(hereStart).toBeGreaterThan(-1);
+      expect(hereEnd).toBeGreaterThan(hereStart);
+
+      const csharpPart = script.slice(hereStart + "$cs = @'\n".length, hereEnd);
+      const psPart = script.slice(0, hereStart) + script.slice(hereEnd + "\n'@\n".length);
+
+      expect(psPart).not.toContain('\\"');
+      expect(psPart).not.toContain('??');
+      expect(psPart).not.toContain('&&');
+      expect(psPart).not.toContain('||');
+      expect(psPart).toContain('return ,([int[]]@(');
+      expect(psPart).toContain('[int[]]@($pids)');
+
+      expect(csharpPart).toContain('namespace FlowCut');
+      expect(csharpPart).toContain('class WinFocus');
+      expect(csharpPart).toContain('FindWindowForPids');
+      expect(csharpPart).toContain('ForceForeground');
+      expect(csharpPart).toContain('Chrome_WidgetWin_1');
+      expect(csharpPart).toContain('AttachThreadInput');
+      expect(csharpPart).toContain('AllowSetForegroundWindow');
+      expect(csharpPart).not.toContain('=>');
+      expect(csharpPart).not.toContain('out var');
+
+      expect(script).toContain('Start-Process');
+      expect(script).toContain('FOCUSED|');
+      expect(script).toContain('NO_GUI_EXE');
+      expect(script).toContain('NO_WINDOW|');
+      if (kind === 'focus') {
+        expect(script).toContain('--new-window');
+      } else {
+        expect(script).toContain('Stop-Process');
+        expect(script).toContain('--disable-session-crashed-bubble');
+      }
+    },
+  );
+
+  it('generates a clean PowerShell 5.1 running-check script', () => {
+    const script = buildWindowsEgoRunningCheckScript();
     const encoded = encodePowerShellCommand(script);
     expect(Buffer.from(encoded, 'base64').toString('utf16le')).toBe(script);
-
-    const hereStart = script.indexOf("$cs = @'\n");
-    const hereEnd = script.indexOf("\n'@\n");
-    expect(hereStart).toBeGreaterThan(-1);
-    expect(hereEnd).toBeGreaterThan(hereStart);
-
-    const csharpPart = script.slice(hereStart + "$cs = @'\n".length, hereEnd);
-    const psPart = script.slice(0, hereStart) + script.slice(hereEnd + "\n'@\n".length);
-
-    expect(psPart).not.toContain('\\"');
-    expect(psPart).not.toContain('??');
-    expect(psPart).not.toContain('&&');
-    expect(psPart).not.toContain('||');
-
-    expect(csharpPart).toContain('namespace FlowCut');
-    expect(csharpPart).toContain('class WinFocus');
-    expect(csharpPart).toContain('FindWindowForPids');
-    expect(csharpPart).toContain('ForceForeground');
-    expect(csharpPart).toContain('Chrome_WidgetWin_1');
-    expect(csharpPart).toContain('AttachThreadInput');
-    expect(csharpPart).toContain('AllowSetForegroundWindow');
-    expect(csharpPart).not.toContain('=>');
-    expect(csharpPart).not.toContain('out var');
-
-    expect(script).toContain('--new-window');
-    expect(script).toContain('Start-Process');
-    expect(script).toContain('FOCUSED|');
-    expect(script).toContain('NO_GUI_EXE');
-    expect(script).toContain('NO_WINDOW|');
+    expect(script).not.toContain('\\"');
+    expect(script).not.toContain('??');
+    expect(script).not.toContain('&&');
+    expect(script).not.toContain('||');
+    expect(script).toContain('RUNNING');
+    expect(script).toContain('NOT_RUNNING');
   });
 });

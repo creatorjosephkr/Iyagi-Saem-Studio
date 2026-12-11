@@ -197,7 +197,7 @@ export function encodePowerShellCommand(script: string): string {
   return Buffer.from(script, 'utf16le').toString('base64');
 }
 
-export function buildWindowsEgoFocusScript(): string {
+function buildWindowsEgoPreambleLines(): string[] {
   return [
     "$cs = @'",
     'using System;',
@@ -349,9 +349,10 @@ export function buildWindowsEgoFocusScript(): string {
     'if (-not $guiExe) {',
     '  try {',
     '    $gp = Get-Process -ErrorAction SilentlyContinue | Where-Object {',
-    "      $_.Path -and ($_.ProcessName -match 'ego' -or $_.Path -match 'ego') -and $_.ProcessName -notmatch $excludeRe",
+    '      $p = try { $_.Path } catch { $null }',
+    "      $p -and ($_.ProcessName -match 'ego' -or $p -match 'ego') -and $_.ProcessName -notmatch $excludeRe",
     '    } | Select-Object -First 1',
-    '    if ($gp) { $guiExe = $gp.Path }',
+    '    if ($gp) { $guiExe = try { $gp.Path } catch { $null } }',
     '  } catch {}',
     '}',
     'if (-not $guiExe) {',
@@ -453,12 +454,12 @@ export function buildWindowsEgoFocusScript(): string {
     '  if ($matched.Count -eq 0) {',
     "    $matched = @($all | Where-Object { $_.ProcessName -match 'ego' -and $_.ProcessName -notmatch $excludeRe })",
     '  }',
-    '  return [int[]]@($matched | ForEach-Object { [int]$_.Id })',
+    '  return ,([int[]]@($matched | ForEach-Object { [int]$_.Id }))',
     '}',
     'function Find-EgoHwnd([string]$exePath, [bool]$includeHidden) {',
     '  $pids = Get-EgoPids $exePath',
     '  if ($pids -and $pids.Count -gt 0) {',
-    '    $hwnd = [FlowCut.WinFocus]::FindWindowForPids($pids, $includeHidden)',
+    '    $hwnd = [FlowCut.WinFocus]::FindWindowForPids([int[]]@($pids), $includeHidden)',
     '    if ($hwnd -ne [IntPtr]::Zero) { return $hwnd }',
     '  }',
     '  if (-not $includeHidden) {',
@@ -477,6 +478,23 @@ export function buildWindowsEgoFocusScript(): string {
     '  }',
     '  return [IntPtr]::Zero',
     '}',
+  ];
+}
+
+export function buildWindowsEgoRunningCheckScript(): string {
+  return [
+    "$excludeRe = 'ego-browser|IyagiSaem|crashpad|update|uninstall|elevate|setup|installer|helper|node|powershell|pwsh|cmd|conhost'",
+    '$running = Get-Process -ErrorAction SilentlyContinue | Where-Object {',
+    '  $p = try { $_.Path } catch { $null }',
+    "  ($_.ProcessName -match 'ego' -or ($p -and $p -match 'ego')) -and $_.ProcessName -notmatch $excludeRe",
+    '} | Select-Object -First 1',
+    "if ($running) { Write-Output 'RUNNING' } else { Write-Output 'NOT_RUNNING' }",
+  ].join('\n');
+}
+
+export function buildWindowsEgoFocusScript(): string {
+  return [
+    ...buildWindowsEgoPreambleLines(),
     'if ($guiExe -and $targetUrl) {',
     "  Start-Process -FilePath $guiExe -ArgumentList ('\"' + $targetUrl + '\"')",
     '  Start-Sleep -Milliseconds 300',
@@ -485,7 +503,7 @@ export function buildWindowsEgoFocusScript(): string {
     '  Start-Sleep -Milliseconds 300',
     '}',
     '$h = [IntPtr]::Zero',
-    'for ($i = 0; $i -lt 10; $i++) {',
+    'for ($i = 0; $i -lt 6; $i++) {',
     '  $h = Find-EgoHwnd $guiExe $false',
     '  if ($h -ne [IntPtr]::Zero) { break }',
     '  Start-Sleep -Milliseconds 200',
@@ -496,7 +514,7 @@ export function buildWindowsEgoFocusScript(): string {
     '  } else {',
     "    Start-Process -FilePath $guiExe -ArgumentList @('--new-window')",
     '  }',
-    '  for ($i = 0; $i -lt 8; $i++) {',
+    '  for ($i = 0; $i -lt 4; $i++) {',
     '    $h = Find-EgoHwnd $guiExe $false',
     '    if ($h -ne [IntPtr]::Zero) { break }',
     '    Start-Sleep -Milliseconds 200',
@@ -522,8 +540,83 @@ export function buildWindowsEgoFocusScript(): string {
   ].join('\n');
 }
 
+export function buildWindowsEgoRestartScript(): string {
+  return [
+    ...buildWindowsEgoPreambleLines(),
+    'if (-not $guiExe) {',
+    '  Write-Output "NO_GUI_EXE"',
+    '  exit 0',
+    '}',
+    '$killPids = Get-EgoPids $guiExe',
+    'if ($killPids -and $killPids.Count -gt 0) {',
+    '  foreach ($procId in $killPids) {',
+    '    Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue',
+    '  }',
+    '  for ($i = 0; $i -lt 20; $i++) {',
+    '    $rem = Get-EgoPids $guiExe',
+    '    if (-not $rem -or $rem.Count -eq 0) { break }',
+    '    Start-Sleep -Milliseconds 200',
+    '  }',
+    '  Start-Sleep -Milliseconds 400',
+    '}',
+    'if ($targetUrl) {',
+    "  Start-Process -FilePath $guiExe -ArgumentList @('--disable-session-crashed-bubble', ('\"' + $targetUrl + '\"'))",
+    '} else {',
+    "  Start-Process -FilePath $guiExe -ArgumentList @('--disable-session-crashed-bubble')",
+    '}',
+    '$h = [IntPtr]::Zero',
+    'for ($i = 0; $i -lt 30; $i++) {',
+    '  $h = Find-EgoHwnd $guiExe $false',
+    '  if ($h -ne [IntPtr]::Zero) { break }',
+    '  Start-Sleep -Milliseconds 200',
+    '}',
+    'if ($h -ne [IntPtr]::Zero) {',
+    '  [FlowCut.WinFocus]::ForceForeground($h) | Out-Null',
+    '  Start-Sleep -Milliseconds 200',
+    '  [FlowCut.WinFocus]::ForceForeground($h) | Out-Null',
+    '  Write-Output ("FOCUSED|" + $guiExe)',
+    '} else {',
+    '  Write-Output ("NO_WINDOW|" + $guiExe)',
+    '}',
+  ].join('\n');
+}
+
 export async function bringEgoBrowserToFront(customEgoPath?: string): Promise<void> {
   await openUrlInEgoBrowser(undefined, customEgoPath);
+}
+
+async function resolveWindowsBinDir(customEgoPath?: string): Promise<string> {
+  const resolvedBin = await resolveEgoBrowserPath(customEgoPath).catch(() => null);
+  if (!resolvedBin) return '';
+  let realBin = resolvedBin;
+  try {
+    realBin = fs.realpathSync(resolvedBin);
+  } catch {
+    realBin = resolvedBin;
+  }
+  return path.dirname(realBin);
+}
+
+export async function isEgoBrowserRunningOnWindows(
+  onLog?: (line: string) => void,
+): Promise<boolean> {
+  if (process.platform !== 'win32') return false;
+  try {
+    const encoded = encodePowerShellCommand(buildWindowsEgoRunningCheckScript());
+    const { stdout, stderr } = await execFileAsync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded],
+      {
+        windowsHide: true,
+        timeout: 5000,
+      },
+    );
+    if (stderr?.trim()) onLog?.(`[ps-check-stderr] ${stderr.trim()}`);
+    return stdout.includes('RUNNING');
+  } catch (err) {
+    onLog?.(`[ps-check-error] ${err instanceof Error ? err.message : String(err)}`);
+    return false;
+  }
 }
 
 export async function openUrlInEgoBrowser(
@@ -531,7 +624,7 @@ export async function openUrlInEgoBrowser(
   customEgoPath?: string,
   hintBrowserExePath?: string,
   onLog?: (line: string) => void,
-): Promise<boolean> {
+): Promise<{ focused: boolean; guiExe?: string; needsRestart?: boolean }> {
   try {
     if (process.platform === 'darwin') {
       if (url) {
@@ -546,20 +639,10 @@ export async function openUrlInEgoBrowser(
           ]);
         });
       }
-      return true;
+      return { focused: true };
     }
     if (process.platform === 'win32') {
-      const resolvedBin = await resolveEgoBrowserPath(customEgoPath).catch(() => null);
-      let binDir = '';
-      if (resolvedBin) {
-        let realBin = resolvedBin;
-        try {
-          realBin = fs.realpathSync(resolvedBin);
-        } catch {
-          realBin = resolvedBin;
-        }
-        binDir = path.dirname(realBin);
-      }
+      const binDir = await resolveWindowsBinDir(customEgoPath);
       const encoded = encodePowerShellCommand(buildWindowsEgoFocusScript());
       const { stdout, stderr } = await execFileAsync(
         'powershell.exe',
@@ -577,11 +660,56 @@ export async function openUrlInEgoBrowser(
       );
       if (stdout?.trim()) onLog?.(stdout.trim());
       if (stderr?.trim()) onLog?.(`[ps-stderr] ${stderr.trim()}`);
-      return stdout.includes('FOCUSED');
+      const focusedLine = stdout.split(/\r?\n/).find((l) => l.startsWith('FOCUSED|'));
+      if (focusedLine) {
+        return { focused: true, guiExe: focusedLine.slice('FOCUSED|'.length).trim() || undefined };
+      }
+      const noWinLine = stdout.split(/\r?\n/).find((l) => l.startsWith('NO_WINDOW|'));
+      if (noWinLine) {
+        return {
+          focused: false,
+          guiExe: noWinLine.slice('NO_WINDOW|'.length).trim() || undefined,
+          needsRestart: true,
+        };
+      }
+      return { focused: false, needsRestart: false };
     }
-    return false;
+    return { focused: false };
   } catch (err) {
     onLog?.(`[ps-error] ${err instanceof Error ? err.message : String(err)}`);
+    return { focused: false };
+  }
+}
+
+export async function forceRestartEgoBrowserOnWindows(
+  url?: string,
+  customEgoPath?: string,
+  hintBrowserExePath?: string,
+  onLog?: (line: string) => void,
+): Promise<boolean> {
+  if (process.platform !== 'win32') return false;
+  try {
+    const binDir = await resolveWindowsBinDir(customEgoPath);
+    const encoded = encodePowerShellCommand(buildWindowsEgoRestartScript());
+    const { stdout, stderr } = await execFileAsync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded],
+      {
+        windowsHide: true,
+        timeout: 20000,
+        env: {
+          ...process.env,
+          EGO_OPEN_URL: url || '',
+          EGO_HINT_EXE: hintBrowserExePath || '',
+          EGO_BIN_DIR: binDir,
+        },
+      },
+    );
+    if (stdout?.trim()) onLog?.(`[restart] ${stdout.trim()}`);
+    if (stderr?.trim()) onLog?.(`[restart-stderr] ${stderr.trim()}`);
+    return stdout.includes('FOCUSED|');
+  } catch (err) {
+    onLog?.(`[restart-error] ${err instanceof Error ? err.message : String(err)}`);
     return false;
   }
 }

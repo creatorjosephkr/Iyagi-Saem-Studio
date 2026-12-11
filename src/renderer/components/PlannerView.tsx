@@ -511,7 +511,12 @@ export const PlannerView: React.FC = () => {
       }
       setToast('Ego 브라우저에서 사용할 Google 계정을 선택해 주세요.');
     } catch (err) {
-      setToast(`계정 변경 창 열기 실패: ${err instanceof Error ? err.message : String(err)}`);
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('EGO_RESTART_CANCELLED')) {
+        setToast('Google 계정 변경을 취소했습니다.');
+      } else {
+        setToast(`계정 변경 창 열기 실패: ${msg}`);
+      }
     } finally {
       setSwitchingAccount(false);
     }

@@ -865,6 +865,21 @@ function registerIpcHandlers(): void {
         flowUrl: settings.flowSelectors.url,
         switchAccount: params.switchAccount,
         customEgoPath: settings.customEgoBrowserPath,
+        onConfirmForceRestart: async () => {
+          const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+          const opts: Electron.MessageBoxOptions = {
+            type: 'info',
+            title: 'Ego 브라우저 종료 안내',
+            message: '실행 중인 Ego 브라우저를 완전히 종료한 뒤 다시 실행합니다.',
+            detail:
+              'Google 계정 선택 화면을 바로 열기 위해 현재 실행 중인 Ego 브라우저(백그라운드 포함)를 완전히 종료하고 다시 엽니다.\n열려 있는 페이지가 있다면 저장 후 [확인]을 눌러주세요.',
+            buttons: ['확인 (종료 후 다시 열기)', '취소'],
+            defaultId: 0,
+            cancelId: 1,
+          };
+          const res = win ? await dialog.showMessageBox(win, opts) : await dialog.showMessageBox(opts);
+          return res.response === 0;
+        },
         onEvent: (ev) => emitToRenderer('flow:event', ev),
       });
     },

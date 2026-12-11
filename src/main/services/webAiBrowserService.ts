@@ -17,6 +17,8 @@ import type {
 import {
   EgoBrowserRunner,
   bringEgoBrowserToFront,
+  forceRestartEgoBrowserOnWindows,
+  isEgoBrowserRunningOnWindows,
   openUrlInEgoBrowser,
 } from './egoBrowserService';
 import { convertImageToKenBurnsClip, probeMedia } from './ffmpegService';
@@ -721,9 +723,19 @@ const downloadFlowVideoViaEditMenu = async (outputPath) => {
     flowUrl?: string;
     switchAccount?: boolean;
     customEgoPath?: string;
+    onConfirmForceRestart?: () => Promise<boolean>;
     onEvent: (ev: FlowJobEvent) => void;
   }): Promise<number | null> {
-    const { projectId, provider, spaceId, flowUrl, switchAccount, customEgoPath, onEvent } = options;
+    const {
+      projectId,
+      provider,
+      spaceId,
+      flowUrl,
+      switchAccount,
+      customEgoPath,
+      onConfirmForceRestart,
+      onEvent,
+    } = options;
     const meta = WEB_AI_PROVIDERS[provider];
     const targetUrl = provider === 'google-flow' && flowUrl ? flowUrl : meta.url;
     const isGoogleSwitch =
@@ -869,6 +881,16 @@ if (${isWin ? 'true' : 'false'}) {
 `,
     );
 
+    const winLog = (line: string) =>
+      onEvent({
+        projectId,
+        provider,
+        stage: 'idle',
+        status: 'log',
+        message: `[win-ego] ${line}`,
+      });
+    const wasRunningBefore = isWin ? await isEgoBrowserRunningOnWindows(winLog) : false;
+
     const res = await this.runner.runScript<BrowserStepOutput>(script, {
       customPath: customEgoPath,
       onLog: (line) =>
@@ -882,25 +904,37 @@ if (${isWin ? 'true' : 'false'}) {
     });
 
     if (isWin) {
-      const opened = await openUrlInEgoBrowser(
+      const openRes = await openUrlInEgoBrowser(
         openTargetUrl,
         customEgoPath,
         res.data?.browserExePath,
-        (line) =>
-          onEvent({
-            projectId,
-            provider,
-            stage: 'idle',
-            status: 'log',
-            message: `[win-ego] ${line}`,
-          }),
+        winLog,
       );
-      if (!opened) {
-        const fallbackScript = this.buildGuardedScript(
-          provider,
-          spaceId,
-          false,
-          `
+      if (openRes.focused) {
+        return null;
+      }
+      if (openRes.needsRestart) {
+        if (wasRunningBefore && onConfirmForceRestart) {
+          const confirmed = await onConfirmForceRestart();
+          if (!confirmed) {
+            throw new Error('EGO_RESTART_CANCELLED');
+          }
+        }
+        const restarted = await forceRestartEgoBrowserOnWindows(
+          openTargetUrl,
+          customEgoPath,
+          openRes.guiExe || res.data?.browserExePath,
+          winLog,
+        );
+        if (restarted) {
+          return null;
+        }
+      }
+      const fallbackScript = this.buildGuardedScript(
+        provider,
+        spaceId,
+        false,
+        `
 await page.goto(${JSON.stringify(openTargetUrl)}, { timeout: 45000 });
 await page.waitForLoadState("domcontentloaded").catch(() => {});
 await sleep(500);
@@ -925,22 +959,20 @@ emitResult({
   message: "fallback_opened"
 });
 `,
-        );
-        const fallbackRes = await this.runner.runScript<BrowserStepOutput>(fallbackScript, {
-          customPath: customEgoPath,
-          onLog: (line) =>
-            onEvent({
-              projectId,
-              provider,
-              stage: 'idle',
-              status: 'log',
-              message: line,
-            }),
-        });
-        await bringEgoBrowserToFront(customEgoPath);
-        return fallbackRes.data?.taskSpaceId ?? spaceId ?? null;
-      }
-      return null;
+      );
+      const fallbackRes = await this.runner.runScript<BrowserStepOutput>(fallbackScript, {
+        customPath: customEgoPath,
+        onLog: (line) =>
+          onEvent({
+            projectId,
+            provider,
+            stage: 'idle',
+            status: 'log',
+            message: line,
+          }),
+      });
+      await bringEgoBrowserToFront(customEgoPath);
+      return fallbackRes.data?.taskSpaceId ?? spaceId ?? null;
     }
 
     await bringEgoBrowserToFront(customEgoPath);
