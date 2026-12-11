@@ -1,4 +1,16 @@
-import { BrowserWindow, app, clipboard, dialog, ipcMain, nativeTheme, protocol, screen, shell } from 'electron';
+import {
+  BrowserWindow,
+  Menu,
+  type MenuItemConstructorOptions,
+  app,
+  clipboard,
+  dialog,
+  ipcMain,
+  nativeTheme,
+  protocol,
+  screen,
+  shell,
+} from 'electron';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -248,6 +260,131 @@ function focusMainWindow(): void {
   }
 }
 
+function setupApplicationMenu(): void {
+  const isMac = process.platform === 'darwin';
+  const privacyMenuItem: MenuItemConstructorOptions = {
+    label: '개인정보처리방침',
+    click: () => {
+      focusMainWindow();
+      emitToRenderer('ui:openPrivacyPolicy', {});
+    },
+  };
+  const blogMenuItem: MenuItemConstructorOptions = {
+    label: '개발자 블로그',
+    click: () => {
+      void shell.openExternal('https://blog.naver.com/josephk1010');
+    },
+  };
+  const githubMenuItem: MenuItemConstructorOptions = {
+    label: 'GitHub 저장소',
+    click: () => {
+      void shell.openExternal('https://github.com/creatorjosephkr/Iyagi-Saem-Studio');
+    },
+  };
+
+  const fileMenuSubmenu: MenuItemConstructorOptions[] = [
+    {
+      label: '새 프로젝트',
+      accelerator: 'CmdOrCtrl+N',
+      click: () => {
+        focusMainWindow();
+        emitToRenderer('ui:menuAction', 'new-project');
+      },
+    },
+    {
+      label: '프로젝트 열기',
+      accelerator: 'CmdOrCtrl+O',
+      click: () => {
+        focusMainWindow();
+        emitToRenderer('ui:menuAction', 'open-project');
+      },
+    },
+    { type: 'separator' },
+    {
+      label: '프로젝트 저장',
+      accelerator: 'CmdOrCtrl+S',
+      click: () => {
+        focusMainWindow();
+        emitToRenderer('ui:menuAction', 'save-project');
+      },
+    },
+    {
+      label: '프로젝트 새 이름으로 저장',
+      accelerator: 'CmdOrCtrl+Shift+S',
+      click: () => {
+        focusMainWindow();
+        emitToRenderer('ui:menuAction', 'save-project-as');
+      },
+    },
+    { type: 'separator' },
+    {
+      label: '영상 내보내기',
+      accelerator: 'CmdOrCtrl+E',
+      click: () => {
+        focusMainWindow();
+        emitToRenderer('ui:menuAction', 'export-video');
+      },
+    },
+    ...(!isMac
+      ? [
+          { type: 'separator' } as MenuItemConstructorOptions,
+          { role: 'quit', label: '종료' } as MenuItemConstructorOptions,
+        ]
+      : []),
+  ];
+
+  const template: MenuItemConstructorOptions[] = isMac
+    ? [
+        {
+          label: app.name,
+          submenu: [
+            { role: 'about' },
+            privacyMenuItem,
+            { type: 'separator' },
+            blogMenuItem,
+            githubMenuItem,
+            { type: 'separator' },
+            { role: 'quit', label: '종료' },
+          ],
+        },
+        {
+          label: '파일',
+          submenu: fileMenuSubmenu,
+        },
+        {
+          label: '편집',
+          submenu: [
+            { role: 'undo', label: '실행 취소' },
+            { role: 'redo', label: '다시 실행' },
+            { type: 'separator' },
+            { role: 'cut', label: '잘라내기' },
+            { role: 'copy', label: '복사' },
+            { role: 'paste', label: '붙여넣기' },
+            { role: 'selectAll', label: '전체 선택' },
+          ],
+        },
+      ]
+    : [
+        {
+          label: '파일',
+          submenu: fileMenuSubmenu,
+        },
+        {
+          role: 'help' as const,
+          label: '도움말',
+          submenu: [
+            { role: 'about', label: 'About Iyagi Saem Studio' },
+            privacyMenuItem,
+            { type: 'separator' },
+            blogMenuItem,
+            githubMenuItem,
+          ],
+        },
+      ];
+
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
 function registerIpcHandlers(): void {
   setManagedFfmpegBinDir(getManagedFfmpegBinDir());
 
@@ -364,6 +501,22 @@ function registerIpcHandlers(): void {
   );
   ipcMain.handle('project:load', (_e, projectId: string) => projectStore.loadProject(projectId));
   ipcMain.handle('project:save', (_e, project: ProjectData) => projectStore.saveProject(project));
+  ipcMain.handle(
+    'project:saveAs',
+    (_e, { project, name }: { project: ProjectData; name: string }) =>
+      projectStore.saveProjectAs(project, name),
+  );
+  ipcMain.handle('project:openExternal', async () => {
+    const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+    const opts: Electron.OpenDialogOptions = {
+      title: '프로젝트 파일 열기 (project.json)',
+      properties: ['openFile'],
+      filters: [{ name: '이야기샘 프로젝트 (project.json)', extensions: ['json'] }],
+    };
+    const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
+    if (res.canceled || res.filePaths.length === 0) return null;
+    return projectStore.importProjectFromJsonFile(res.filePaths[0]);
+  });
   ipcMain.handle(
     'project:rename',
     (_e, { projectId, name }: { projectId: string; name: string }) =>
@@ -1468,6 +1621,7 @@ app.whenReady().then(async () => {
   }
   registerMediaProtocol();
   registerIpcHandlers();
+  setupApplicationMenu();
   await createMainWindow();
 
   app.on('activate', () => {

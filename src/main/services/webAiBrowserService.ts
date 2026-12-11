@@ -802,94 +802,37 @@ try {
   }
 } catch {}
 const detectedExe = ${isWin ? 'await findBrowserExePath()' : '""'};
-if (${isWin ? 'true' : 'false'}) {
-  await task.finish({ keep: [] }).catch(() => {});
-  emitResult({
-    status: "ok",
-    taskSpaceId: task.spaceId,
-    browserExePath: detectedExe,
-    message: ${JSON.stringify(`${meta.shortName} Google 계정 선택 화면이 열렸습니다. 사용할 계정을 선택해 주세요.`)}
-  });
-} else {
-  await page.goto(${JSON.stringify(accountChooserUrl)}, { timeout: 45000 });
-  await page.waitForLoadState("domcontentloaded").catch(() => {});
-  await sleep(600);
-  try {
-    const winInfo = await task.cdp("Browser.getWindowForTarget", { targetId: page.targetId });
-    if (winInfo && typeof winInfo.windowId === "number") {
-      await task.cdp("Browser.setWindowBounds", {
-        windowId: winInfo.windowId,
-        bounds: { windowState: "normal" },
-      }).catch(() => {});
-    }
-  } catch {}
-  await task.cdp("Target.activateTarget", { targetId: page.targetId }).catch(() => {});
-  await page.cdp("Page.bringToFront").catch(() => {});
-  await task.handOff();
-  await task.cdp("Target.activateTarget", { targetId: page.targetId }).catch(() => {});
-  await page.cdp("Page.bringToFront").catch(() => {});
-  await page.evaluate(() => window.focus()).catch(() => {});
-  emitResult({
-    status: "ok",
-    taskSpaceId: task.spaceId,
-    browserExePath: detectedExe,
-    message: ${JSON.stringify(`${meta.shortName} Google 계정 선택 화면이 열렸습니다. 사용할 계정을 선택해 주세요.`)}
-  });
-}
+await task.finish({ keep: [] }).catch(() => {});
+emitResult({
+  status: "ok",
+  taskSpaceId: task.spaceId,
+  browserExePath: detectedExe,
+  message: ${JSON.stringify(`${meta.shortName} Google 계정 선택 화면이 열렸습니다. 사용할 계정을 선택해 주세요.`)}
+});
 `
     : `
 const detectedExe = ${isWin ? 'await findBrowserExePath()' : '""'};
-if (${isWin ? 'true' : 'false'}) {
-  await task.finish({ keep: [] }).catch(() => {});
-  emitResult({
-    status: "ok",
-    taskSpaceId: task.spaceId,
-    browserExePath: detectedExe,
-    message: ${JSON.stringify(`${meta.shortName} 브라우저가 열렸습니다. 로그인 후 생성 화면을 준비해 주세요.`)}
-  });
-} else {
-  const curUrl = await page.evaluate(() => location.href);
-  if (!matchesHost(curUrl)) {
-    await page.goto(${JSON.stringify(targetUrl)}, { timeout: 45000 });
-    await page.waitForLoadState("domcontentloaded");
-    await sleep(800);
-  }
-  try {
-    const winInfo = await task.cdp("Browser.getWindowForTarget", { targetId: page.targetId });
-    if (winInfo && typeof winInfo.windowId === "number") {
-      await task.cdp("Browser.setWindowBounds", {
-        windowId: winInfo.windowId,
-        bounds: { windowState: "normal" },
-      }).catch(() => {});
-    }
-  } catch {}
-  await task.cdp("Target.activateTarget", { targetId: page.targetId }).catch(() => {});
-  await page.cdp("Page.bringToFront").catch(() => {});
-  await task.handOff();
-  await task.cdp("Target.activateTarget", { targetId: page.targetId }).catch(() => {});
-  await page.cdp("Page.bringToFront").catch(() => {});
-  await page.evaluate(() => window.focus()).catch(() => {});
-  emitResult({
-    status: "ok",
-    taskSpaceId: task.spaceId,
-    browserExePath: detectedExe,
-    message: ${JSON.stringify(`${meta.shortName} 브라우저가 열렸습니다. 로그인 후 생성 화면을 준비해 주세요.`)}
-  });
-}
+await task.finish({ keep: [] }).catch(() => {});
+emitResult({
+  status: "ok",
+  taskSpaceId: task.spaceId,
+  browserExePath: detectedExe,
+  message: ${JSON.stringify(`${meta.shortName} 브라우저가 열렸습니다. 로그인 후 생성 화면을 준비해 주세요.`)}
+});
 `
 }
 `,
     );
 
-    const winLog = (line: string) =>
+    const platformLog = (line: string) =>
       onEvent({
         projectId,
         provider,
         stage: 'idle',
         status: 'log',
-        message: `[win-ego] ${line}`,
+        message: `[ego-open] ${line}`,
       });
-    const wasRunningBefore = isWin ? await isEgoBrowserRunningOnWindows(winLog) : false;
+    const wasRunningBefore = isWin ? await isEgoBrowserRunningOnWindows(platformLog) : false;
 
     const res = await this.runner.runScript<BrowserStepOutput>(script, {
       customPath: customEgoPath,
@@ -903,38 +846,38 @@ if (${isWin ? 'true' : 'false'}) {
         }),
     });
 
-    if (isWin) {
-      const openRes = await openUrlInEgoBrowser(
+    const openRes = await openUrlInEgoBrowser(
+      openTargetUrl,
+      customEgoPath,
+      res.data?.browserExePath,
+      platformLog,
+    );
+    if (openRes.focused) {
+      return null;
+    }
+    if (isWin && openRes.needsRestart) {
+      if (wasRunningBefore && onConfirmForceRestart) {
+        const confirmed = await onConfirmForceRestart();
+        if (!confirmed) {
+          throw new Error('EGO_RESTART_CANCELLED');
+        }
+      }
+      const restarted = await forceRestartEgoBrowserOnWindows(
         openTargetUrl,
         customEgoPath,
-        res.data?.browserExePath,
-        winLog,
+        openRes.guiExe || res.data?.browserExePath,
+        platformLog,
       );
-      if (openRes.focused) {
+      if (restarted) {
         return null;
       }
-      if (openRes.needsRestart) {
-        if (wasRunningBefore && onConfirmForceRestart) {
-          const confirmed = await onConfirmForceRestart();
-          if (!confirmed) {
-            throw new Error('EGO_RESTART_CANCELLED');
-          }
-        }
-        const restarted = await forceRestartEgoBrowserOnWindows(
-          openTargetUrl,
-          customEgoPath,
-          openRes.guiExe || res.data?.browserExePath,
-          winLog,
-        );
-        if (restarted) {
-          return null;
-        }
-      }
-      const fallbackScript = this.buildGuardedScript(
-        provider,
-        spaceId,
-        false,
-        `
+    }
+
+    const fallbackScript = this.buildGuardedScript(
+      provider,
+      spaceId,
+      false,
+      `
 await page.goto(${JSON.stringify(openTargetUrl)}, { timeout: 45000 });
 await page.waitForLoadState("domcontentloaded").catch(() => {});
 await sleep(500);
@@ -959,24 +902,20 @@ emitResult({
   message: "fallback_opened"
 });
 `,
-      );
-      const fallbackRes = await this.runner.runScript<BrowserStepOutput>(fallbackScript, {
-        customPath: customEgoPath,
-        onLog: (line) =>
-          onEvent({
-            projectId,
-            provider,
-            stage: 'idle',
-            status: 'log',
-            message: line,
-          }),
-      });
-      await bringEgoBrowserToFront(customEgoPath);
-      return fallbackRes.data?.taskSpaceId ?? spaceId ?? null;
-    }
-
+    );
+    const fallbackRes = await this.runner.runScript<BrowserStepOutput>(fallbackScript, {
+      customPath: customEgoPath,
+      onLog: (line) =>
+        onEvent({
+          projectId,
+          provider,
+          stage: 'idle',
+          status: 'log',
+          message: line,
+        }),
+    });
     await bringEgoBrowserToFront(customEgoPath);
-    return res.data?.taskSpaceId ?? spaceId ?? null;
+    return fallbackRes.data?.taskSpaceId ?? spaceId ?? null;
   }
 
   async resumeAfterUserAction(options: {

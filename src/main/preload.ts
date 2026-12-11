@@ -51,6 +51,8 @@ export interface FlowCutApi {
   createProject: (name: string, format: VideoFormat) => Promise<ProjectData>;
   loadProject: (projectId: string) => Promise<ProjectData>;
   saveProject: (project: ProjectData) => Promise<ProjectData>;
+  saveProjectAs: (project: ProjectData, name: string) => Promise<ProjectData>;
+  openExternalProject: () => Promise<ProjectData | null>;
   renameProject: (projectId: string, name: string) => Promise<ProjectData>;
   deleteProject: (projectId: string) => Promise<void>;
   importAsset: (params: {
@@ -280,6 +282,10 @@ export interface FlowCutApi {
   onUploadProgress: (cb: (ev: UploadProgressEvent) => void) => () => void;
   onSa3InstallProgress: (cb: (ev: Sa3InstallProgressEvent) => void) => () => void;
   onFfmpegInstallProgress: (cb: (ev: FfmpegInstallProgressEvent) => void) => () => void;
+  onOpenPrivacyPolicy: (cb: () => void) => () => void;
+  onMenuAction: (
+    cb: (action: 'new-project' | 'open-project' | 'save-project' | 'save-project-as' | 'export-video') => void,
+  ) => () => void;
 }
 
 const api: FlowCutApi = {
@@ -300,6 +306,8 @@ const api: FlowCutApi = {
   createProject: (name, format) => ipcRenderer.invoke('project:create', { name, format }),
   loadProject: (projectId) => ipcRenderer.invoke('project:load', projectId),
   saveProject: (project) => ipcRenderer.invoke('project:save', project),
+  saveProjectAs: (project, name) => ipcRenderer.invoke('project:saveAs', { project, name }),
+  openExternalProject: () => ipcRenderer.invoke('project:openExternal'),
   renameProject: (projectId, name) => ipcRenderer.invoke('project:rename', { projectId, name }),
   deleteProject: (projectId) => ipcRenderer.invoke('project:delete', projectId),
   importAsset: (params) => ipcRenderer.invoke('project:importAsset', params),
@@ -376,6 +384,19 @@ const api: FlowCutApi = {
       cb(payload);
     ipcRenderer.on('ffmpeg:installProgress', handler);
     return () => ipcRenderer.removeListener('ffmpeg:installProgress', handler);
+  },
+  onOpenPrivacyPolicy: (cb) => {
+    const handler = () => cb();
+    ipcRenderer.on('ui:openPrivacyPolicy', handler);
+    return () => ipcRenderer.removeListener('ui:openPrivacyPolicy', handler);
+  },
+  onMenuAction: (cb) => {
+    const handler = (
+      _event: Electron.IpcRendererEvent,
+      action: 'new-project' | 'open-project' | 'save-project' | 'save-project-as' | 'export-video',
+    ) => cb(action);
+    ipcRenderer.on('ui:menuAction', handler);
+    return () => ipcRenderer.removeListener('ui:menuAction', handler);
   },
 };
 

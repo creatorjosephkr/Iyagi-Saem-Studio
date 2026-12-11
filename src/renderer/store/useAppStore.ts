@@ -120,9 +120,11 @@ interface AppState {
   refreshProjects: () => Promise<void>;
   createProject: (name: string, format: VideoFormat) => Promise<void>;
   openProject: (projectId: string) => Promise<void>;
+  openExternalProject: () => Promise<boolean>;
   renameProject: (projectId: string, name: string) => Promise<boolean>;
   deleteProject: (projectId: string) => Promise<void>;
   saveCurrentProject: () => Promise<void>;
+  saveProjectAs: (newName: string) => Promise<boolean>;
   updateProject: (updater: (prev: ProjectData) => ProjectData, recordTimelineUndo?: boolean) => void;
   setStep: (step: WorkflowStep) => void;
   setShowHome: (show: boolean) => void;
@@ -412,6 +414,58 @@ export const useAppStore = create<AppState>((set, get) => ({
       subtitleFocusRequest: null,
       fadeFocusRequest: null,
     });
+  },
+
+  openExternalProject: async () => {
+    await flushPendingSave(get);
+    const loaded = await window.flowcut.openExternalProject();
+    if (!loaded) return false;
+    const projects = await window.flowcut.listProjects();
+    lastAutoUndoAt = 0;
+    set({
+      project: loaded,
+      projects,
+      timelineZoomNeedsAutoFit: true,
+      showHome: false,
+      pastTimelines: [],
+      futureTimelines: [],
+      currentTimeSec: 0,
+      isPlaying: false,
+      playbackStopAtSec: null,
+      selectedClipId: loaded.timeline.videoClips[0]?.id ?? null,
+      selectedClipIds: loaded.timeline.videoClips[0]?.id ? [loaded.timeline.videoClips[0].id] : [],
+      selectedAudioId: null,
+      selectedAudioIds: [],
+      selectedSubtitleId: null,
+      selectedSubtitleIds: [],
+      selectedTextId: null,
+      selectedTextIds: [],
+      selectedAiDisclosure: false,
+      bridgeFocusRequest: null,
+      subtitleFocusRequest: null,
+      fadeFocusRequest: null,
+    });
+    get().setToast('프로젝트를 불러왔습니다.');
+    return true;
+  },
+
+  saveProjectAs: async (newName: string) => {
+    const trimmed = newName.trim();
+    const cur = get().project;
+    if (!cur || !trimmed) return false;
+    clearPendingSave();
+    const savedCopy = await window.flowcut.saveProjectAs(cur, trimmed);
+    const projects = await window.flowcut.listProjects();
+    lastAutoUndoAt = 0;
+    set({
+      project: savedCopy,
+      projects,
+      showHome: false,
+      pastTimelines: [],
+      futureTimelines: [],
+    });
+    get().setToast('새 이름으로 프로젝트가 저장되었습니다.');
+    return true;
   },
 
   renameProject: async (projectId, name) => {

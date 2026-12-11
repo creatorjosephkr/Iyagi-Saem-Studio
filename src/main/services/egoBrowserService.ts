@@ -628,9 +628,25 @@ export async function openUrlInEgoBrowser(
   try {
     if (process.platform === 'darwin') {
       if (url) {
-        await execFileAsync('open', ['-a', 'ego lite', url]).catch(async () => {
-          await execFileAsync('open', ['-a', 'ego lite']);
-        });
+        let opened = false;
+        try {
+          await execFileAsync('open', ['-a', 'ego lite', url]);
+          opened = true;
+        } catch {
+          try {
+            await execFileAsync('open', ['-a', '/Applications/ego lite.app', url]);
+            opened = true;
+          } catch (err) {
+            onLog?.(`[mac-open-error] ${err instanceof Error ? err.message : String(err)}`);
+          }
+        }
+        if (opened) {
+          await execFileAsync('osascript', ['-e', 'tell application "ego lite" to activate']).catch(
+            () => {},
+          );
+          return { focused: true };
+        }
+        return { focused: false };
       } else {
         await execFileAsync('open', ['-a', 'ego lite']).catch(async () => {
           await execFileAsync('osascript', [

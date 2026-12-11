@@ -6,6 +6,19 @@ vi.mock('electron', () => ({
   clipboard: { writeText: vi.fn() },
 }));
 
+const { openUrlInEgoBrowserMock, bringEgoBrowserToFrontMock } = vi.hoisted(() => ({
+  openUrlInEgoBrowserMock: vi.fn(async () => ({ focused: true })),
+  bringEgoBrowserToFrontMock: vi.fn(async () => {}),
+}));
+vi.mock('../src/main/services/egoBrowserService', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/main/services/egoBrowserService')>();
+  return {
+    ...actual,
+    openUrlInEgoBrowser: openUrlInEgoBrowserMock,
+    bringEgoBrowserToFront: bringEgoBrowserToFrontMock,
+  };
+});
+
 import {
   buildWindowsEgoFocusScript,
   buildWindowsEgoRestartScript,
@@ -137,15 +150,19 @@ describe('Google Flow media generation script', () => {
     expect(confirmFinishIdx).toBeGreaterThan(confirmUrlIdx);
   });
 
-  it('opens Google AccountChooser when openWorkspace is called with switchAccount=true', async () => {
+  it('opens Google AccountChooser directly in User Space when openWorkspace is called with switchAccount=true, and falls back to handOff when needed', async () => {
     const service = new WebAiBrowserService();
-    let captured = '';
+    const capturedScripts: string[] = [];
     (service as unknown as { runner: { runScript: (s: string) => Promise<unknown> } }).runner = {
       runScript: async (script: string) => {
-        captured = script;
+        capturedScripts.push(script);
         return { exitCode: 0, stdout: '', stderr: '', data: { status: 'ok', taskSpaceId: 2, message: 'ok' } };
       },
     };
+
+    openUrlInEgoBrowserMock.mockClear();
+    openUrlInEgoBrowserMock.mockResolvedValueOnce({ focused: true });
+
     const spaceId = await service.openWorkspace({
       projectId: 'test-project',
       provider: 'google-flow',
@@ -154,22 +171,45 @@ describe('Google Flow media generation script', () => {
       switchAccount: true,
       onEvent: () => {},
     });
-    expect(spaceId).toBe(2);
+    expect(spaceId).toBeNull();
+    expect(capturedScripts).toHaveLength(1);
     const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
-    expect(() => new AsyncFunction(wrapEgoScript(captured))).not.toThrow();
-    expect(captured).toContain('Storage.clearDataForOrigin');
-    expect(captured).toContain('Network.deleteCookies');
-    expect(captured).toContain('https://flow.google.com');
-    expect(captured).toContain('https://labs.google');
-    expect(captured).not.toContain('Network.clearBrowserCookies');
-    const clearIdx = captured.indexOf('Storage.clearDataForOrigin');
-    const chooserIdx = captured.indexOf('https://accounts.google.com/AccountChooser?continue=');
-    expect(clearIdx).toBeGreaterThan(-1);
-    expect(chooserIdx).toBeGreaterThan(clearIdx);
-    expect(captured).toContain('await task.handOff()');
-    expect(captured).toContain('Target.activateTarget');
-    expect(captured).toContain('Browser.setWindowBounds');
-    expect(captured).toContain('Page.bringToFront');
+    expect(() => new AsyncFunction(wrapEgoScript(capturedScripts[0]))).not.toThrow();
+    expect(capturedScripts[0]).toContain('Storage.clearDataForOrigin');
+    expect(capturedScripts[0]).toContain('Network.deleteCookies');
+    expect(capturedScripts[0]).toContain('https://flow.google.com');
+    expect(capturedScripts[0]).toContain('https://labs.google');
+    expect(capturedScripts[0]).not.toContain('Network.clearBrowserCookies');
+    expect(capturedScripts[0]).toContain('await task.finish({ keep: [] })');
+    expect(openUrlInEgoBrowserMock).toHaveBeenCalledWith(
+      'https://accounts.google.com/AccountChooser?continue=https%3A%2F%2Fflow.google.com%2F',
+      undefined,
+      undefined,
+      expect.any(Function),
+    );
+
+    // Fallback path when direct User Space opening fails
+    capturedScripts.length = 0;
+    openUrlInEgoBrowserMock.mockResolvedValueOnce({ focused: false });
+    bringEgoBrowserToFrontMock.mockClear();
+
+    const fallbackSpaceId = await service.openWorkspace({
+      projectId: 'test-project',
+      provider: 'google-flow',
+      spaceId: 2,
+      flowUrl: 'https://flow.google.com/',
+      switchAccount: true,
+      onEvent: () => {},
+    });
+    expect(fallbackSpaceId).toBe(2);
+    expect(capturedScripts).toHaveLength(2);
+    expect(() => new AsyncFunction(wrapEgoScript(capturedScripts[1]))).not.toThrow();
+    expect(capturedScripts[1]).toContain('https://accounts.google.com/AccountChooser?continue=');
+    expect(capturedScripts[1]).toContain('await task.handOff()');
+    expect(capturedScripts[1]).toContain('Target.activateTarget');
+    expect(capturedScripts[1]).toContain('Browser.setWindowBounds');
+    expect(capturedScripts[1]).toContain('Page.bringToFront');
+    expect(bringEgoBrowserToFrontMock).toHaveBeenCalledTimes(1);
   });
 
   it('disables Flow Agent mode before settings and applies video duration and output count', async () => {

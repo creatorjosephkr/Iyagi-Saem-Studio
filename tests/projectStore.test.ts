@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createEmptyProject, ProjectStore } from '../src/main/projectStore';
+import { createEmptyProject, ProjectStore, rewriteProjectPaths } from '../src/main/projectStore';
 import {
   buildSa3GenerateArgs,
   getSa3ModelFiles,
@@ -744,5 +744,57 @@ describe('scene count to duration helpers', () => {
     expect(after?.timeline.videoClips).toHaveLength(2);
     expect(after?.timeline.videoClips[0]?.trimEndSec).toBe(2);
     expect(after?.timeline.videoClips[1]?.trimStartSec).toBe(2);
+  });
+
+  it('rewriteProjectPaths and saveProjectAs clone project assets and rewrite paths without mutating original', async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'flowcut-saveas-'));
+    try {
+      const store = new ProjectStore(async () => tmpRoot);
+      const original = await store.createProject('원본 프로젝트', 'shorts');
+      const assetDest = await store.getAssetPath(original.id, 'assets/clips', 'scene1.mp4');
+      await fs.writeFile(assetDest, 'fake-mp4-data', 'utf8');
+
+      const withAsset = {
+        ...original,
+        timeline: {
+          ...original.timeline,
+          videoClips: [
+            {
+              id: 'vc1',
+              sceneId: 'sc1',
+              name: '씬 1',
+              filePath: assetDest,
+              sourceDurationSec: 5,
+              trimStartSec: 0,
+              trimEndSec: 5,
+              speed: 1,
+              volume: 1,
+              muted: false,
+              hasAudio: true,
+            },
+          ],
+        },
+      };
+      await store.saveProject(withAsset);
+
+      const copied = await store.saveProjectAs(withAsset, '복사된 프로젝트');
+      expect(copied.id).not.toBe(original.id);
+      expect(copied.name).toBe('복사된 프로젝트');
+      const copiedClipPath = copied.timeline.videoClips[0]?.filePath;
+      expect(copiedClipPath).toContain(path.join(tmpRoot, copied.id));
+      expect(copiedClipPath).not.toContain(path.join(tmpRoot, original.id, 'assets'));
+      const copiedBytes = await fs.readFile(copiedClipPath!, 'utf8');
+      expect(copiedBytes).toBe('fake-mp4-data');
+
+      const rewritten = rewriteProjectPaths(
+        { nested: { path: '/a/old_id/assets/1.png', other: '/b/keep.png' } },
+        '/a/old_id',
+        '/a/new_id',
+      );
+      expect(rewritten.nested.path).toBe('/a/new_id/assets/1.png');
+      expect(rewritten.nested.other).toBe('/b/keep.png');
+    } finally {
+      await fs.rm(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

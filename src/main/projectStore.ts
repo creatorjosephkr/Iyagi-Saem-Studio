@@ -118,6 +118,38 @@ export function createEmptyProject(
 
 export { applyProjectRename };
 
+export function rewriteProjectPaths<T>(value: T, fromDir: string, toDir: string): T {
+  const fromSlash = fromDir.replace(/\\/g, '/');
+  const toSlash = toDir.replace(/\\/g, '/');
+  const replaceStr = (s: string): string => {
+    if (s === fromDir) return toDir;
+    if (s.startsWith(fromDir + path.sep)) {
+      return toDir + s.slice(fromDir.length);
+    }
+    if (s === fromSlash) return toDir;
+    if (s.startsWith(`${fromSlash}/`)) {
+      const rest = s.slice(fromSlash.length);
+      return `${toSlash}${rest}`;
+    }
+    return s;
+  };
+
+  if (typeof value === 'string') {
+    return replaceStr(value) as unknown as T;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => rewriteProjectPaths(item, fromDir, toDir)) as unknown as T;
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = rewriteProjectPaths(v, fromDir, toDir);
+    }
+    return out as T;
+  }
+  return value;
+}
+
 /**
  * Reset transient `'running'` asset statuses back to `'completed'` (when an asset
  * file already exists) or `'pending'` so interrupted runs never appear stuck after
@@ -203,8 +235,7 @@ export class ProjectStore {
     return summaries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
-  async createProject(name: string, format: VideoFormat = 'shorts'): Promise<ProjectData> {
-    const root = await this.getProjectsRoot();
+  private async allocateUniqueProjectId(root: string): Promise<string> {
     await fs.mkdir(root, { recursive: true });
     const baseId = formatProjectTimestampId();
     let candidateId = baseId;
@@ -217,6 +248,12 @@ export class ProjectStore {
         break;
       }
     }
+    return candidateId;
+  }
+
+  async createProject(name: string, format: VideoFormat = 'shorts'): Promise<ProjectData> {
+    const root = await this.getProjectsRoot();
+    const candidateId = await this.allocateUniqueProjectId(root);
     const project = createEmptyProject(name, format, candidateId);
     await this.ensureProjectDirs(project.id);
     await this.saveProject(project);
@@ -246,6 +283,64 @@ export class ProjectStore {
     const existing = await this.loadProject(projectId);
     const renamed = applyProjectRename(existing, newName);
     return this.saveProject(renamed);
+  }
+
+  async saveProjectAs(project: ProjectData, newName: string): Promise<ProjectData> {
+    const root = await this.getProjectsRoot();
+    const nextId = await this.allocateUniqueProjectId(root);
+    const srcDir = await this.getProjectDir(project.id);
+    const destDir = await this.getProjectDir(nextId);
+
+    try {
+      await fs.access(srcDir);
+      await fs.cp(srcDir, destDir, { recursive: true });
+    } catch {
+      // Source dir may not exist yet; ensureProjectDirs below creates destDir
+    }
+    await this.ensureProjectDirs(nextId);
+
+    const now = new Date().toISOString();
+    const rewritten = rewriteProjectPaths(project, srcDir, destDir);
+    const renamed = applyProjectRename(
+      {
+        ...rewritten,
+        id: nextId,
+        createdAt: now,
+        updatedAt: now,
+      },
+      newName,
+    );
+    return this.saveProject(renamed);
+  }
+
+  async importProjectFromJsonFile(jsonFilePath: string): Promise<ProjectData> {
+    const raw = await fs.readFile(jsonFilePath, 'utf8');
+    const parsed = JSON.parse(raw) as ProjectData;
+    if (!parsed || typeof parsed !== 'object' || !parsed.id || !parsed.name || !parsed.plan || !parsed.timeline) {
+      throw new Error('유효한 프로젝트 파일(project.json)이 아닙니다.');
+    }
+
+    const srcDir = path.dirname(jsonFilePath);
+    const root = await this.getProjectsRoot();
+    if (
+      path.resolve(path.dirname(srcDir)) === path.resolve(root) &&
+      path.basename(srcDir) === parsed.id
+    ) {
+      return this.loadProject(parsed.id);
+    }
+
+    const nextId = await this.allocateUniqueProjectId(root);
+    const destDir = await this.getProjectDir(nextId);
+    await fs.cp(srcDir, destDir, { recursive: true });
+    await this.ensureProjectDirs(nextId);
+
+    const rewritten = rewriteProjectPaths(parsed, srcDir, destDir);
+    const imported: ProjectData = {
+      ...rewritten,
+      id: nextId,
+      updatedAt: new Date().toISOString(),
+    };
+    return this.saveProject(imported);
   }
 
   async deleteProject(projectId: string): Promise<void> {

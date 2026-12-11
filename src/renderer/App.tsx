@@ -11,12 +11,19 @@ import {
   Home,
   Power,
   Download,
+  ShieldCheck,
 } from 'lucide-react';
 import { computeTotalTimelineDuration } from '../shared/timelineUtils';
 import { EditorView } from './components/EditorView';
 import { ExportModal } from './components/ExportModal';
 import { GeneratorView } from './components/GeneratorView';
 import { PlannerView } from './components/PlannerView';
+import { PrivacyPolicyModal } from './components/PrivacyPolicyModal';
+import {
+  NewProjectModal,
+  OpenProjectModal,
+  SaveProjectAsModal,
+} from './components/ProjectMenuModals';
 import { SettingsModal } from './components/SettingsModal';
 import { SetupGuideModal } from './components/SetupGuideModal';
 import { SidebarNav } from './components/SidebarNav';
@@ -60,6 +67,10 @@ export const App: React.FC = () => {
   } = useAppStore();
 
   const [sponsorOpen, setSponsorOpen] = useState(false);
+  const [privacyOpen, setPrivacyOpen] = useState(false);
+  const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const [openProjectOpen, setOpenProjectOpen] = useState(false);
+  const [saveAsOpen, setSaveAsOpen] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
 
   useEffect(() => {
@@ -108,6 +119,39 @@ export const App: React.FC = () => {
     const unsubFfmpegInstall = window.flowcut.onFfmpegInstallProgress((ev) =>
       setFfmpegInstallProgress(ev),
     );
+    const unsubPrivacyPolicy = window.flowcut.onOpenPrivacyPolicy(() => setPrivacyOpen(true));
+    const unsubMenuAction = window.flowcut.onMenuAction((action) => {
+      const state = useAppStore.getState();
+      if (action === 'new-project') {
+        setNewProjectOpen(true);
+      } else if (action === 'open-project') {
+        setOpenProjectOpen(true);
+      } else if (action === 'save-project') {
+        if (!state.project) {
+          state.setToast('열려 있는 프로젝트가 없습니다.');
+          return;
+        }
+        void state.saveCurrentProject().then(() => {
+          useAppStore.getState().setToast('프로젝트가 저장되었습니다.');
+        });
+      } else if (action === 'save-project-as') {
+        if (!state.project) {
+          state.setToast('열려 있는 프로젝트가 없습니다.');
+          return;
+        }
+        setSaveAsOpen(true);
+      } else if (action === 'export-video') {
+        if (!state.project) {
+          state.setToast('열려 있는 프로젝트가 없습니다.');
+          return;
+        }
+        if (computeTotalTimelineDuration(state.project.timeline) <= 0) {
+          state.setToast('내보낼 타임라인 클립이 없습니다.');
+          return;
+        }
+        state.setExportModalOpen(true);
+      }
+    });
 
     return () => {
       unsubFlow();
@@ -115,6 +159,8 @@ export const App: React.FC = () => {
       unsubUpload();
       unsubSa3Install();
       unsubFfmpegInstall();
+      unsubPrivacyPolicy();
+      unsubMenuAction();
     };
   }, [
     initApp,
@@ -213,6 +259,16 @@ export const App: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setPrivacyOpen(true)}
+              title="개인정보처리방침"
+              aria-label="개인정보처리방침"
+              className="app-no-drag flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 cursor-pointer whitespace-nowrap"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+              개인정보처리방침
+            </button>
             <div
               role="group"
               aria-label="색상 테마 선택"
@@ -324,6 +380,10 @@ export const App: React.FC = () => {
       <SetupGuideModal />
       <ExportModal />
       <SponsorModal open={sponsorOpen} onClose={() => setSponsorOpen(false)} />
+      <PrivacyPolicyModal open={privacyOpen} onClose={() => setPrivacyOpen(false)} />
+      <NewProjectModal open={newProjectOpen} onClose={() => setNewProjectOpen(false)} />
+      <OpenProjectModal open={openProjectOpen} onClose={() => setOpenProjectOpen(false)} />
+      <SaveProjectAsModal open={saveAsOpen} onClose={() => setSaveAsOpen(false)} />
       <UpdateModal updateInfo={updateInfo} onClose={() => setUpdateInfo(null)} />
       <ToastNotification />
     </div>
