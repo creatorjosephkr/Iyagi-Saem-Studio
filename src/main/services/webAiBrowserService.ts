@@ -14,7 +14,7 @@ import type {
   VideoGenerationProvider,
   WebAiProvider,
 } from '../../shared/types';
-import { EgoBrowserRunner } from './egoBrowserService';
+import { EgoBrowserRunner, bringEgoBrowserToFront } from './egoBrowserService';
 import { convertImageToKenBurnsClip, probeMedia } from './ffmpegService';
 import {
   type PlanGenerationInput,
@@ -765,8 +765,10 @@ try {
 } catch {}
 await page.goto(${JSON.stringify(accountChooserUrl)}, { timeout: 45000 });
 await page.waitForLoadState("domcontentloaded").catch(() => {});
-await sleep(1200);
-await task.finish({ keep: [page.label] });
+await sleep(800);
+await page.bringToFront().catch(() => {});
+await page.cdp("Page.bringToFront").catch(() => {});
+await task.handOff();
 emitResult({
   status: "ok",
   taskSpaceId: task.spaceId,
@@ -778,9 +780,11 @@ const curUrl = await page.evaluate(() => location.href);
 if (!matchesHost(curUrl)) {
   await page.goto(${JSON.stringify(targetUrl)}, { timeout: 45000 });
   await page.waitForLoadState("domcontentloaded");
-  await sleep(1500);
+  await sleep(1000);
 }
-await task.finish({ keep: [page.label] });
+await page.bringToFront().catch(() => {});
+await page.cdp("Page.bringToFront").catch(() => {});
+await task.handOff();
 emitResult({
   status: "ok",
   taskSpaceId: task.spaceId,
@@ -803,6 +807,7 @@ emitResult({
         }),
     });
 
+    await bringEgoBrowserToFront();
     return res.data?.taskSpaceId ?? spaceId ?? null;
   }
 

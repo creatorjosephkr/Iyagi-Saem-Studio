@@ -160,6 +160,8 @@ describe('Google Flow media generation script', () => {
     const chooserIdx = captured.indexOf('https://accounts.google.com/AccountChooser?continue=');
     expect(clearIdx).toBeGreaterThan(-1);
     expect(chooserIdx).toBeGreaterThan(clearIdx);
+    expect(captured).toContain('await task.handOff()');
+    expect(captured).toContain('Page.bringToFront');
   });
 
   it('disables Flow Agent mode before settings and applies video duration and output count', async () => {

@@ -192,3 +192,28 @@ export class EgoBrowserRunner {
     }
   }
 }
+
+export async function bringEgoBrowserToFront(): Promise<void> {
+  try {
+    if (process.platform === 'darwin') {
+      await execFileAsync('open', ['-a', 'ego lite']).catch(async () => {
+        await execFileAsync('osascript', [
+          '-e',
+          'tell application "System Events" to set frontmost of (every process whose name contains "ego") to true',
+        ]);
+      });
+      return;
+    }
+    if (process.platform === 'win32') {
+      const ps = [
+        '$sig = "[DllImport(\\"user32.dll\\")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow); [DllImport(\\"user32.dll\\")] public static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab); [DllImport(\\"user32.dll\\")] public static extern bool SetForegroundWindow(IntPtr hWnd);";',
+        '$u = Add-Type -MemberDefinition $sig -Name "WinFocus" -Namespace "FlowCut" -PassThru;',
+        '$p = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and ($_.ProcessName -match "ego" -or $_.MainWindowTitle -match "ego") } | Select-Object -First 1;',
+        'if ($p) { $h = $p.MainWindowHandle; $u::ShowWindow($h, 9) | Out-Null; $u::SwitchToThisWindow($h, $true); $u::SetForegroundWindow($h) | Out-Null; }',
+      ].join(' ');
+      await execFileAsync('powershell', ['-NoProfile', '-NonInteractive', '-Command', ps]);
+    }
+  } catch {
+    // Non-fatal best-effort window focus
+  }
+}
