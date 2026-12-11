@@ -882,7 +882,64 @@ if (${isWin ? 'true' : 'false'}) {
     });
 
     if (isWin) {
-      await openUrlInEgoBrowser(openTargetUrl, customEgoPath, res.data?.browserExePath);
+      const opened = await openUrlInEgoBrowser(
+        openTargetUrl,
+        customEgoPath,
+        res.data?.browserExePath,
+        (line) =>
+          onEvent({
+            projectId,
+            provider,
+            stage: 'idle',
+            status: 'log',
+            message: `[win-ego] ${line}`,
+          }),
+      );
+      if (!opened) {
+        const fallbackScript = this.buildGuardedScript(
+          provider,
+          spaceId,
+          false,
+          `
+await page.goto(${JSON.stringify(openTargetUrl)}, { timeout: 45000 });
+await page.waitForLoadState("domcontentloaded").catch(() => {});
+await sleep(500);
+try {
+  const winInfo = await task.cdp("Browser.getWindowForTarget", { targetId: page.targetId });
+  if (winInfo && typeof winInfo.windowId === "number") {
+    await task.cdp("Browser.setWindowBounds", {
+      windowId: winInfo.windowId,
+      bounds: { windowState: "normal" },
+    }).catch(() => {});
+  }
+} catch {}
+await task.cdp("Target.activateTarget", { targetId: page.targetId }).catch(() => {});
+await page.cdp("Page.bringToFront").catch(() => {});
+await task.handOff();
+await task.cdp("Target.activateTarget", { targetId: page.targetId }).catch(() => {});
+await page.cdp("Page.bringToFront").catch(() => {});
+await page.evaluate(() => window.focus()).catch(() => {});
+emitResult({
+  status: "ok",
+  taskSpaceId: task.spaceId,
+  message: "fallback_opened"
+});
+`,
+        );
+        const fallbackRes = await this.runner.runScript<BrowserStepOutput>(fallbackScript, {
+          customPath: customEgoPath,
+          onLog: (line) =>
+            onEvent({
+              projectId,
+              provider,
+              stage: 'idle',
+              status: 'log',
+              message: line,
+            }),
+        });
+        await bringEgoBrowserToFront(customEgoPath);
+        return fallbackRes.data?.taskSpaceId ?? spaceId ?? null;
+      }
       return null;
     }
 

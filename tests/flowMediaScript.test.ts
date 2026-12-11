@@ -6,7 +6,11 @@ vi.mock('electron', () => ({
   clipboard: { writeText: vi.fn() },
 }));
 
-import { wrapEgoScript } from '../src/main/services/egoBrowserService';
+import {
+  buildWindowsEgoFocusScript,
+  encodePowerShellCommand,
+  wrapEgoScript,
+} from '../src/main/services/egoBrowserService';
 import { DEFAULT_FLOW_SELECTORS } from '../src/shared/presets';
 import {
   FLOW_ACTIVITY_BLOCK_MESSAGE,
@@ -213,5 +217,42 @@ describe('Google Flow media generation script', () => {
     expect(settingsIdx).toBeGreaterThan(agentIdx);
     expect(captured).toContain('aria-label*="길이"');
     expect(captured).toContain('confirm Flow output count');
+  });
+});
+
+describe('Windows ego-browser focus script', () => {
+  it('encodes to UTF-16LE base64 and uses valid PowerShell 5.1 + C# 5 syntax without \\" escapes', () => {
+    const script = buildWindowsEgoFocusScript();
+    const encoded = encodePowerShellCommand(script);
+    expect(Buffer.from(encoded, 'base64').toString('utf16le')).toBe(script);
+
+    const hereStart = script.indexOf("$cs = @'\n");
+    const hereEnd = script.indexOf("\n'@\n");
+    expect(hereStart).toBeGreaterThan(-1);
+    expect(hereEnd).toBeGreaterThan(hereStart);
+
+    const csharpPart = script.slice(hereStart + "$cs = @'\n".length, hereEnd);
+    const psPart = script.slice(0, hereStart) + script.slice(hereEnd + "\n'@\n".length);
+
+    expect(psPart).not.toContain('\\"');
+    expect(psPart).not.toContain('??');
+    expect(psPart).not.toContain('&&');
+    expect(psPart).not.toContain('||');
+
+    expect(csharpPart).toContain('namespace FlowCut');
+    expect(csharpPart).toContain('class WinFocus');
+    expect(csharpPart).toContain('FindWindowForPids');
+    expect(csharpPart).toContain('ForceForeground');
+    expect(csharpPart).toContain('Chrome_WidgetWin_1');
+    expect(csharpPart).toContain('AttachThreadInput');
+    expect(csharpPart).toContain('AllowSetForegroundWindow');
+    expect(csharpPart).not.toContain('=>');
+    expect(csharpPart).not.toContain('out var');
+
+    expect(script).toContain('--new-window');
+    expect(script).toContain('Start-Process');
+    expect(script).toContain('FOCUSED|');
+    expect(script).toContain('NO_GUI_EXE');
+    expect(script).toContain('NO_WINDOW|');
   });
 });
