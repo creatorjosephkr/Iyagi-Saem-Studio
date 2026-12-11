@@ -766,9 +766,10 @@ try {
 await page.goto(${JSON.stringify(accountChooserUrl)}, { timeout: 45000 });
 await page.waitForLoadState("domcontentloaded").catch(() => {});
 await sleep(800);
+await task.handOff();
 await page.bringToFront().catch(() => {});
 await page.cdp("Page.bringToFront").catch(() => {});
-await task.handOff();
+await page.evaluate(() => window.focus()).catch(() => {});
 emitResult({
   status: "ok",
   taskSpaceId: task.spaceId,
@@ -782,9 +783,10 @@ if (!matchesHost(curUrl)) {
   await page.waitForLoadState("domcontentloaded");
   await sleep(1000);
 }
+await task.handOff();
 await page.bringToFront().catch(() => {});
 await page.cdp("Page.bringToFront").catch(() => {});
-await task.handOff();
+await page.evaluate(() => window.focus()).catch(() => {});
 emitResult({
   status: "ok",
   taskSpaceId: task.spaceId,
