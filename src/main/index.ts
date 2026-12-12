@@ -212,8 +212,8 @@ async function createMainWindow(): Promise<void> {
   nativeTheme.themeSource = initialTheme;
 
   mainWindow = new BrowserWindow({
-    width: Math.min(1840, workWidth),
-    height: Math.min(1000, workHeight),
+    width: Math.min(1860, workWidth),
+    height: Math.min(996, workHeight),
     minWidth: Math.min(1360, workWidth),
     minHeight: Math.min(820, workHeight),
     center: true,
@@ -227,13 +227,6 @@ async function createMainWindow(): Promise<void> {
       contextIsolation: true,
       nodeIntegration: false,
     },
-  });
-
-  mainWindow.maximize();
-  mainWindow.once('ready-to-show', () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.maximize();
-    }
   });
 
   const devServerUrl = process.env.VITE_DEV_SERVER_URL;
