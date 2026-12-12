@@ -167,6 +167,17 @@ function sanitizeCustomArtStyles(raw: unknown): CustomArtStyle[] {
   return result;
 }
 
+function sanitizeImageProvider(value: unknown): AppSettings['imageProvider'] {
+  return value === 'gemini-api' ? 'gemini-api' : 'browser-flow';
+}
+
+function sanitizeVideoProvider(value: unknown): AppSettings['videoProvider'] {
+  if (value === 'ken-burns-local' || value === 'gemini-api') {
+    return value;
+  }
+  return 'browser-flow';
+}
+
 export class SettingsStore {
   private filePath: string;
   private cache: StoredSettings | null = null;
@@ -178,7 +189,7 @@ export class SettingsStore {
   private getDefaultSettings(): StoredSettings {
     return {
       planProvider: 'browser-gemini',
-      imageProvider: 'browser-gemini',
+      imageProvider: 'browser-flow',
       videoProvider: 'browser-flow',
       flowImageModel: 'Nano Banana 2.1',
       flowVideoModel: 'Omni 1.2 Flash',
@@ -213,6 +224,8 @@ export class SettingsStore {
       this.cache = {
         ...defaults,
         ...parsed,
+        imageProvider: sanitizeImageProvider(parsed.imageProvider),
+        videoProvider: sanitizeVideoProvider(parsed.videoProvider),
         flowSelectors: sanitizeFlowSelectors(parsed.flowSelectors),
         customArtStyles: sanitizeCustomArtStyles(parsed.customArtStyles),
       };
@@ -288,8 +301,16 @@ export class SettingsStore {
         : undefined;
     }
     if (patch.planProvider) next.planProvider = patch.planProvider;
-    if (patch.imageProvider) next.imageProvider = patch.imageProvider;
-    if (patch.videoProvider) next.videoProvider = patch.videoProvider;
+    if (patch.imageProvider === 'browser-flow' || patch.imageProvider === 'gemini-api') {
+      next.imageProvider = patch.imageProvider;
+    }
+    if (
+      patch.videoProvider === 'browser-flow' ||
+      patch.videoProvider === 'ken-burns-local' ||
+      patch.videoProvider === 'gemini-api'
+    ) {
+      next.videoProvider = patch.videoProvider;
+    }
     if (patch.flowImageModel) next.flowImageModel = patch.flowImageModel;
     if (patch.flowVideoModel) next.flowVideoModel = patch.flowVideoModel;
     if (patch.flowVideoResolution === '360p' || patch.flowVideoResolution === '720p') {

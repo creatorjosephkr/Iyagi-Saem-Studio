@@ -9,9 +9,8 @@ import {
   Music,
   Smartphone,
   Settings,
-  ArrowRight,
-  Monitor,
   FolderPlus,
+  Info,
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 
@@ -75,7 +74,7 @@ const FEATURE_HIGHLIGHTS = [
 ];
 
 export const WelcomeInfographic: React.FC = () => {
-  const { projects, openProject, setSettingsOpen } = useAppStore();
+  const { setSettingsOpen } = useAppStore();
 
   return (
     <div className="h-full overflow-y-auto p-6 lg:p-8 flex items-center justify-center">
@@ -109,6 +108,22 @@ export const WelcomeInfographic: React.FC = () => {
             <Settings className="w-3.5 h-3.5" />
             환경 설정 확인
           </button>
+        </section>
+
+        {/* Ego Browser Google Account Guide */}
+        <section className="rounded-2xl bg-sky-500/10 border border-sky-500/30 p-4 lg:p-5 flex items-start gap-3.5">
+          <div className="w-9 h-9 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400 flex items-center justify-center shrink-0 mt-0.5">
+            <Info className="w-4 h-4" />
+          </div>
+          <div className="space-y-1">
+            <h2 className="text-sm font-bold text-white">에고 브라우저 구글 계정 로그인 안내</h2>
+            <p className="text-xs text-zinc-300 leading-relaxed">
+              원활한 사용을 위해 에고 브라우저에 구글 계정으로 미리 로그인 해 놓으세요.
+            </p>
+            <p className="text-xs text-zinc-300 leading-relaxed">
+              두 개 이상의 계정을 사용할 땐 에고 브라우저에서 프로필을 분리하여 한 개의 프로필에 한 개의 구글 계정을 등록하시면 계정 변경 작업이 좀 더 수월합니다.
+            </p>
+          </div>
         </section>
 
         {/* 5-Step Workflow Infographic */}
@@ -197,28 +212,6 @@ export const WelcomeInfographic: React.FC = () => {
               </div>
             </div>
           </div>
-
-          {projects.length > 0 && (
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs text-zinc-400">최근 프로젝트:</span>
-              {projects.slice(0, 3).map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => void openProject(item.id)}
-                  className="px-3 py-1.5 rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-xs font-medium text-zinc-200 flex items-center gap-1.5 transition cursor-pointer"
-                >
-                  {item.format === 'shorts' ? (
-                    <Smartphone className="w-3.5 h-3.5 text-pink-400 shrink-0" />
-                  ) : (
-                    <Monitor className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                  )}
-                  <span className="truncate max-w-[140px]">{item.name}</span>
-                  <ArrowRight className="w-3 h-3 text-zinc-400" />
-                </button>
-              ))}
-            </div>
-          )}
         </section>
       </div>
     </div>

@@ -47,6 +47,7 @@ import {
 } from './services/ffmpegService';
 import {
   type PlanGenerationInput,
+  type PromptTranslationInput,
   generateArtStylePreviewImage,
   generateBgmWithLyria,
   generateContentPlan,
@@ -54,6 +55,7 @@ import {
   generateTtsAudio,
   testGeminiApiKey,
   transcribeAudioWithGemini,
+  translatePromptToEnglish,
 } from './services/geminiService';
 import {
   generateBgmWithSa3,
@@ -589,6 +591,11 @@ function registerIpcHandlers(): void {
     const apiKey = await settingsStore.getGeminiApiKey();
     const settings = await settingsStore.getPublicSettings();
     return generateContentPlan(apiKey, settings.planningModel, params);
+  });
+
+  ipcMain.handle('planner:translatePrompt', async (_e, params: PromptTranslationInput) => {
+    const apiKey = await settingsStore.getGeminiApiKey();
+    return translatePromptToEnglish(apiKey, params);
   });
 
   ipcMain.handle(

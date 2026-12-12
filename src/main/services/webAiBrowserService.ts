@@ -25,6 +25,7 @@ import { convertImageToKenBurnsClip, probeMedia } from './ffmpegService';
 import {
   type PlanGenerationInput,
   generateImageWithGeminiApi,
+  generateVideoWithGeminiApi,
   parsePlanJsonFromText,
 } from './geminiService';
 
@@ -134,10 +135,6 @@ export function mapImageProviderToWeb(
   provider: ImageGenerationProvider,
 ): WebAiProvider | null {
   switch (provider) {
-    case 'browser-chatgpt':
-      return 'chatgpt';
-    case 'browser-gemini':
-      return 'gemini-web';
     case 'browser-flow':
       return 'google-flow';
     case 'gemini-api':
@@ -151,11 +148,55 @@ export function mapVideoProviderToWeb(
   switch (provider) {
     case 'browser-flow':
       return 'google-flow';
-    case 'browser-gemini':
-      return 'gemini-web';
     case 'ken-burns-local':
+    case 'gemini-api':
       return null;
   }
+}
+
+export function buildWebAiPlanPrompt(input: PlanGenerationInput): string {
+  const isShorts = input.format === 'shorts';
+  const hasExplicitSceneCount = typeof input.sceneCount === 'number' && input.sceneCount > 0;
+  const suggestedScenes =
+    input.sceneCount ?? (isShorts ? Math.max(3, Math.min(5, Math.round(input.targetDurationSec / 6))) : 6);
+  const avgSceneSec = Math.max(3, Math.min(15, Math.round(input.targetDurationSec / suggestedScenes)));
+
+  const hasCustomTone = Boolean(input.tone?.trim());
+  const additionalPromptText = input.additionalPrompt?.trim();
+
+  return [
+    `유튜브 ${isShorts ? '쇼츠(세로 9:16)' : '롱폼(가로 16:9)'} 짧은 영상 대본과 장면 아이디어를 짜주세요.`,
+    `- 주제: ${input.topic}`,
+    ...(additionalPromptText
+      ? [`- 추가 기획 요청 사항 (최우선 반영): ${additionalPromptText}`]
+      : []),
+    `- 전체 길이: 약 ${input.targetDurationSec}초 (${
+      hasExplicitSceneCount
+        ? `장면 정확히 ${suggestedScenes}개, 장면당 평균 약 ${avgSceneSec}초`
+        : `장면 ${suggestedScenes}개 내외, 장면당 4~7초`
+    })`,
+    `- 분위기(톤앤매너): ${
+      hasCustomTone
+        ? input.tone.trim()
+        : '자동 설정 (주제에 가장 잘 어울리는 톤앤매너를 정해 JSON의 tone 필드에 한국어로 작성하고 전체 대본에 반영)'
+    }`,
+    `- 그림 스타일(화풍): ${input.artStyle}`,
+    '- 등장인물 국적/성별/연령대 규칙: 인간 등장인물의 국적은 기본적으로 한국인(Korean)으로 설정하세요(주제나 추가 요청에서 외국인·동물·가상 캐릭터를 명시한 경우 제외). 성별과 연령대는 주제와 상황에 가장 어울리도록 자동 설정하되, 추가 기획 요청 사항에 지정된 경우 최우선 반영하세요. 모든 영문 프롬프트(visualPrompt, imagePrompt, videoPrompt, thumbnailPlan.visualPrompt)에도 한국인(Korean)과 성별·연령대를 일관되게 명시하세요.',
+    '',
+    '아래 항목이 들어간 하나의 JSON 코드 블록(```json ... ```)으로 정리해 주세요:',
+    '- titleCandidates: 제목 후보 2개 배열',
+    '- selectedTitle: 대표 제목 문자열',
+    '- tone: 주제에 어울리는 톤앤매너 한 줄 (한국어)',
+    '- hook: 첫 2초 시선 집중 한국어 멘트',
+    '- summary: 영상 전체 한 줄 요약 (한국어)',
+    '- characters: [{ "key": "char1", "name": "캐릭터 이름", "description": "한국어 설명", "visualPrompt": "English visual prompt with Korean nationality, gender, age, and art style", "visualPromptKo": "위 visualPrompt와 1:1 대응하는 자연스러운 한국어 캐릭터 시트 프롬프트" }]',
+    `- scenes: ${
+      hasExplicitSceneCount ? `정확히 ${suggestedScenes}개 장면 ` : ''
+    }[{ "title": "장면 제목", "narration": "한국어 내레이션", "cameraMovement": "Gentle zoom in", "durationSec": ${avgSceneSec}, "characterKeys": ["char1"], "imagePrompt": "English scene image prompt with art style", "imagePromptKo": "위 imagePrompt와 1:1 대응하는 한국어 장면 프롬프트", "videoPrompt": "English video motion prompt", "videoPromptKo": "위 videoPrompt와 1:1 대응하는 한국어 영상 모션 프롬프트", "bgmMood": "Warm acoustic" }]`,
+    `  * 중요(음성·영상 길이 일치): 각 장면의 narration은 해당 장면 durationSec 안에 ~0.3초 여유를 두고 TTS가 끝나도록 한국어 공백 제외 초당 약 3.1~3.8자(${Math.max(6, Math.round(avgSceneSec * 3.1))}~${Math.max(10, Math.round(avgSceneSec * 3.8))}자 내외, 간결한 1문장)로 맞춰 작성해 주세요.`,
+    '- thumbnailPlan: { "copyText": "썸네일 큰 글씨", "subText": "보조 글씨", "visualPrompt": "English thumbnail prompt" }',
+    '- youtubeMeta: { "title": "유튜브 제목", "description": "설명글", "tags": ["쇼츠", "이야기"], "categoryId": "24" }',
+  ].join('\n');
 }
 
 export class WebAiBrowserService {
@@ -1623,42 +1664,7 @@ const clickLatestCodeCopyButton = async () => {
     message: string;
   }> {
     const { projectId, provider, input, spaceId, customEgoPath, resumeFromUser, onEvent } = options;
-    const isShorts = input.format === 'shorts';
-    const hasExplicitSceneCount = typeof input.sceneCount === 'number' && input.sceneCount > 0;
-    const suggestedScenes =
-      input.sceneCount ?? (isShorts ? Math.max(3, Math.min(5, Math.round(input.targetDurationSec / 6))) : 6);
-    const avgSceneSec = Math.max(3, Math.min(15, Math.round(input.targetDurationSec / suggestedScenes)));
-
-    const hasCustomTone = Boolean(input.tone?.trim());
-    const promptText = [
-      `유튜브 ${isShorts ? '쇼츠(세로 9:16)' : '롱폼(가로 16:9)'} 짧은 영상 대본과 장면 아이디어를 짜주세요.`,
-      `- 주제: ${input.topic}`,
-      `- 전체 길이: 약 ${input.targetDurationSec}초 (${
-        hasExplicitSceneCount
-          ? `장면 정확히 ${suggestedScenes}개, 장면당 평균 약 ${avgSceneSec}초`
-          : `장면 ${suggestedScenes}개 내외, 장면당 4~7초`
-      })`,
-      `- 분위기(톤앤매너): ${
-        hasCustomTone
-          ? input.tone.trim()
-          : '자동 설정 (주제에 가장 잘 어울리는 톤앤매너를 정해 JSON의 tone 필드에 한국어로 작성하고 전체 대본에 반영)'
-      }`,
-      `- 그림 스타일(화풍): ${input.artStyle}`,
-      '',
-      '아래 항목이 들어간 하나의 JSON 코드 블록(```json ... ```)으로 정리해 주세요:',
-      '- titleCandidates: 제목 후보 2개 배열',
-      '- selectedTitle: 대표 제목 문자열',
-      '- tone: 주제에 어울리는 톤앤매너 한 줄 (한국어)',
-      '- hook: 첫 2초 시선 집중 한국어 멘트',
-      '- summary: 영상 전체 한 줄 요약 (한국어)',
-      '- characters: [{ "key": "char1", "name": "캐릭터 이름", "description": "한국어 설명", "visualPrompt": "English visual prompt with art style" }]',
-      `- scenes: ${
-        hasExplicitSceneCount ? `정확히 ${suggestedScenes}개 장면 ` : ''
-      }[{ "title": "장면 제목", "narration": "한국어 내레이션", "cameraMovement": "Gentle zoom in", "durationSec": ${avgSceneSec}, "characterKeys": ["char1"], "imagePrompt": "English scene image prompt with art style", "videoPrompt": "English video motion prompt", "bgmMood": "Warm acoustic" }]`,
-      `  * 중요(음성·영상 길이 일치): 각 장면의 narration은 해당 장면 durationSec 안에 ~0.3초 여유를 두고 TTS가 끝나도록 한국어 공백 제외 초당 약 3.1~3.8자(${Math.max(6, Math.round(avgSceneSec * 3.1))}~${Math.max(10, Math.round(avgSceneSec * 3.8))}자 내외, 간결한 1문장)로 맞춰 작성해 주세요.`,
-      '- thumbnailPlan: { "copyText": "썸네일 큰 글씨", "subText": "보조 글씨", "visualPrompt": "English thumbnail prompt" }',
-      '- youtubeMeta: { "title": "유튜브 제목", "description": "설명글", "tags": ["쇼츠", "이야기"], "categoryId": "24" }',
-    ].join('\n');
+    const promptText = buildWebAiPlanPrompt(input);
 
     clipboard.writeText(promptText);
 
@@ -4060,7 +4066,45 @@ emitResult({
           }),
         );
 
-        if (!webProvider) {
+        if (videoProvider === 'gemini-api') {
+        onEvent({
+          projectId: project.id,
+          stage: 'videos',
+          itemId: scene.id,
+          status: 'running',
+          message: `씬 ${scene.index} 영상 생성 중 (Google API)...`,
+        });
+        try {
+          await generateVideoWithGeminiApi(geminiApiKey || '', {
+            prompt: scene.videoPrompt || scene.imagePrompt || scene.title,
+            format: project.format,
+            outputPath: outPath,
+            durationSec: scene.durationSec,
+            resolution: flowGenConfig?.videoResolution ?? '720p',
+            referenceImagePath: scene.imagePath,
+          });
+          onEvent({
+            projectId: project.id,
+            stage: 'videos',
+            itemId: scene.id,
+            status: 'completed',
+            message: 'Google API 영상 생성 완료!',
+            assetPath: outPath,
+            durationSec: scene.durationSec,
+          });
+        } catch (err) {
+          onEvent({
+            projectId: project.id,
+            stage: 'videos',
+            itemId: scene.id,
+            status: 'failed',
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
+        continue;
+      }
+
+      if (!webProvider) {
           onEvent({
             projectId: project.id,
             stage: 'scenes',
@@ -4195,6 +4239,44 @@ emitResult({
           ext: 'mp4',
         }),
       );
+
+      if (videoProvider === 'gemini-api') {
+        onEvent({
+          projectId: project.id,
+          stage: 'videos',
+          itemId: scene.id,
+          status: 'running',
+          message: `씬 ${scene.index} 영상 생성 중 (Google API)...`,
+        });
+        try {
+          await generateVideoWithGeminiApi(geminiApiKey || '', {
+            prompt: scene.videoPrompt || scene.imagePrompt || scene.title,
+            format: project.format,
+            outputPath: outPath,
+            durationSec: scene.durationSec,
+            resolution: flowGenConfig?.videoResolution ?? '720p',
+            referenceImagePath: scene.imagePath,
+          });
+          onEvent({
+            projectId: project.id,
+            stage: 'videos',
+            itemId: scene.id,
+            status: 'completed',
+            message: 'Google API 영상 생성 완료!',
+            assetPath: outPath,
+            durationSec: scene.durationSec,
+          });
+        } catch (err) {
+          onEvent({
+            projectId: project.id,
+            stage: 'videos',
+            itemId: scene.id,
+            status: 'failed',
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
+        continue;
+      }
 
       if (!webProvider) {
         // Free instant local Ken Burns motion conversion from scene image

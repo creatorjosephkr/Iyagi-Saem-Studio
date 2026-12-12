@@ -47,6 +47,7 @@ export function createEmptyProject(
       targetDurationSec: isShorts ? 45 : 180,
       tone: '',
       artStyle: '',
+      additionalPrompt: '',
       titleCandidates: [],
       selectedTitle: name.trim() || '새 유튜브 프로젝트',
       hook: '',

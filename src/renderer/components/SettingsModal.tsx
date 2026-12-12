@@ -45,7 +45,7 @@ export const SettingsModal: React.FC = () => {
   const [geminiKey, setGeminiKey] = useState('');
   const [theme, setTheme] = useState<ThemeMode>('dark');
   const [planProvider, setPlanProvider] = useState<PlanProvider>('browser-gemini');
-  const [imageProvider, setImageProvider] = useState<ImageGenerationProvider>('browser-gemini');
+  const [imageProvider, setImageProvider] = useState<ImageGenerationProvider>('browser-flow');
   const [videoProvider, setVideoProvider] = useState<VideoGenerationProvider>('browser-flow');
   const [planningModel, setPlanningModel] = useState<'gemini-4-hydrogen' | 'gemini-3.5-flash-lite' | 'gemini-4-neon'>('gemini-4-hydrogen');
   const [ttsModel, setTtsModel] = useState<'gemini-3.8-flash-tts' | 'gemini-3.8-flash-lite-tts'>('gemini-3.8-flash-tts');
@@ -78,8 +78,12 @@ export const SettingsModal: React.FC = () => {
     if (settings && settingsOpen) {
       setTheme(settings.theme === 'light' ? 'light' : 'dark');
       setPlanProvider(settings.planProvider || 'browser-gemini');
-      setImageProvider(settings.imageProvider || 'browser-gemini');
-      setVideoProvider(settings.videoProvider || 'browser-flow');
+      setImageProvider(settings.imageProvider === 'gemini-api' ? 'gemini-api' : 'browser-flow');
+      setVideoProvider(
+        settings.videoProvider === 'ken-burns-local' || settings.videoProvider === 'gemini-api'
+          ? settings.videoProvider
+          : 'browser-flow',
+      );
       setPlanningModel(settings.planningModel);
       setTtsModel(settings.ttsModel);
       setTtsVoice(settings.ttsVoice);
@@ -380,7 +384,7 @@ export const SettingsModal: React.FC = () => {
                 >
                   <option value="browser-gemini">Gemini 웹 (무료 브라우저)</option>
                   <option value="browser-chatgpt">ChatGPT 웹 (무료 브라우저)</option>
-                  <option value="gemini-api">Gemini API 키 (선택)</option>
+                  <option value="gemini-api">Gemini API (유료)</option>
                 </select>
               </div>
               <div>
@@ -390,10 +394,8 @@ export const SettingsModal: React.FC = () => {
                   onChange={(e) => setImageProvider(e.target.value as ImageGenerationProvider)}
                   className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-sm text-white"
                 >
-                  <option value="browser-gemini">Gemini 웹 (무료 브라우저)</option>
-                  <option value="browser-chatgpt">ChatGPT 웹 (무료 브라우저)</option>
-                  <option value="browser-flow">Google Flow (무료 브라우저)</option>
-                  <option value="gemini-api">Gemini 유료 이미지 API (선택)</option>
+                  <option value="browser-flow">Google Flow (무료/유료)</option>
+                  <option value="gemini-api">Google API (유료)</option>
                 </select>
               </div>
               <div>
@@ -403,9 +405,9 @@ export const SettingsModal: React.FC = () => {
                   onChange={(e) => setVideoProvider(e.target.value as VideoGenerationProvider)}
                   className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-sm text-white"
                 >
-                  <option value="browser-flow">Google Flow AI 영상 (무료)</option>
-                  <option value="ken-burns-local">장면 이미지 움직임 변환 (무료·즉시)</option>
-                  <option value="browser-gemini">Gemini 웹 영상 (무료)</option>
+                  <option value="browser-flow">Google Flow (무료/유료)</option>
+                  <option value="ken-burns-local">모션그래픽 (무료)</option>
+                  <option value="gemini-api">Google API (유료)</option>
                 </select>
               </div>
             </div>

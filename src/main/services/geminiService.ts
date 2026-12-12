@@ -18,6 +18,7 @@ export interface PlanGenerationInput {
   tone: string;
   artStyle: string;
   sceneCount?: number;
+  additionalPrompt?: string;
 }
 
 const PLAN_JSON_SCHEMA = {
@@ -42,12 +43,13 @@ const PLAN_JSON_SCHEMA = {
       type: 'array',
       items: {
         type: 'object',
-        required: ['key', 'name', 'description', 'visualPrompt'],
+        required: ['key', 'name', 'description', 'visualPrompt', 'visualPromptKo'],
         properties: {
           key: { type: 'string' },
           name: { type: 'string' },
           description: { type: 'string' },
           visualPrompt: { type: 'string' },
+          visualPromptKo: { type: 'string' },
         },
       },
     },
@@ -62,7 +64,9 @@ const PLAN_JSON_SCHEMA = {
           'durationSec',
           'characterKeys',
           'imagePrompt',
+          'imagePromptKo',
           'videoPrompt',
+          'videoPromptKo',
           'bgmMood',
         ],
         properties: {
@@ -72,7 +76,9 @@ const PLAN_JSON_SCHEMA = {
           durationSec: { type: 'number' },
           characterKeys: { type: 'array', items: { type: 'string' } },
           imagePrompt: { type: 'string' },
+          imagePromptKo: { type: 'string' },
           videoPrompt: { type: 'string' },
+          videoPromptKo: { type: 'string' },
           bgmMood: { type: 'string' },
         },
       },
@@ -139,6 +145,8 @@ export async function generateContentPlan(
     'You are an expert Korean YouTube Producer and AI Film Director specializing in Google Flow (Imagen + Veo).',
     'Write all Korean user-facing copy (titles, hook, summary, character descriptions, narration, YouTube metadata, thumbnail text) in engaging, natural Korean.',
     'Write all visualPrompt, imagePrompt, videoPrompt, and thumbnailPlan.visualPrompt in detailed, production-ready English optimized for Google Flow.',
+    'Also write visualPromptKo, imagePromptKo, and videoPromptKo in natural Korean that corresponds 1:1 with visualPrompt, imagePrompt, and videoPrompt so users can read and edit them in Korean.',
+    'For all human characters, default nationality MUST be Korean (South Korean) unless the topic or additional user instructions explicitly specify another nationality, animal, or non-human fictional character. Automatically choose an appropriate gender and age group matching the story and situation (or strictly follow the user additional prompt if specified), and explicitly state Korean nationality, gender, and age in both English prompts (e.g., "a Korean woman in her late 20s", "a Korean man in his 40s") and Korean prompts.',
     'Ensure character sheet visualPrompts specify clean full-body/portrait turnaround sheet style on a neutral background with consistent outfit, hair, and art style.',
     isShorts
       ? 'Format is YouTube Shorts (9:16 vertical, fast pacing, strong 2-second hook, punchy Korean narration).'
@@ -146,9 +154,10 @@ export async function generateContentPlan(
   ].join(' ');
 
   const hasCustomTone = Boolean(params.tone?.trim());
+  const additionalPromptText = params.additionalPrompt?.trim();
   const prompt = `
 주제: ${params.topic}
-포맷: ${isShorts ? '유튜브 쇼츠 (9:16 세로)' : '유튜브 롱폼 (16:9 가로)'}
+${additionalPromptText ? `추가 기획 요청 사항 (최우선 반영): ${additionalPromptText}\n` : ''}포맷: ${isShorts ? '유튜브 쇼츠 (9:16 세로)' : '유튜브 롱폼 (16:9 가로)'}
 목표 총 길이: 약 ${params.targetDurationSec}초
 원하는 장면 수: ${
     hasExplicitSceneCount
@@ -159,10 +168,18 @@ export async function generateContentPlan(
 화풍/비주얼 스타일: ${params.artStyle}
 
 요구사항:
-1. characters: 최소 1~3명의 핵심 캐릭터. 각 캐릭터의 visualPrompt는 Google Flow에서 캐릭터 시트 이미지를 생성할 수 있는 영문 프롬프트로 작성하고, aspect ratio ${isShorts ? '9:16' : '16:9'} 및 "${params.artStyle}" 화풍을 포함하세요.
-2. scenes: ${hasExplicitSceneCount ? `정확히 ${suggestedScenes}개` : `${suggestedScenes}개`} 장면. 각 장면의 characterKeys에는 해당 장면에 등장하는 캐릭터의 key를 넣으세요. narration은 한국어 내레이션/대사, imagePrompt는 해당 장면 키프레임 이미지 생성용 영문 프롬프트, videoPrompt는 Google Flow Frames-to-Video용 카메라 모션/행동 영문 프롬프트로 작성하세요.
+1. characters: 최소 1~3명의 핵심 캐릭터.
+   - 국적/성별/연령대: 인간 등장인물의 국적은 기본적으로 한국인(Korean)으로 고정하세요(주제나 추가 요청에서 외국인·동물·가상 캐릭터를 명시한 경우 제외). 성별과 연령대는 주제와 상황에 가장 어울리도록 자동 설정하되, 추가 기획 요청 사항에 명시된 경우 최우선 반영하세요.
+   - visualPrompt: Google Flow에서 캐릭터 시트 이미지를 생성할 수 있는 영문 프롬프트(aspect ratio ${isShorts ? '9:16' : '16:9'}, "${params.artStyle}" 화풍, 한국인 국적·성별·연령대·외형 포함).
+   - visualPromptKo: 위 visualPrompt와 동일한 내용을 자연스러운 한국어로 작성한 캐릭터 시트 한글 프롬프트.
+2. scenes: ${hasExplicitSceneCount ? `정확히 ${suggestedScenes}개` : `${suggestedScenes}개`} 장면. 각 장면의 characterKeys에는 해당 장면에 등장하는 캐릭터의 key를 넣으세요.
+   - narration: 한국어 내레이션/대사.
+   - imagePrompt: 해당 장면 키프레임 이미지 생성용 영문 프롬프트(인물 등장 시 한국인 국적·성별·연령대 일관 반영).
+   - imagePromptKo: 위 imagePrompt와 동일한 내용을 자연스러운 한국어로 작성한 장면 키프레임 한글 프롬프트.
+   - videoPrompt: Google Flow Frames-to-Video용 카메라 모션/행동 영문 프롬프트.
+   - videoPromptKo: 위 videoPrompt와 동일한 내용을 자연스러운 한국어로 작성한 영상 모션 한글 프롬프트.
    - 중요(음성·영상 길이 일치): 각 장면의 narration은 해당 장면의 durationSec 안에 ~0.3초 여유를 두고 자연스럽게 읽히는 분량으로 작성하세요 (한국어 공백 제외 초당 약 3.1~3.8자 기준: durationSec × 3.1 ~ durationSec × 3.8자, 예: 5초 장면이면 공백 제외 16~19자 내외의 간결한 한 문장). narration의 TTS 재생 시간이 durationSec를 넘지 않도록 조절하세요.
-3. thumbnailPlan: 클릭률 높은 한국어 썸네일 메인 카피(copyText, 12자 이내), 서브 카피(subText), 썸네일 배경 이미지 영문 프롬프트(visualPrompt).
+3. thumbnailPlan: 클릭률 높은 한국어 썸네일 메인 카피(copyText, 12자 이내), 서브 카피(subText), 썸네일 배경 이미지 영문 프롬프트(visualPrompt, 인물 등장 시 한국인·성별·연령대 반영).
 4. youtubeMeta: 유튜브 업로드용 제목, 설명(해시태그 포함), 태그 배열(5~10개), 카테고리 ID(예: "24", "27", "28", "1").
 `;
 
@@ -211,6 +228,7 @@ export function parsePlanJsonFromText(rawText: string, params: PlanGenerationInp
       name?: string;
       description?: string;
       visualPrompt?: string;
+      visualPromptKo?: string;
     }>;
     scenes?: Array<{
       title?: string;
@@ -219,7 +237,9 @@ export function parsePlanJsonFromText(rawText: string, params: PlanGenerationInp
       durationSec?: number;
       characterKeys?: string[];
       imagePrompt?: string;
+      imagePromptKo?: string;
       videoPrompt?: string;
+      videoPromptKo?: string;
       bgmMood?: string;
     }>;
     thumbnailPlan?: Partial<ContentPlan['thumbnailPlan']>;
@@ -237,6 +257,7 @@ export function parsePlanJsonFromText(rawText: string, params: PlanGenerationInp
       name: c.name || `주인공 ${idx + 1}`,
       description: c.description || '',
       visualPrompt: c.visualPrompt || `${params.artStyle}, character portrait`,
+      visualPromptKo: c.visualPromptKo || '',
       status: 'pending' as const,
     };
   });
@@ -257,7 +278,9 @@ export function parsePlanJsonFromText(rawText: string, params: PlanGenerationInp
       .map((k) => keyToId.get(k))
       .filter((id): id is string => Boolean(id)),
     imagePrompt: s.imagePrompt || `${params.artStyle}, scene ${idx + 1}`,
+    imagePromptKo: s.imagePromptKo || '',
     videoPrompt: s.videoPrompt || 'Gentle natural movement and slow camera push-in',
+    videoPromptKo: s.videoPromptKo || '',
     bgmMood: s.bgmMood || 'Warm acoustic',
     imageStatus: 'pending' as const,
     videoStatus: 'pending' as const,
@@ -272,6 +295,7 @@ export function parsePlanJsonFromText(rawText: string, params: PlanGenerationInp
     ...(params.sceneCount !== undefined ? { targetSceneCount: params.sceneCount } : {}),
     tone: params.tone?.trim() || parsed.tone?.trim() || '',
     artStyle: params.artStyle,
+    ...(params.additionalPrompt !== undefined ? { additionalPrompt: params.additionalPrompt } : {}),
     titleCandidates:
       parsed.titleCandidates && parsed.titleCandidates.length > 0
         ? parsed.titleCandidates
@@ -514,6 +538,74 @@ export async function generateImageWithGeminiApi(
   );
 }
 
+function getImageMimeType(filePath: string): 'image/png' | 'image/jpeg' | 'image/webp' {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg';
+  if (ext === '.webp') return 'image/webp';
+  return 'image/png';
+}
+
+export async function generateVideoWithGeminiApi(
+  apiKey: string,
+  options: {
+    prompt: string;
+    format: VideoFormat;
+    outputPath: string;
+    durationSec?: number;
+    resolution?: '360p' | '720p' | '1080p' | '4k';
+    referenceImagePath?: string;
+  },
+): Promise<string> {
+  if (!apiKey.trim()) {
+    throw new Error('Gemini API 키가 설정되지 않았습니다.');
+  }
+
+  const clampedDuration = Math.max(3, Math.min(15, Math.round(options.durationSec ?? 5)));
+  let input:
+    | string
+    | Array<
+        | { type: 'image'; data: string; mime_type: string }
+        | { type: 'text'; text: string }
+      > = options.prompt;
+
+  if (options.referenceImagePath) {
+    try {
+      const imgBuffer = await fs.readFile(options.referenceImagePath);
+      input = [
+        {
+          type: 'image',
+          data: imgBuffer.toString('base64'),
+          mime_type: getImageMimeType(options.referenceImagePath),
+        },
+        { type: 'text', text: options.prompt },
+      ];
+    } catch {
+      // Fallback to text-only prompt if reference image cannot be read
+    }
+  }
+
+  const client = new GoogleGenAI({ apiKey, apiVersion: 'v1beta' });
+  const interaction = await client.interactions.create({
+    model: 'gemini-omni-1.2-flash',
+    input,
+    response_format: {
+      type: 'video',
+      aspect_ratio: options.format === 'shorts' ? '9:16' : '16:9',
+      resolution: options.resolution ?? '720p',
+      duration: `${clampedDuration}s`,
+    },
+  });
+
+  const videoData = interaction.output_video?.data;
+  if (!videoData) {
+    throw new Error('Gemini 영상 생성 API에서 영상을 반환하지 않았습니다.');
+  }
+
+  await fs.mkdir(path.dirname(options.outputPath), { recursive: true });
+  await fs.writeFile(options.outputPath, Buffer.from(videoData, 'base64'));
+  return options.outputPath;
+}
+
 /**
  * Generate background music with Gemini Lyria (`lyria-3-clip-preview` for <= 30s,
  * `lyria-3.5` for longer tracks) via the Interactions API.
@@ -550,4 +642,97 @@ export async function generateBgmWithLyria(
   await fs.mkdir(path.dirname(options.outputPath), { recursive: true });
   await fs.writeFile(options.outputPath, Buffer.from(base64Audio, 'base64'));
   return { audioPath: options.outputPath };
+}
+
+export interface PromptTranslationInput {
+  koreanText: string;
+  currentEnglishPrompt?: string;
+  artStyle?: string;
+  kind: 'character' | 'scene_image' | 'scene_video';
+  format?: VideoFormat;
+}
+
+function cleanTranslatedPromptText(raw: string): string {
+  let cleaned = raw.trim();
+  const fenceMatch = /^```(?:text|markdown|prompt)?\s*([\s\S]*?)```$/i.exec(cleaned);
+  if (fenceMatch) {
+    cleaned = fenceMatch[1].trim();
+  }
+  if (
+    (cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+    (cleaned.startsWith("'") && cleaned.endsWith("'"))
+  ) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  return cleaned;
+}
+
+export async function translatePromptToEnglish(
+  apiKey: string,
+  input: PromptTranslationInput,
+): Promise<{ englishPrompt: string; engine: 'gemini-api' | 'google-translate' }> {
+  const koreanText = input.koreanText.trim();
+  if (!koreanText) {
+    throw new Error('번역할 한글 프롬프트를 입력해주세요.');
+  }
+
+  if (apiKey.trim()) {
+    try {
+      const client = new GoogleGenAI({ apiKey });
+      const kindLabel =
+        input.kind === 'character'
+          ? 'Google Flow character turnaround sheet image prompt'
+          : input.kind === 'scene_image'
+            ? 'Google Flow scene keyframe image prompt'
+            : 'Google Flow Frames-to-Video camera motion and action prompt';
+      const aspectHint = input.format === 'shorts' ? '9:16 vertical' : '16:9 widescreen';
+      const contextLines = [
+        `Target prompt type: ${kindLabel} (${aspectHint}).`,
+        input.artStyle?.trim() ? `Art style reference: ${input.artStyle.trim()}` : '',
+        input.currentEnglishPrompt?.trim()
+          ? `Previous English prompt (for style/formatting consistency, update any details changed in Korean): ${input.currentEnglishPrompt.trim()}`
+          : '',
+        `Korean prompt to translate:\n${koreanText}`,
+        'Translate and refine the Korean prompt into a single clean, production-ready English prompt. Faithfully reflect all Korean details (nationality, gender, age, outfit, background, action, camera movement). Return ONLY the English prompt text with no quotes, no markdown fences, and no explanations.',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      const interaction = await client.interactions.create({
+        model: 'gemini-3.5-flash-lite',
+        input: contextLines,
+      });
+      const out = cleanTranslatedPromptText(interaction.output_text || '');
+      if (out) {
+        return { englishPrompt: out, engine: 'gemini-api' };
+      }
+    } catch {
+      // Fall back to free Google Translate endpoint below.
+    }
+  }
+
+  try {
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=ko&tl=en&dt=t&q=${encodeURIComponent(
+      koreanText,
+    )}`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(12000) });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const data = (await res.json()) as unknown;
+    if (Array.isArray(data) && Array.isArray(data[0])) {
+      const translated = (data[0] as unknown[])
+        .map((seg) => (Array.isArray(seg) && typeof seg[0] === 'string' ? seg[0] : ''))
+        .join('')
+        .trim();
+      if (translated) {
+        return { englishPrompt: translated, engine: 'google-translate' };
+      }
+    }
+    throw new Error('Empty translation response');
+  } catch (err) {
+    throw new Error(
+      `영문 프롬프트 번역에 실패했습니다: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
 }

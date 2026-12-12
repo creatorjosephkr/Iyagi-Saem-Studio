@@ -245,6 +245,7 @@ function scheduleSave(get: () => AppState) {
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let lastAutoUndoAt = 0;
+let clearArtStyleOnFirstOpen = true;
 const AUTO_UNDO_COALESCE_MS = 600;
 const MAX_UNDO_HISTORY = 50;
 
@@ -357,6 +358,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     await flushPendingSave(get);
     const created = await window.flowcut.createProject(name, format);
     const projects = await window.flowcut.listProjects();
+    clearArtStyleOnFirstOpen = false;
     lastAutoUndoAt = 0;
     set({
       project: created,
@@ -390,7 +392,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     } else if (prev && prev.id === projectId && saveTimer) {
       await flushPendingSave(get);
     }
-    const loaded = await window.flowcut.loadProject(projectId);
+    const loadedRaw = await window.flowcut.loadProject(projectId);
+    const loaded =
+      clearArtStyleOnFirstOpen && loadedRaw.plan.artStyle
+        ? { ...loadedRaw, plan: { ...loadedRaw.plan, artStyle: '' } }
+        : loadedRaw;
+    clearArtStyleOnFirstOpen = false;
     lastAutoUndoAt = 0;
     set({
       project: loaded,
@@ -418,8 +425,13 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   openExternalProject: async () => {
     await flushPendingSave(get);
-    const loaded = await window.flowcut.openExternalProject();
-    if (!loaded) return false;
+    const loadedRaw = await window.flowcut.openExternalProject();
+    if (!loadedRaw) return false;
+    const loaded =
+      clearArtStyleOnFirstOpen && loadedRaw.plan.artStyle
+        ? { ...loadedRaw, plan: { ...loadedRaw.plan, artStyle: '' } }
+        : loadedRaw;
+    clearArtStyleOnFirstOpen = false;
     const projects = await window.flowcut.listProjects();
     lastAutoUndoAt = 0;
     set({

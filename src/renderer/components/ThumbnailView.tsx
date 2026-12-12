@@ -129,7 +129,7 @@ export const ThumbnailView: React.FC = () => {
   const [aiPrompt, setAiPrompt] = useState(project?.plan.thumbnailPlan.visualPrompt || '');
   const [generatingBg, setGeneratingBg] = useState(false);
   const [bgProvider, setBgProvider] = useState<ImageGenerationProvider>(
-    settings?.imageProvider ?? 'browser-gemini',
+    settings?.imageProvider ?? 'browser-flow',
   );
   const [pausedMsg, setPausedMsg] = useState<string | null>(null);
   const [previewThumbDataUrl, setPreviewThumbDataUrl] = useState<string>('');
@@ -464,7 +464,7 @@ export const ThumbnailView: React.FC = () => {
   const handleGenerateAiBg = async (resumeFromUser = false) => {
     if (bgProvider === 'gemini-api') {
       if (!settings?.hasGeminiApiKey) {
-        setToast('유료 Gemini API 키를 입력하거나 무료 웹 AI(Gemini 웹/ChatGPT/Flow)를 선택해주세요.');
+        setToast('유료 Google API 키를 입력하거나 Google Flow를 선택해주세요.');
         setSettingsOpen(true);
         return;
       }
@@ -483,12 +483,7 @@ export const ThumbnailView: React.FC = () => {
         resumeFromUser,
       });
       if (typeof res.taskSpaceId === 'number' && bgProvider !== 'gemini-api') {
-        const webP: WebAiProvider =
-          bgProvider === 'browser-chatgpt'
-            ? 'chatgpt'
-            : bgProvider === 'browser-flow'
-              ? 'google-flow'
-              : 'gemini-web';
+        const webP: WebAiProvider = 'google-flow';
         const ts = res.taskSpaceId;
         updateProject((p) => ({
           ...p,
@@ -518,15 +513,10 @@ export const ThumbnailView: React.FC = () => {
 
   const handleGrabBrowserBg = async () => {
     if (bgProvider === 'gemini-api') {
-      setToast('무료 웹 AI(Gemini 웹, ChatGPT, Google Flow)를 선택한 뒤 눌러주세요.');
+      setToast('Google Flow를 선택한 뒤 눌러주세요.');
       return;
     }
-    const webP: WebAiProvider =
-      bgProvider === 'browser-chatgpt'
-        ? 'chatgpt'
-        : bgProvider === 'browser-flow'
-          ? 'google-flow'
-          : 'gemini-web';
+    const webP: WebAiProvider = 'google-flow';
     setGeneratingBg(true);
     try {
       const res = await window.flowcut.grabLatestWebAiMedia({
@@ -875,10 +865,8 @@ export const ThumbnailView: React.FC = () => {
                 onChange={(e) => setBgProvider(e.target.value as ImageGenerationProvider)}
                 className="px-2.5 py-1 rounded-lg bg-zinc-950 border border-zinc-700 text-xs text-white"
               >
-                <option value="browser-gemini">Gemini 웹 (무료)</option>
-                <option value="browser-chatgpt">ChatGPT 웹 (무료)</option>
-                <option value="browser-flow">Google Flow (무료)</option>
-                <option value="gemini-api">Gemini API (유료·선택)</option>
+                <option value="browser-flow">Google Flow (무료/유료)</option>
+                <option value="gemini-api">Google API (유료)</option>
               </select>
             </div>
             <textarea

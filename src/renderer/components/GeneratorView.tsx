@@ -39,14 +39,11 @@ import { toMediaUrl } from '../utils/mediaUrl';
 import { useDraggableModal } from '../utils/useDraggableModal';
 
 function toWebProviderFromImage(p: ImageGenerationProvider): WebAiProvider {
-  if (p === 'browser-chatgpt') return 'chatgpt';
-  if (p === 'browser-flow') return 'google-flow';
-  return 'gemini-web';
+  return p === 'browser-flow' ? 'google-flow' : 'google-flow';
 }
 
 function toWebProviderFromVideo(p: VideoGenerationProvider): WebAiProvider {
-  if (p === 'browser-gemini') return 'gemini-web';
-  return 'google-flow';
+  return p === 'browser-flow' ? 'google-flow' : 'google-flow';
 }
 
 export const GeneratorView: React.FC = () => {
@@ -103,7 +100,7 @@ export const GeneratorView: React.FC = () => {
 
   if (!project) return null;
 
-  const imageProvider: ImageGenerationProvider = settings?.imageProvider ?? 'browser-gemini';
+  const imageProvider: ImageGenerationProvider = settings?.imageProvider ?? 'browser-flow';
   const videoProvider: VideoGenerationProvider = settings?.videoProvider ?? 'browser-flow';
   const missingSceneImageIds = project.plan.scenes
     .filter((sc) => !sc.imagePath)
@@ -153,15 +150,19 @@ export const GeneratorView: React.FC = () => {
     resumeFromUser = false,
   ) => {
     const usesBrowser =
-      stage === 'videos' ? videoProvider !== 'ken-burns-local' : imageProvider !== 'gemini-api';
+      stage === 'videos' ? videoProvider === 'browser-flow' : imageProvider !== 'gemini-api';
 
     if (usesBrowser && !diagnostics?.egoBrowser.found) {
       setToast('ego-browser가 감지되지 않았습니다. 환경 설정에서 경로를 확인해주세요.');
       return;
     }
 
-    if (stage !== 'videos' && imageProvider === 'gemini-api' && !settings?.hasGeminiApiKey) {
-      setToast('유료 Gemini API 키를 입력하거나 무료 웹 AI(Gemini 웹/ChatGPT)를 선택하세요.');
+    if (
+      ((stage !== 'videos' && imageProvider === 'gemini-api') ||
+        (stage === 'videos' && videoProvider === 'gemini-api')) &&
+      !settings?.hasGeminiApiKey
+    ) {
+      setToast('유료 Google API 키를 입력하거나 Google Flow를 선택하세요.');
       setSettingsOpen(true);
       return;
     }
@@ -709,10 +710,8 @@ export const GeneratorView: React.FC = () => {
               }
               className="w-full px-2.5 py-2 rounded-xl bg-zinc-950 border border-zinc-700 text-sm text-white"
             >
-              <option value="browser-gemini">Gemini 웹 (무료 Google 계정)</option>
-              <option value="browser-chatgpt">ChatGPT 웹 (무료 OpenAI 계정)</option>
-              <option value="browser-flow">Google Flow (무료 Google 계정)</option>
-              <option value="gemini-api">Gemini API (유료 이미지 · 선택)</option>
+              <option value="browser-flow">Google Flow (무료/유료)</option>
+              <option value="gemini-api">Google API (유료)</option>
             </select>
           </div>
 
@@ -727,9 +726,9 @@ export const GeneratorView: React.FC = () => {
               }
               className="w-full px-2.5 py-2 rounded-xl bg-zinc-950 border border-zinc-700 text-sm text-white"
             >
-              <option value="browser-flow">Google Flow AI 영상 (무료)</option>
-              <option value="ken-burns-local">장면 이미지 움직임 변환 (무료 · 즉시 완성)</option>
-              <option value="browser-gemini">Gemini 웹 영상 (무료)</option>
+              <option value="browser-flow">Google Flow (무료/유료)</option>
+              <option value="ken-burns-local">모션그래픽 (무료)</option>
+              <option value="gemini-api">Google API (유료)</option>
             </select>
           </div>
 
@@ -1338,7 +1337,7 @@ export const GeneratorView: React.FC = () => {
                   >
                     영상으로 변환하기
                   </button>
-                  {videoProvider !== 'ken-burns-local' && (
+                  {videoProvider === 'browser-flow' && (
                     <button
                       type="button"
                       onClick={() =>

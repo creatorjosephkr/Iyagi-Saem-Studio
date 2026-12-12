@@ -22,7 +22,7 @@ import type {
   WebAiProvider,
   YouTubeUploadConfig,
 } from '../shared/types';
-import type { PlanGenerationInput } from './services/geminiService';
+import type { PlanGenerationInput, PromptTranslationInput } from './services/geminiService';
 
 export interface FlowCutApi {
   // System & Settings
@@ -76,6 +76,9 @@ export interface FlowCutApi {
 
   // Gemini AI (Plan / TTS / STT / Thumbnail)
   generatePlan: (params: PlanGenerationInput) => Promise<ProjectData['plan']>;
+  translatePrompt: (
+    params: PromptTranslationInput,
+  ) => Promise<{ englishPrompt: string; engine: 'gemini-api' | 'google-translate' }>;
   generateTts: (params: {
     projectId: string;
     text: string;
@@ -316,6 +319,7 @@ const api: FlowCutApi = {
   readImageDataUrl: (filePath) => ipcRenderer.invoke('project:readImageDataUrl', filePath),
 
   generatePlan: (params) => ipcRenderer.invoke('gemini:generatePlan', params),
+  translatePrompt: (params) => ipcRenderer.invoke('planner:translatePrompt', params),
   generateTts: (params) => ipcRenderer.invoke('gemini:generateTts', params),
   previewTtsVoice: (params) => ipcRenderer.invoke('gemini:previewTtsVoice', params),
   generateBgm: (params) => ipcRenderer.invoke('bgm:generate', params),

@@ -18,13 +18,9 @@ export type WebAiProvider = 'chatgpt' | 'gemini-web' | 'google-flow';
 
 export type PlanProvider = 'browser-gemini' | 'browser-chatgpt' | 'gemini-api';
 
-export type ImageGenerationProvider =
-  | 'browser-gemini'
-  | 'browser-chatgpt'
-  | 'browser-flow'
-  | 'gemini-api';
+export type ImageGenerationProvider = 'browser-flow' | 'gemini-api';
 
-export type VideoGenerationProvider = 'browser-flow' | 'browser-gemini' | 'ken-burns-local';
+export type VideoGenerationProvider = 'browser-flow' | 'ken-burns-local' | 'gemini-api';
 
 export type AssetStatus = 'pending' | 'running' | 'completed' | 'failed';
 
@@ -53,6 +49,7 @@ export interface CharacterSheet {
   name: string;
   description: string;
   visualPrompt: string;
+  visualPromptKo?: string;
   assetPath?: string;
   status: AssetStatus;
   error?: string;
@@ -67,7 +64,9 @@ export interface ScenePlan {
   durationSec: number;
   characterIds: string[];
   imagePrompt: string;
+  imagePromptKo?: string;
   videoPrompt: string;
+  videoPromptKo?: string;
   bgmMood: string;
   imagePath?: string;
   clipPath?: string;
@@ -85,6 +84,7 @@ export interface ContentPlan {
   targetSceneCount?: number;
   tone: string;
   artStyle: string;
+  additionalPrompt?: string;
   titleCandidates: string[];
   selectedTitle: string;
   hook: string;

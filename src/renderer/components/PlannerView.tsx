@@ -22,6 +22,7 @@ import {
   ChevronDown,
   ChevronRight,
   Users,
+  Languages,
 } from 'lucide-react';
 import {
   ART_STYLE_CATEGORIES,
@@ -104,6 +105,8 @@ export const PlannerView: React.FC = () => {
   const [styleSpaceId, setStyleSpaceId] = useState<number | null>(null);
   const [switchingAccount, setSwitchingAccount] = useState(false);
   const [ttsLoadingSceneId, setTtsLoadingSceneId] = useState<string | null>(null);
+  const [translatingKey, setTranslatingKey] = useState<string | null>(null);
+  const [dirtyPromptKeys, setDirtyPromptKeys] = useState<Record<string, boolean>>({});
   const [previewLoadingStyleId, setPreviewLoadingStyleId] = useState<string | null>(null);
   const lastCustomPreviewSceneRef = useRef<Record<string, string>>({});
   const [zoomedStyle, setZoomedStyle] = useState<ArtStylePreset | null>(null);
@@ -113,10 +116,14 @@ export const PlannerView: React.FC = () => {
     handleBackdropClick: handleZoomedBackdropClick,
   } = useDraggableModal(Boolean(zoomedStyle));
   const [expandedPreviewIds, setExpandedPreviewIds] = useState<Record<string, boolean>>({});
+  const [artStyleListExpanded, setArtStyleListExpanded] = useState<boolean>(
+    () => !project?.plan.artStyle?.trim(),
+  );
   const [artStyleTab, setArtStyleTab] = useState<'default' | 'custom'>('default');
   const [artStyleCategory, setArtStyleCategory] = useState<'all' | ArtStyleCategory>('all');
   const selectArtStyleTab = (tab: 'default' | 'custom') => {
     setArtStyleTab(tab);
+    setArtStyleListExpanded(true);
     setExpandedPreviewIds({});
   };
   const selectArtStyleCategory = (category: 'all' | ArtStyleCategory) => {
@@ -129,6 +136,7 @@ export const PlannerView: React.FC = () => {
   const [customStyleDescDraft, setCustomStyleDescDraft] = useState('');
   const [customStylePromptDraft, setCustomStylePromptDraft] = useState('');
   const [dismissedCustomPrompt, setDismissedCustomPrompt] = useState<string | null>(null);
+  const [artStyleEditedByUser, setArtStyleEditedByUser] = useState(false);
   const [selectedVoice, setSelectedVoice] = useState(settings?.ttsVoice || 'Kore');
   const [durationDraft, setDurationDraft] = useState(
     String(project?.plan.targetDurationSec ?? 45),
@@ -148,6 +156,19 @@ export const PlannerView: React.FC = () => {
       project?.plan.targetSceneCount !== undefined ? String(project.plan.targetSceneCount) : '',
     );
   }, [project?.id, project?.plan.targetSceneCount]);
+
+  useEffect(() => {
+    setDirtyPromptKeys({});
+    setArtStyleEditedByUser(false);
+    setRegisterFormOpen(false);
+    const hasSelectedArtStyle = Boolean(project?.plan.artStyle?.trim());
+    setArtStyleListExpanded(!hasSelectedArtStyle);
+    setExpandedPreviewIds({});
+    if (!hasSelectedArtStyle) {
+      setArtStyleTab('default');
+      setArtStyleCategory('all');
+    }
+  }, [project?.id]);
 
   const activePlanProvider: PlanProvider = settings?.planProvider ?? 'browser-gemini';
   const isFreeAccountMode = activePlanProvider !== 'gemini-api';
@@ -211,9 +232,17 @@ export const PlannerView: React.FC = () => {
   const selectedArtStylePreset = allArtStyles.find(
     (preset) => trimmedArtStyle === preset.prompt.trim(),
   );
+  const selectedArtStyleCategoryLabel = selectedArtStylePreset
+    ? selectedArtStylePreset.category
+      ? (ART_STYLE_CATEGORIES.find((c) => c.id === selectedArtStylePreset.category)?.label ?? '기본 화풍')
+      : '사용자 등록 화풍'
+    : null;
   const isCustomUnregisteredPrompt = Boolean(trimmedArtStyle) && !selectedArtStylePreset;
   const shouldAskToRegister =
-    isCustomUnregisteredPrompt && !registerFormOpen && dismissedCustomPrompt !== trimmedArtStyle;
+    artStyleEditedByUser &&
+    isCustomUnregisteredPrompt &&
+    !registerFormOpen &&
+    dismissedCustomPrompt !== trimmedArtStyle;
 
   const commitTargetDuration = (raw: string): number => {
     const trimmed = raw.trim();
@@ -300,6 +329,7 @@ export const PlannerView: React.FC = () => {
     }));
     setPlanErrorMsg(null);
     setPlanPausedInfo(null);
+    setDirtyPromptKeys({});
     setToast(toastMsg);
   };
 
@@ -348,6 +378,7 @@ export const PlannerView: React.FC = () => {
           sceneCount: effectiveSceneCount,
           tone: plan.tone,
           artStyle: plan.artStyle,
+          additionalPrompt: plan.additionalPrompt?.trim() || undefined,
         },
       });
 
@@ -410,6 +441,7 @@ export const PlannerView: React.FC = () => {
           sceneCount: effectiveSceneCount,
           tone: plan.tone,
           artStyle: plan.artStyle,
+          additionalPrompt: plan.additionalPrompt?.trim() || undefined,
         },
       });
       if (res.status !== 'ok' || !res.plan) {
@@ -424,6 +456,63 @@ export const PlannerView: React.FC = () => {
       setToast(`가져오기 실패: ${msg}`);
     } finally {
       setGenerating(false);
+    }
+  };
+
+  const handleTranslatePrompt = async (params: {
+    key: string;
+    koreanText: string;
+    currentEnglishPrompt: string;
+    kind: 'character' | 'scene_image' | 'scene_video';
+    targetId: string;
+  }) => {
+    const trimmed = params.koreanText.trim();
+    if (!trimmed) {
+      setToast('먼저 번역할 한글 프롬프트를 입력해주세요.');
+      return;
+    }
+    setTranslatingKey(params.key);
+    try {
+      const res = await window.flowcut.translatePrompt({
+        koreanText: trimmed,
+        currentEnglishPrompt: params.currentEnglishPrompt,
+        artStyle: plan.artStyle,
+        kind: params.kind,
+        format: project.format,
+      });
+      updateProject((p) => ({
+        ...p,
+        plan: {
+          ...p.plan,
+          characters:
+            params.kind === 'character'
+              ? p.plan.characters.map((c) =>
+                  c.id === params.targetId ? { ...c, visualPrompt: res.englishPrompt } : c,
+                )
+              : p.plan.characters,
+          scenes:
+            params.kind !== 'character'
+              ? p.plan.scenes.map((sc) =>
+                  sc.id === params.targetId
+                    ? params.kind === 'scene_image'
+                      ? { ...sc, imagePrompt: res.englishPrompt }
+                      : { ...sc, videoPrompt: res.englishPrompt }
+                    : sc,
+                )
+              : p.plan.scenes,
+        },
+      }));
+      setDirtyPromptKeys((prev) => {
+        if (!prev[params.key]) return prev;
+        const next = { ...prev };
+        delete next[params.key];
+        return next;
+      });
+      setToast('수정된 한글 프롬프트를 영문 프롬프트에 적용했습니다.');
+    } catch (err) {
+      setToast(`영문 번역 실패: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setTranslatingKey((cur) => (cur === params.key ? null : cur));
     }
   };
 
@@ -603,6 +692,7 @@ export const PlannerView: React.FC = () => {
     setRegisterFormOpen(false);
     setManualCustomStyleFormOpen(false);
     setDismissedCustomPrompt(null);
+    setArtStyleEditedByUser(false);
     setArtStyleTab('custom');
     setToast(`'${name}' 화풍을 사용자 등록 화풍에 추가했습니다.`);
   };
@@ -629,11 +719,15 @@ export const PlannerView: React.FC = () => {
   };
 
   const allDisplayedExpanded =
+    artStyleListExpanded &&
     displayedArtStyles.length > 0 &&
     displayedArtStyles.every((p) => Boolean(expandedPreviewIds[p.id]));
 
   const handleToggleAllDisplayedPreviews = () => {
     const nextValue = !allDisplayedExpanded;
+    if (nextValue && !artStyleListExpanded) {
+      setArtStyleListExpanded(true);
+    }
     setExpandedPreviewIds((prev) => {
       const next = { ...prev };
       for (const preset of displayedArtStyles) {
@@ -641,6 +735,95 @@ export const PlannerView: React.FC = () => {
       }
       return next;
     });
+  };
+
+  const renderStylePreviewBox = (preset: ArtStylePreset) => {
+    const previewPath = artStylePreviews[preset.id];
+    const isLoadingPreview = previewLoadingStyleId === preset.id;
+    const livePreviewSrc =
+      isLoadingPreview &&
+      flowLivePreview &&
+      flowLivePreview.stage === 'style-preview' &&
+      flowLivePreview.itemId === preset.id
+        ? `${toMediaUrl(flowLivePreview.path)}&v=${flowLivePreview.ts}`
+        : null;
+
+    return (
+      <div
+        onClick={(e) => {
+          e.stopPropagation();
+          if (previewPath || livePreviewSrc) {
+            setZoomedStyle(preset);
+          } else if (!isLoadingPreview) {
+            void handleGenerateStylePreview(preset);
+          }
+        }}
+        className={`relative aspect-video w-full overflow-hidden border-y border-zinc-800/80 bg-gradient-to-br ${preset.accentGradient} flex items-center justify-center ${
+          previewPath || livePreviewSrc ? 'cursor-zoom-in' : 'cursor-pointer'
+        }`}
+      >
+        {livePreviewSrc ? (
+          <>
+            <img
+              src={livePreviewSrc}
+              alt={`${preset.name} 실시간 브라우저 화면`}
+              className="w-full h-full object-cover"
+            />
+            <span className="ego-holo-aura" aria-hidden="true" />
+            <span className="ego-holo-sheen" aria-hidden="true" />
+            <span className="z-30 absolute top-1.5 left-1.5 px-2 py-0.5 rounded-md bg-black/75 border border-white/15 text-xs font-medium text-white flex items-center gap-1.5 pointer-events-none">
+              <span className="w-2 h-2 rounded-full bg-rose-400 animate-pulse" />
+              브라우저 실시간
+            </span>
+            <span className="z-30 opacity-0 group-hover:opacity-100 transition-opacity absolute bottom-1.5 right-1.5 px-2 py-0.5 rounded-md bg-black/75 border border-white/15 text-xs font-medium text-white flex items-center gap-1 pointer-events-none">
+              <ZoomIn className="w-3.5 h-3.5" />
+              확대
+            </span>
+          </>
+        ) : isLoadingPreview ? (
+          <div className="flex flex-col items-center gap-1.5 text-xs font-medium text-indigo-200">
+            <Loader2 className="w-5 h-5 animate-spin text-indigo-400" />
+            <span>샘플 생성 중...</span>
+          </div>
+        ) : previewPath ? (
+          <>
+            <img
+              src={toMediaUrl(previewPath)}
+              alt={preset.name}
+              className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.02]"
+            />
+            <span className="opacity-0 group-hover:opacity-100 transition-opacity absolute top-2 right-2 px-2 py-1 rounded-md bg-zinc-900/90 border border-zinc-700 text-xs font-medium text-zinc-100 shadow-sm flex items-center gap-1">
+              <ZoomIn className="w-3.5 h-3.5" />
+              확대
+            </span>
+            <button
+              type="button"
+              disabled={isLoadingPreview}
+              onClick={(e) => {
+                e.stopPropagation();
+                void handleGenerateStylePreview(preset);
+              }}
+              className="absolute bottom-2 right-2 px-2 py-1 rounded-md bg-zinc-900/90 hover:bg-zinc-900 border border-zinc-700 text-xs font-medium text-zinc-100 shadow-sm flex items-center gap-1 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              재생성
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              void handleGenerateStylePreview(preset);
+            }}
+            className="flex flex-col items-center gap-1.5 px-3 py-2 rounded-lg bg-zinc-900/85 hover:bg-zinc-900 border border-zinc-700/80 text-xs font-medium text-zinc-100 shadow-sm transition cursor-pointer"
+          >
+            <ImageIcon className="w-4 h-4 text-indigo-300" />
+            <span>미리보기 생성</span>
+          </button>
+        )}
+      </div>
+    );
   };
 
   return (
@@ -659,7 +842,7 @@ export const PlannerView: React.FC = () => {
               [
                 { id: 'browser-gemini' as const, label: 'Gemini 웹 (무료)' },
                 { id: 'browser-chatgpt' as const, label: 'ChatGPT 웹 (무료)' },
-                { id: 'gemini-api' as const, label: 'Gemini API (선택)' },
+                { id: 'gemini-api' as const, label: 'Gemini API (유료)' },
               ] as const
             ).map((opt) => (
               <button
@@ -919,6 +1102,24 @@ export const PlannerView: React.FC = () => {
           </div>
         </div>
 
+        <div>
+          <label className="block text-sm font-medium text-zinc-300 mb-1">
+            추가 기획 요청 (선택 · 성별/연령대/외형/배경 등)
+          </label>
+          <AutoResizeTextarea
+            minRows={2}
+            value={plan.additionalPrompt ?? ''}
+            onChange={(e) =>
+              updateProject((p) => ({
+                ...p,
+                plan: { ...p.plan, additionalPrompt: e.target.value },
+              }))
+            }
+            placeholder="예: 주인공은 30대 초반 한국인 여성 직장인, 단발머리, 따뜻한 분위기. 비워두면 국적은 한국인으로, 성별·연령대는 주제와 상황에 맞게 자동 설정됩니다."
+            className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950 border border-zinc-700 text-sm text-white leading-relaxed focus:outline-none focus:border-indigo-500"
+          />
+        </div>
+
         <div className="space-y-4">
           <div className="space-y-2.5 pt-1">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -972,6 +1173,24 @@ export const PlannerView: React.FC = () => {
                     <span className="w-px h-4 bg-zinc-800 mx-1" aria-hidden="true" />
                     <button
                       type="button"
+                      onClick={() => setArtStyleListExpanded((prev) => !prev)}
+                      title={artStyleListExpanded ? '화풍 목록 닫기' : '화풍 목록 펼치기'}
+                      className="px-2.5 py-1 rounded-md text-xs font-medium text-zinc-300 hover:text-white hover:bg-zinc-800/80 flex items-center gap-1 transition cursor-pointer"
+                    >
+                      {artStyleListExpanded ? (
+                        <>
+                          <ChevronDown className="w-3.5 h-3.5" />
+                          목록 닫기
+                        </>
+                      ) : (
+                        <>
+                          <ChevronRight className="w-3.5 h-3.5" />
+                          목록 펼치기
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
                       onClick={handleToggleAllDisplayedPreviews}
                       title={
                         allDisplayedExpanded
@@ -983,12 +1202,12 @@ export const PlannerView: React.FC = () => {
                       {allDisplayedExpanded ? (
                         <>
                           <ChevronDown className="w-3.5 h-3.5" />
-                          전체 닫기
+                          전체 미리보기 닫기
                         </>
                       ) : (
                         <>
                           <ChevronRight className="w-3.5 h-3.5" />
-                          전체 펼치기
+                          전체 미리보기
                         </>
                       )}
                     </button>
@@ -1017,7 +1236,7 @@ export const PlannerView: React.FC = () => {
               </div>
             </div>
 
-            {artStyleTab === 'default' && (
+            {artStyleListExpanded && artStyleTab === 'default' && (
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
@@ -1076,7 +1295,7 @@ export const PlannerView: React.FC = () => {
               </div>
             )}
 
-            {manualCustomStyleFormOpen && (
+            {artStyleListExpanded && manualCustomStyleFormOpen && (
               <div className="rounded-xl bg-zinc-950 border border-indigo-500/40 p-3.5 space-y-2.5">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-zinc-200">새 사용자 화풍 등록</span>
@@ -1142,195 +1361,153 @@ export const PlannerView: React.FC = () => {
               </div>
             )}
 
-            {artStyleTab === 'custom' && customArtStyles.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-zinc-800 bg-zinc-950/60 px-4 py-6 text-center text-xs text-zinc-400">
-                아직 등록된 사용자 화풍이 없습니다. 아래 화풍 프롬프트 입력란에 새로운 화풍을
-                직접 입력하면 사용자 등록 화풍에 추가할 수 있습니다.
-              </div>
-            ) : (
-              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5 items-start">
-                {displayedArtStyles.map((preset) => {
-                  const isSelected = trimmedArtStyle === preset.prompt.trim();
-                  const previewPath = artStylePreviews[preset.id];
-                  const isLoadingPreview = previewLoadingStyleId === preset.id;
-                  const livePreviewSrc =
-                    isLoadingPreview &&
-                    flowLivePreview &&
-                    flowLivePreview.stage === 'style-preview' &&
-                    flowLivePreview.itemId === preset.id
-                      ? `${toMediaUrl(flowLivePreview.path)}&v=${flowLivePreview.ts}`
-                      : null;
-                  const isPreviewExpanded = Boolean(expandedPreviewIds[preset.id]);
+            {artStyleListExpanded &&
+              (artStyleTab === 'custom' && customArtStyles.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-zinc-800 bg-zinc-950/60 px-4 py-6 text-center text-xs text-zinc-400">
+                  아직 등록된 사용자 화풍이 없습니다. 아래 화풍 프롬프트 입력란에 새로운 화풍을
+                  직접 입력하면 사용자 등록 화풍에 추가할 수 있습니다.
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5 items-start">
+                  {displayedArtStyles.map((preset) => {
+                    const isSelected = trimmedArtStyle === preset.prompt.trim();
+                    const isPreviewExpanded = Boolean(expandedPreviewIds[preset.id]);
 
-                  return (
-                    <div
-                      key={preset.id}
-                      onClick={() =>
-                        updateProject((p) => ({
-                          ...p,
-                          plan: { ...p.plan, artStyle: preset.prompt },
-                        }))
-                      }
-                      className={`group rounded-xl border overflow-hidden cursor-pointer transition flex flex-col ${
-                        isSelected
-                          ? 'bg-indigo-500/15 border-indigo-500 ring-1 ring-indigo-500/50'
-                          : 'bg-zinc-950 border-zinc-800 hover:border-zinc-600'
-                      }`}
-                    >
-                      {/* Header Row: Toggle Icon + Name + Selected Badge / Delete */}
-                      <div className="px-2.5 pt-2.5 pb-1.5 flex items-center justify-between gap-1.5">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <button
-                            type="button"
-                            aria-expanded={isPreviewExpanded}
-                            aria-label={
-                              isPreviewExpanded
-                                ? `${preset.name} 미리보기 접기`
-                                : `${preset.name} 미리보기 펼치기`
-                            }
-                            title={isPreviewExpanded ? '미리보기 접기' : '미리보기 펼치기'}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setExpandedPreviewIds((prev) => ({
-                                ...prev,
-                                [preset.id]: !prev[preset.id],
-                              }));
-                            }}
-                            className="shrink-0 w-5 h-5 rounded-md bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-400 hover:text-white flex items-center justify-center transition cursor-pointer"
-                          >
-                            {isPreviewExpanded ? (
-                              <ChevronDown className="w-3.5 h-3.5" />
-                            ) : (
-                              <ChevronRight className="w-3.5 h-3.5" />
-                            )}
-                          </button>
-                          <div
-                            title={preset.name}
-                            className={`text-sm font-bold truncate ${
-                              isSelected ? 'text-zinc-100' : 'text-zinc-300'
-                            }`}
-                          >
-                            {preset.name}
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          {isSelected && (
-                            <span
-                              title="선택됨"
-                              aria-label="선택됨"
-                              className="w-5 h-5 rounded-full bg-indigo-600 text-white flex items-center justify-center"
-                            >
-                              <Check className="w-3 h-3" />
-                            </span>
-                          )}
-                          {artStyleTab === 'custom' && (
+                    return (
+                      <div
+                        key={preset.id}
+                        onClick={() => {
+                          setArtStyleEditedByUser(false);
+                          updateProject((p) => ({
+                            ...p,
+                            plan: { ...p.plan, artStyle: preset.prompt },
+                          }));
+                        }}
+                        className={`group rounded-xl border overflow-hidden cursor-pointer transition flex flex-col ${
+                          isSelected
+                            ? 'bg-indigo-500/15 border-indigo-500 ring-1 ring-indigo-500/50'
+                            : 'bg-zinc-950 border-zinc-800 hover:border-zinc-600'
+                        }`}
+                      >
+                        {/* Header Row: Toggle Icon + Name + Selected Badge / Delete */}
+                        <div className="px-2.5 pt-2.5 pb-1.5 flex items-center justify-between gap-1.5">
+                          <div className="flex items-center gap-1.5 min-w-0">
                             <button
                               type="button"
-                              title="사용자 화풍 삭제"
-                              aria-label={`${preset.name} 삭제`}
+                              aria-expanded={isPreviewExpanded}
+                              aria-label={
+                                isPreviewExpanded
+                                  ? `${preset.name} 미리보기 접기`
+                                  : `${preset.name} 미리보기 펼치기`
+                              }
+                              title={isPreviewExpanded ? '미리보기 접기' : '미리보기 펼치기'}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                void handleDeleteCustomArtStyle(preset);
+                                setExpandedPreviewIds((prev) => ({
+                                  ...prev,
+                                  [preset.id]: !prev[preset.id],
+                                }));
                               }}
-                              className="p-1 rounded-md text-zinc-500 hover:text-red-400 hover:bg-zinc-900 transition cursor-pointer"
+                              className="shrink-0 w-5 h-5 rounded-md bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-400 hover:text-white flex items-center justify-center transition cursor-pointer"
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
+                              {isPreviewExpanded ? (
+                                <ChevronDown className="w-3.5 h-3.5" />
+                              ) : (
+                                <ChevronRight className="w-3.5 h-3.5" />
+                              )}
                             </button>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Thumbnail Area: hidden by default, expands between name and description */}
-                      {isPreviewExpanded && (
-                        <div
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (previewPath || livePreviewSrc) {
-                              setZoomedStyle(preset);
-                            } else if (!isLoadingPreview) {
-                              void handleGenerateStylePreview(preset);
-                            }
-                          }}
-                          className={`relative aspect-video w-full overflow-hidden border-y border-zinc-800/80 bg-gradient-to-br ${preset.accentGradient} flex items-center justify-center ${
-                            previewPath || livePreviewSrc ? 'cursor-zoom-in' : 'cursor-pointer'
-                          }`}
-                        >
-                          {livePreviewSrc ? (
-                            <>
-                              <img
-                                src={livePreviewSrc}
-                                alt={`${preset.name} 실시간 브라우저 화면`}
-                                className="w-full h-full object-cover"
-                              />
-                              <span className="ego-holo-aura" aria-hidden="true" />
-                              <span className="ego-holo-sheen" aria-hidden="true" />
-                              <span className="z-30 absolute top-1.5 left-1.5 px-2 py-0.5 rounded-md bg-black/75 border border-white/15 text-xs font-medium text-white flex items-center gap-1.5 pointer-events-none">
-                                <span className="w-2 h-2 rounded-full bg-rose-400 animate-pulse" />
-                                브라우저 실시간
-                              </span>
-                              <span className="z-30 opacity-0 group-hover:opacity-100 transition-opacity absolute bottom-1.5 right-1.5 px-2 py-0.5 rounded-md bg-black/75 border border-white/15 text-xs font-medium text-white flex items-center gap-1 pointer-events-none">
-                                <ZoomIn className="w-3.5 h-3.5" />
-                                확대
-                              </span>
-                            </>
-                          ) : isLoadingPreview ? (
-                            <div className="flex flex-col items-center gap-1.5 text-xs font-medium text-indigo-200">
-                              <Loader2 className="w-5 h-5 animate-spin text-indigo-400" />
-                              <span>샘플 생성 중...</span>
+                            <div
+                              title={preset.name}
+                              className={`text-sm font-bold truncate ${
+                                isSelected ? 'text-zinc-100' : 'text-zinc-300'
+                              }`}
+                            >
+                              {preset.name}
                             </div>
-                          ) : previewPath ? (
-                            <>
-                              <img
-                                src={toMediaUrl(previewPath)}
-                                alt={preset.name}
-                                className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.02]"
-                              />
-                              <span className="opacity-0 group-hover:opacity-100 transition-opacity absolute top-2 right-2 px-2 py-1 rounded-md bg-zinc-900/90 border border-zinc-700 text-xs font-medium text-zinc-100 shadow-sm flex items-center gap-1">
-                                <ZoomIn className="w-3.5 h-3.5" />
-                                확대
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {isSelected && (
+                              <span
+                                title="선택됨"
+                                aria-label="선택됨"
+                                className="w-5 h-5 rounded-full bg-indigo-600 text-white flex items-center justify-center"
+                              >
+                                <Check className="w-3 h-3" />
                               </span>
+                            )}
+                            {artStyleTab === 'custom' && (
                               <button
                                 type="button"
-                                disabled={isLoadingPreview}
+                                title="사용자 화풍 삭제"
+                                aria-label={`${preset.name} 삭제`}
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  void handleGenerateStylePreview(preset);
+                                  void handleDeleteCustomArtStyle(preset);
                                 }}
-                                className="absolute bottom-2 right-2 px-2 py-1 rounded-md bg-zinc-900/90 hover:bg-zinc-900 border border-zinc-700 text-xs font-medium text-zinc-100 shadow-sm flex items-center gap-1 cursor-pointer"
+                                className="p-1 rounded-md text-zinc-500 hover:text-red-400 hover:bg-zinc-900 transition cursor-pointer"
                               >
-                                <RotateCcw className="w-3.5 h-3.5" />
-                                재생성
+                                <Trash2 className="w-3.5 h-3.5" />
                               </button>
-                            </>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handleGenerateStylePreview(preset);
-                              }}
-                              className="flex flex-col items-center gap-1.5 px-3 py-2 rounded-lg bg-zinc-900/85 hover:bg-zinc-900 border border-zinc-700/80 text-xs font-medium text-zinc-100 shadow-sm transition cursor-pointer"
-                            >
-                              <ImageIcon className="w-4 h-4 text-indigo-300" />
-                              <span>미리보기 생성</span>
-                            </button>
-                          )}
+                            )}
+                          </div>
                         </div>
-                      )}
 
-                      {/* Description Area */}
-                      <div className={`px-2.5 pb-2.5 ${isPreviewExpanded ? 'pt-2' : ''}`}>
-                        <div className="text-xs text-zinc-400 line-clamp-2 leading-4 h-8">
-                          {preset.description}
+                        {/* Thumbnail Area: hidden by default, expands between name and description */}
+                        {isPreviewExpanded && renderStylePreviewBox(preset)}
+
+                        {/* Description Area */}
+                        <div className={`px-2.5 pb-2.5 ${isPreviewExpanded ? 'pt-2' : ''}`}>
+                          <div className="text-xs text-zinc-400 line-clamp-2 leading-4 h-8">
+                            {preset.description}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+                    );
+                  })}
+                </div>
+              ))}
 
-            <div className="space-y-2">
+            <div
+              className={
+                !artStyleListExpanded && selectedArtStylePreset
+                  ? 'grid grid-cols-1 md:grid-cols-[260px_minmax(0,1fr)] gap-3 items-start'
+                  : ''
+              }
+            >
+              {!artStyleListExpanded && selectedArtStylePreset && (
+                <div className="group rounded-xl border bg-indigo-500/15 border-indigo-500 ring-1 ring-indigo-500/50 overflow-hidden flex flex-col">
+                  <div className="px-2.5 pt-2.5 pb-1.5 flex items-center justify-between gap-1.5">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {selectedArtStyleCategoryLabel && (
+                        <span className="shrink-0 px-1.5 py-0.5 rounded bg-indigo-500/20 border border-indigo-400/40 text-[11px] font-semibold text-indigo-200">
+                          {selectedArtStyleCategoryLabel}
+                        </span>
+                      )}
+                      <div
+                        title={selectedArtStylePreset.name}
+                        className="text-sm font-bold truncate text-zinc-100"
+                      >
+                        {selectedArtStylePreset.name}
+                      </div>
+                    </div>
+                    <span
+                      title="선택됨"
+                      aria-label="선택됨"
+                      className="shrink-0 w-5 h-5 rounded-full bg-indigo-600 text-white flex items-center justify-center"
+                    >
+                      <Check className="w-3 h-3" />
+                    </span>
+                  </div>
+                  {renderStylePreviewBox(selectedArtStylePreset)}
+                  <div className="px-2.5 pt-2 pb-2.5">
+                    <div className="text-xs text-zinc-400 line-clamp-2 leading-4">
+                      {selectedArtStylePreset.description}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-2 min-w-0">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="block text-xs text-zinc-400">
                   선택된 화풍 프롬프트 (직접 수정 가능)
@@ -1352,9 +1529,10 @@ export const PlannerView: React.FC = () => {
                 minRows={1}
                 value={plan.artStyle}
                 placeholder="위 화풍 목록에서 선택하거나 새로운 화풍 프롬프트를 직접 입력하세요."
-                onChange={(e) =>
-                  updateProject((p) => ({ ...p, plan: { ...p.plan, artStyle: e.target.value } }))
-                }
+                onChange={(e) => {
+                  setArtStyleEditedByUser(true);
+                  updateProject((p) => ({ ...p, plan: { ...p.plan, artStyle: e.target.value } }));
+                }}
                 className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-sm text-white font-mono"
               />
 
@@ -1438,6 +1616,7 @@ export const PlannerView: React.FC = () => {
                   </div>
                 </div>
               )}
+              </div>
             </div>
           </div>
         </div>
@@ -1532,6 +1711,7 @@ export const PlannerView: React.FC = () => {
                       name: `캐릭터 ${p.plan.characters.length + 1}`,
                       description: '',
                       visualPrompt: `${p.plan.artStyle}, character turnaround sheet, clean background`,
+                      visualPromptKo: '',
                       status: 'pending',
                     },
                   ],
@@ -1600,23 +1780,89 @@ export const PlannerView: React.FC = () => {
                 placeholder="캐릭터 설명 (한국어)"
                 className="w-full px-2.5 py-1.5 rounded bg-zinc-900 border border-zinc-800 text-sm text-zinc-300"
               />
-              <AutoResizeTextarea
-                minRows={3}
-                value={char.visualPrompt}
-                onChange={(e) =>
-                  updateProject((p) => ({
-                    ...p,
-                    plan: {
-                      ...p.plan,
-                      characters: p.plan.characters.map((c) =>
-                        c.id === char.id ? { ...c, visualPrompt: e.target.value } : c,
-                      ),
-                    },
-                  }))
-                }
-                placeholder="Google Flow 캐릭터 시트 영문 프롬프트"
-                className="w-full px-2.5 py-1.5 rounded bg-zinc-900 border border-zinc-800 text-xs text-indigo-200 font-mono"
-              />
+              {(() => {
+                const charKey = `char:${char.id}`;
+                const isTranslating = translatingKey === charKey;
+                const isDirty = Boolean(dirtyPromptKeys[charKey]);
+                return (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="block text-xs text-zinc-400">
+                        캐릭터 시트 프롬프트 (한글)
+                      </label>
+                      <button
+                        type="button"
+                        disabled={isTranslating || !(char.visualPromptKo ?? '').trim()}
+                        onClick={() =>
+                          void handleTranslatePrompt({
+                            key: charKey,
+                            koreanText: char.visualPromptKo ?? '',
+                            currentEnglishPrompt: char.visualPrompt,
+                            kind: 'character',
+                            targetId: char.id,
+                          })
+                        }
+                        className={`flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium cursor-pointer disabled:opacity-40 transition ${
+                          isDirty
+                            ? 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                            : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200'
+                        }`}
+                      >
+                        {isTranslating ? (
+                          <>
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                            번역 중...
+                          </>
+                        ) : (
+                          <>
+                            <Languages className="w-3 h-3" />
+                            {isDirty ? '완료 · 영문 번역' : '영문 번역'}
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <AutoResizeTextarea
+                      minRows={2}
+                      value={char.visualPromptKo ?? ''}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setDirtyPromptKeys((prev) => ({ ...prev, [charKey]: true }));
+                        updateProject((p) => ({
+                          ...p,
+                          plan: {
+                            ...p.plan,
+                            characters: p.plan.characters.map((c) =>
+                              c.id === char.id ? { ...c, visualPromptKo: val } : c,
+                            ),
+                          },
+                        }));
+                      }}
+                      placeholder="캐릭터 시트 한글 프롬프트 (수정 후 완료 · 영문 번역 버튼을 누르면 아래 영문 프롬프트에 반영됩니다)"
+                      className="w-full px-2.5 py-1.5 rounded bg-zinc-900 border border-zinc-800 text-xs text-zinc-200"
+                    />
+                  </div>
+                );
+              })()}
+              <div className="space-y-1">
+                <label className="block text-xs text-zinc-500">캐릭터 시트 프롬프트 (영문)</label>
+                <AutoResizeTextarea
+                  minRows={3}
+                  value={char.visualPrompt}
+                  onChange={(e) =>
+                    updateProject((p) => ({
+                      ...p,
+                      plan: {
+                        ...p.plan,
+                        characters: p.plan.characters.map((c) =>
+                          c.id === char.id ? { ...c, visualPrompt: e.target.value } : c,
+                        ),
+                      },
+                    }))
+                  }
+                  placeholder="Google Flow 캐릭터 시트 영문 프롬프트"
+                  className="w-full px-2.5 py-1.5 rounded bg-zinc-900 border border-zinc-800 text-xs text-indigo-200 font-mono"
+                />
+              </div>
             </div>
           ))}
         </div>
@@ -1646,7 +1892,9 @@ export const PlannerView: React.FC = () => {
                       durationSec: 5,
                       characterIds: p.plan.characters[0] ? [p.plan.characters[0].id] : [],
                       imagePrompt: `${p.plan.artStyle}, cinematic scene`,
+                      imagePromptKo: '',
                       videoPrompt: 'Natural subtle motion and camera push-in',
+                      videoPromptKo: '',
                       bgmMood: 'Upbeat',
                       imageStatus: 'pending',
                       videoStatus: 'pending',
@@ -1786,43 +2034,177 @@ export const PlannerView: React.FC = () => {
                     />
                   )}
                 </div>
-                <div>
-                  <label className="block text-xs text-zinc-500 mb-1">장면 키프레임 프롬프트 (영문)</label>
-                  <AutoResizeTextarea
-                    minRows={3}
-                    value={scene.imagePrompt}
-                    onChange={(e) =>
-                      updateProject((p) => ({
-                        ...p,
-                        plan: {
-                          ...p.plan,
-                          scenes: p.plan.scenes.map((sc) =>
-                            sc.id === scene.id ? { ...sc, imagePrompt: e.target.value } : sc,
-                          ),
-                        },
-                      }))
-                    }
-                    className="w-full px-2.5 py-1.5 rounded bg-zinc-900 border border-zinc-800 text-xs text-emerald-200 font-mono"
-                  />
+                <div className="space-y-1.5">
+                  {(() => {
+                    const imgKey = `scene-img:${scene.id}`;
+                    const isTranslating = translatingKey === imgKey;
+                    const isDirty = Boolean(dirtyPromptKeys[imgKey]);
+                    return (
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="block text-xs text-zinc-400">
+                            장면 키프레임 프롬프트 (한글)
+                          </label>
+                          <button
+                            type="button"
+                            disabled={isTranslating || !(scene.imagePromptKo ?? '').trim()}
+                            onClick={() =>
+                              void handleTranslatePrompt({
+                                key: imgKey,
+                                koreanText: scene.imagePromptKo ?? '',
+                                currentEnglishPrompt: scene.imagePrompt,
+                                kind: 'scene_image',
+                                targetId: scene.id,
+                              })
+                            }
+                            className={`flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium cursor-pointer disabled:opacity-40 transition ${
+                              isDirty
+                                ? 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                                : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200'
+                            }`}
+                          >
+                            {isTranslating ? (
+                              <>
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                                번역 중...
+                              </>
+                            ) : (
+                              <>
+                                <Languages className="w-3 h-3" />
+                                {isDirty ? '완료 · 영문 번역' : '영문 번역'}
+                              </>
+                            )}
+                          </button>
+                        </div>
+                        <AutoResizeTextarea
+                          minRows={2}
+                          value={scene.imagePromptKo ?? ''}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setDirtyPromptKeys((prev) => ({ ...prev, [imgKey]: true }));
+                            updateProject((p) => ({
+                              ...p,
+                              plan: {
+                                ...p.plan,
+                                scenes: p.plan.scenes.map((sc) =>
+                                  sc.id === scene.id ? { ...sc, imagePromptKo: val } : sc,
+                                ),
+                              },
+                            }));
+                          }}
+                          placeholder="장면 키프레임 한글 프롬프트"
+                          className="w-full px-2.5 py-1.5 rounded bg-zinc-900 border border-zinc-800 text-xs text-zinc-200"
+                        />
+                      </div>
+                    );
+                  })()}
+                  <div>
+                    <label className="block text-xs text-zinc-500 mb-1">
+                      장면 키프레임 프롬프트 (영문)
+                    </label>
+                    <AutoResizeTextarea
+                      minRows={3}
+                      value={scene.imagePrompt}
+                      onChange={(e) =>
+                        updateProject((p) => ({
+                          ...p,
+                          plan: {
+                            ...p.plan,
+                            scenes: p.plan.scenes.map((sc) =>
+                              sc.id === scene.id ? { ...sc, imagePrompt: e.target.value } : sc,
+                            ),
+                          },
+                        }))
+                      }
+                      className="w-full px-2.5 py-1.5 rounded bg-zinc-900 border border-zinc-800 text-xs text-emerald-200 font-mono"
+                    />
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-xs text-zinc-500 mb-1">영상 모션 프롬프트 (영문)</label>
-                  <AutoResizeTextarea
-                    minRows={3}
-                    value={scene.videoPrompt}
-                    onChange={(e) =>
-                      updateProject((p) => ({
-                        ...p,
-                        plan: {
-                          ...p.plan,
-                          scenes: p.plan.scenes.map((sc) =>
-                            sc.id === scene.id ? { ...sc, videoPrompt: e.target.value } : sc,
-                          ),
-                        },
-                      }))
-                    }
-                    className="w-full px-2.5 py-1.5 rounded bg-zinc-900 border border-zinc-800 text-xs text-sky-200 font-mono"
-                  />
+                <div className="space-y-1.5">
+                  {(() => {
+                    const vidKey = `scene-vid:${scene.id}`;
+                    const isTranslating = translatingKey === vidKey;
+                    const isDirty = Boolean(dirtyPromptKeys[vidKey]);
+                    return (
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="block text-xs text-zinc-400">
+                            영상 모션 프롬프트 (한글)
+                          </label>
+                          <button
+                            type="button"
+                            disabled={isTranslating || !(scene.videoPromptKo ?? '').trim()}
+                            onClick={() =>
+                              void handleTranslatePrompt({
+                                key: vidKey,
+                                koreanText: scene.videoPromptKo ?? '',
+                                currentEnglishPrompt: scene.videoPrompt,
+                                kind: 'scene_video',
+                                targetId: scene.id,
+                              })
+                            }
+                            className={`flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium cursor-pointer disabled:opacity-40 transition ${
+                              isDirty
+                                ? 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                                : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200'
+                            }`}
+                          >
+                            {isTranslating ? (
+                              <>
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                                번역 중...
+                              </>
+                            ) : (
+                              <>
+                                <Languages className="w-3 h-3" />
+                                {isDirty ? '완료 · 영문 번역' : '영문 번역'}
+                              </>
+                            )}
+                          </button>
+                        </div>
+                        <AutoResizeTextarea
+                          minRows={2}
+                          value={scene.videoPromptKo ?? ''}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setDirtyPromptKeys((prev) => ({ ...prev, [vidKey]: true }));
+                            updateProject((p) => ({
+                              ...p,
+                              plan: {
+                                ...p.plan,
+                                scenes: p.plan.scenes.map((sc) =>
+                                  sc.id === scene.id ? { ...sc, videoPromptKo: val } : sc,
+                                ),
+                              },
+                            }));
+                          }}
+                          placeholder="영상 모션 한글 프롬프트"
+                          className="w-full px-2.5 py-1.5 rounded bg-zinc-900 border border-zinc-800 text-xs text-zinc-200"
+                        />
+                      </div>
+                    );
+                  })()}
+                  <div>
+                    <label className="block text-xs text-zinc-500 mb-1">
+                      영상 모션 프롬프트 (영문)
+                    </label>
+                    <AutoResizeTextarea
+                      minRows={3}
+                      value={scene.videoPrompt}
+                      onChange={(e) =>
+                        updateProject((p) => ({
+                          ...p,
+                          plan: {
+                            ...p.plan,
+                            scenes: p.plan.scenes.map((sc) =>
+                              sc.id === scene.id ? { ...sc, videoPrompt: e.target.value } : sc,
+                            ),
+                          },
+                        }))
+                      }
+                      className="w-full px-2.5 py-1.5 rounded bg-zinc-900 border border-zinc-800 text-xs text-sky-200 font-mono"
+                    />
+                  </div>
                 </div>
               </div>
             </div>
@@ -1923,6 +2305,7 @@ export const PlannerView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => {
+                    setArtStyleEditedByUser(false);
                     updateProject((p) => ({
                       ...p,
                       plan: { ...p.plan, artStyle: zoomedStyle.prompt },

@@ -5,8 +5,13 @@ vi.mock('electron', () => ({
 }));
 
 import { wrapEgoScript } from '../src/main/services/egoBrowserService';
-import { extractJsonObjectFromText, parsePlanJsonFromText } from '../src/main/services/geminiService';
 import {
+  extractJsonObjectFromText,
+  parsePlanJsonFromText,
+  translatePromptToEnglish,
+} from '../src/main/services/geminiService';
+import {
+  buildWebAiPlanPrompt,
   classifyBrowserError,
   isWebAiErrorResponse,
   matchesProviderUrl,
@@ -246,5 +251,100 @@ if (!list.length) {
 
     expect(parsed.scenes[0].durationSec).toBe(15);
     expect(parsed.scenes[1].durationSec).toBe(10);
+  });
+
+  it('parses Korean prompts and additionalPrompt while safely defaulting missing fields on legacy JSON', () => {
+    const withKoJson = JSON.stringify({
+      selectedTitle: '한국인 주인공 테스트',
+      characters: [
+        {
+          key: 'hero',
+          name: '민수',
+          description: '30대 한국인 남성 직장인',
+          visualPrompt: 'a Korean man in his 30s, office suit, turnaround sheet',
+          visualPromptKo: '30대 한국인 남성, 정장 차림, 캐릭터 시트',
+        },
+      ],
+      scenes: [
+        {
+          title: '출근길',
+          narration: '오늘도 바쁜 아침이 시작됩니다.',
+          durationSec: 5,
+          characterKeys: ['hero'],
+          imagePrompt: 'Korean man walking in Seoul street',
+          imagePromptKo: '서울 거리를 걷는 한국인 남성',
+          videoPrompt: 'Slow tracking shot forward',
+          videoPromptKo: '앞으로 천천히 따라가는 트래킹 샷',
+        },
+      ],
+    });
+
+    const parsed = parsePlanJsonFromText(withKoJson, {
+      topic: '직장인 브이로그',
+      format: 'shorts',
+      targetDurationSec: 30,
+      tone: '차분한 어조',
+      artStyle: 'cinematic',
+      additionalPrompt: '30대 한국인 남성 직장인',
+    });
+
+    expect(parsed.additionalPrompt).toBe('30대 한국인 남성 직장인');
+    expect(parsed.characters[0].visualPromptKo).toBe('30대 한국인 남성, 정장 차림, 캐릭터 시트');
+    expect(parsed.scenes[0].imagePromptKo).toBe('서울 거리를 걷는 한국인 남성');
+    expect(parsed.scenes[0].videoPromptKo).toBe('앞으로 천천히 따라가는 트래킹 샷');
+
+    const legacyJson = JSON.stringify({
+      selectedTitle: '구버전 JSON',
+      characters: [{ key: 'c1', name: '캐릭터', description: '설명', visualPrompt: 'en prompt' }],
+      scenes: [{ title: '씬1', narration: '대사', durationSec: 4, characterKeys: ['c1'] }],
+    });
+    const legacyParsed = parsePlanJsonFromText(legacyJson, {
+      topic: '테스트',
+      format: 'shorts',
+      targetDurationSec: 20,
+      tone: '',
+      artStyle: 'webtoon',
+    });
+    expect(legacyParsed.characters[0].visualPromptKo).toBe('');
+    expect(legacyParsed.scenes[0].imagePromptKo).toBe('');
+    expect(legacyParsed.scenes[0].videoPromptKo).toBe('');
+  });
+
+  it('builds web AI plan prompt with Korean nationality rule, additionalPrompt, and Korean prompt fields', () => {
+    const prompt = buildWebAiPlanPrompt({
+      topic: '서울 야경 산책',
+      format: 'shorts',
+      targetDurationSec: 30,
+      sceneCount: 4,
+      tone: '',
+      artStyle: 'cinematic realism',
+      additionalPrompt: '20대 후반 한국인 여성, 트렌치코트 착용',
+    });
+
+    expect(prompt).toContain('추가 기획 요청 사항 (최우선 반영): 20대 후반 한국인 여성, 트렌치코트 착용');
+    expect(prompt).toContain('한국인(Korean)');
+    expect(prompt).toContain('visualPromptKo');
+    expect(prompt).toContain('imagePromptKo');
+    expect(prompt).toContain('videoPromptKo');
+  });
+
+  it('translates Korean prompt to English via free Google Translate fallback when API key is empty', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => [[['A Korean woman in her 30s wearing a beige trench coat', '베이지색 트렌치코트를 입은 30대 한국인 여성']]],
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const res = await translatePromptToEnglish('', {
+        koreanText: '베이지색 트렌치코트를 입은 30대 한국인 여성',
+        kind: 'character',
+        format: 'shorts',
+      });
+      expect(res.engine).toBe('google-translate');
+      expect(res.englishPrompt).toBe('A Korean woman in her 30s wearing a beige trench coat');
+      expect(fetchMock).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

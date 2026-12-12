@@ -150,7 +150,7 @@ describe('useAppStore project lifecycle & rename', () => {
     hasGeminiApiKey: false,
     maskedGeminiApiKey: '',
     planProvider: 'browser-gemini',
-    imageProvider: 'browser-gemini',
+    imageProvider: 'browser-flow',
     videoProvider: 'browser-flow',
     flowImageModel: 'Nano Banana 2.1',
     flowVideoModel: 'Omni 1.2 Flash',
