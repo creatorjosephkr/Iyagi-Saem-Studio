@@ -854,13 +854,37 @@ function registerIpcHandlers(): void {
   const getArtStylePreviewsDir = () =>
     path.join(app.getPath('userData'), 'art-style-previews');
 
+  const getBundledArtStylePreviewsDir = () => {
+    const candidates = [
+      path.join(app.getAppPath(), 'dist/renderer/art-style-previews'),
+      path.join(app.getAppPath(), 'public/art-style-previews'),
+    ];
+    return candidates.find((p) => fs.existsSync(p));
+  };
+
   ipcMain.handle('gemini:listArtStylePreviews', async (): Promise<Record<string, string>> => {
+    const result: Record<string, string> = {};
+
+    const bundledDir = getBundledArtStylePreviewsDir();
+    if (bundledDir) {
+      try {
+        const bundledFiles = await fsp.readdir(bundledDir);
+        for (const file of bundledFiles) {
+          const match = /^(.+)\.(webp|png|jpe?g)$/i.exec(file);
+          if (!match) continue;
+          result[match[1]] = `./art-style-previews/${file}`;
+        }
+      } catch {
+        // ignore bundled read error
+      }
+    }
+
     const dir = getArtStylePreviewsDir();
     try {
       const files = await fsp.readdir(dir);
       const bestByStyle: Record<string, { ts: number; filePath: string }> = {};
       for (const file of files) {
-        const match = /^(.+)_(\d+)\.png$/i.exec(file);
+        const match = /^(.+)_(\d+)\.(png|webp|jpe?g)$/i.exec(file);
         if (!match) continue;
         const styleId = match[1];
         const ts = Number(match[2]);
@@ -869,14 +893,14 @@ function registerIpcHandlers(): void {
           bestByStyle[styleId] = { ts, filePath: fullPath };
         }
       }
-      const result: Record<string, string> = {};
       for (const [styleId, entry] of Object.entries(bestByStyle)) {
         result[styleId] = entry.filePath;
       }
-      return result;
     } catch {
-      return {};
+      // ignore missing userData previews directory
     }
+
+    return result;
   });
 
   ipcMain.handle(
