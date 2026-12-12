@@ -454,6 +454,12 @@ export interface WhisperInstallProgressEvent {
   message: string;
 }
 
+export interface MuseCliInstallProgressEvent {
+  phase: 'checking' | 'installing_uv' | 'installing_cli' | 'completed' | 'failed' | 'cancelled';
+  percent: number;
+  message: string;
+}
+
 export interface FlowJobEvent {
   projectId: string;
   provider?: WebAiProvider;

@@ -45,11 +45,24 @@ export const SettingsModal: React.FC = () => {
     settings,
     diagnostics,
     sa3InstallProgress,
+    sa3Installing,
     whisperInstallProgress,
+    whisperInstalling,
+    ffmpegInstallProgress,
+    ffmpegInstalling,
+    museCliInstallProgress,
+    museCliInstalling,
     updateSettings,
     refreshDiagnostics,
-    setSa3InstallProgress,
-    setWhisperInstallProgress,
+    installFfmpeg,
+    cancelFfmpegInstall,
+    installMuseCli,
+    cancelMuseCliInstall,
+    installWhisper,
+    cancelWhisperInstall,
+    installSa3,
+    cancelSa3Install,
+    autoInstallMissingDependencies,
     setToast,
   } = useAppStore();
 
@@ -354,74 +367,229 @@ export const SettingsModal: React.FC = () => {
 
           {/* Diagnostics */}
           <section className="p-4 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2.5">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-semibold text-zinc-200">
                 <Wrench className="w-4 h-4 text-indigo-400" />
                 시스템 환경 진단 ({diagnostics?.platform} / {diagnostics?.arch})
               </div>
-              <button
-                onClick={() => void refreshDiagnostics()}
-                className="text-xs text-indigo-400 hover:underline cursor-pointer"
-              >
-                다시 검사
-              </button>
+              <div className="flex items-center gap-3">
+                {diagnostics &&
+                  (!diagnostics.ffmpeg.found ||
+                    !diagnostics.ffprobe.found ||
+                    !diagnostics.museCli?.found ||
+                    !diagnostics.whisperCli.found ||
+                    !diagnostics.whisperCli.hasModel ||
+                    !diagnostics.sa3Cli?.found ||
+                    (diagnostics.sa3Cli.installedModels?.length ?? 0) === 0) && (
+                    <button
+                      type="button"
+                      disabled={ffmpegInstalling || museCliInstalling || whisperInstalling || sa3Installing}
+                      onClick={() => void autoInstallMissingDependencies()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      미설치 항목 자동 설치
+                    </button>
+                  )}
+                <button
+                  onClick={() => void refreshDiagnostics()}
+                  className="text-xs text-indigo-400 hover:underline cursor-pointer"
+                >
+                  다시 검사
+                </button>
+              </div>
             </div>
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 text-sm">
-              <div className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800">
-                <div className="text-zinc-400 text-xs">FFmpeg & HW 인코더</div>
-                <div className="mt-1 font-medium flex items-center gap-1.5">
-                  {diagnostics?.ffmpeg.found ? (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                  ) : (
-                    <AlertTriangle className="w-4 h-4 text-red-400" />
-                  )}
-                  <span className="truncate">{diagnostics?.ffmpeg.hwEncoder || '미설치'}</span>
-                </div>
-              </div>
-              <div className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800">
-                <div className="text-zinc-400 text-xs">ego-browser</div>
-                <div className="mt-1 font-medium flex items-center gap-1.5">
-                  {diagnostics?.egoBrowser.found ? (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                  ) : (
-                    <AlertTriangle className="w-4 h-4 text-red-400" />
-                  )}
-                  <span className="truncate">
-                    {diagnostics?.egoBrowser.found ? diagnostics.egoBrowser.version || '설치됨' : '미설치'}
-                  </span>
-                </div>
-              </div>
-              <div className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800">
-                <div className="text-zinc-400 text-xs">whisper-cli (옵션)</div>
-                <div className="mt-1 font-medium flex items-center gap-1.5">
-                  {diagnostics?.whisperCli.found ? (
-                    <>
+            <div className="grid grid-cols-2 lg:grid-cols-5 gap-2.5 text-sm">
+              <div className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800 flex flex-col justify-between gap-2">
+                <div>
+                  <div className="text-zinc-400 text-xs">FFmpeg & HW 인코더</div>
+                  <div className="mt-1 font-medium flex items-center gap-1.5">
+                    {diagnostics?.ffmpeg.found && diagnostics?.ffprobe.found ? (
                       <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                      <span className="truncate">
-                        {diagnostics.whisperCli.hasModel ? '설치됨 (모델 준비됨)' : '설치됨 (모델 필요)'}
-                      </span>
-                    </>
-                  ) : (
-                    <span className="text-zinc-500 text-xs">미설치 (Gemini STT 사용)</span>
-                  )}
+                    ) : ffmpegInstalling ? (
+                      <Loader2 className="w-4 h-4 text-emerald-400 shrink-0 animate-spin" />
+                    ) : (
+                      <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+                    )}
+                    <span className="truncate">
+                      {diagnostics?.ffmpeg.found && diagnostics?.ffprobe.found
+                        ? diagnostics.ffmpeg.hwEncoder
+                        : ffmpegInstalling
+                          ? `설치 중 (${ffmpegInstallProgress?.percent ?? 0}%)`
+                          : '미설치'}
+                    </span>
+                  </div>
                 </div>
+                {ffmpegInstalling ? (
+                  <button
+                    type="button"
+                    onClick={() => void cancelFfmpegInstall()}
+                    className="w-full py-1 px-2 rounded bg-zinc-800 hover:bg-zinc-700 text-xs text-red-300 cursor-pointer"
+                  >
+                    설치 취소
+                  </button>
+                ) : !(diagnostics?.ffmpeg.found && diagnostics?.ffprobe.found) ? (
+                  <button
+                    type="button"
+                    onClick={() => void installFfmpeg()}
+                    className="w-full py-1 px-2 rounded bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <Download className="w-3 h-3" />
+                    FFmpeg 설치하기
+                  </button>
+                ) : null}
               </div>
-              <div className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800">
-                <div className="text-zinc-400 text-xs">Muse CLI (옵션)</div>
-                <div className="mt-1 font-medium flex items-center gap-1.5">
-                  {diagnostics?.museCli?.found ? (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                  ) : (
-                    <AlertTriangle className="w-4 h-4 text-amber-400" />
-                  )}
-                  <span className="truncate">
-                    {diagnostics?.museCli?.found
-                      ? diagnostics.museCli.hasCookies
-                        ? '설치됨 · 쿠키 연동'
-                        : '설치됨 · 쿠키 필요'
-                      : '미설치'}
-                  </span>
+
+              <div className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800 flex flex-col justify-between gap-2">
+                <div>
+                  <div className="text-zinc-400 text-xs">ego-browser</div>
+                  <div className="mt-1 font-medium flex items-center gap-1.5">
+                    {diagnostics?.egoBrowser.found ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    ) : (
+                      <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+                    )}
+                    <span className="truncate">
+                      {diagnostics?.egoBrowser.found ? diagnostics.egoBrowser.version || '설치됨' : '미설치'}
+                    </span>
+                  </div>
                 </div>
+                {!diagnostics?.egoBrowser.found && (
+                  <button
+                    type="button"
+                    onClick={() => void window.flowcut.openExternal('https://lite.ego.app/ko')}
+                    className="w-full py-1 px-2 rounded bg-sky-600 hover:bg-sky-500 text-xs font-semibold text-white flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                    다운로드
+                  </button>
+                )}
+              </div>
+
+              <div className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800 flex flex-col justify-between gap-2">
+                <div>
+                  <div className="text-zinc-400 text-xs">whisper-cli (옵션)</div>
+                  <div className="mt-1 font-medium flex items-center gap-1.5">
+                    {diagnostics?.whisperCli.found && diagnostics?.whisperCli.hasModel ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    ) : whisperInstalling ? (
+                      <Loader2 className="w-4 h-4 text-emerald-400 shrink-0 animate-spin" />
+                    ) : (
+                      <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                    )}
+                    <span className="truncate">
+                      {diagnostics?.whisperCli.found
+                        ? diagnostics.whisperCli.hasModel
+                          ? '설치됨 (모델 준비됨)'
+                          : whisperInstalling
+                            ? `설치 중 (${whisperInstallProgress?.percent ?? 0}%)`
+                            : '설치됨 (모델 필요)'
+                        : whisperInstalling
+                          ? `설치 중 (${whisperInstallProgress?.percent ?? 0}%)`
+                          : '미설치'}
+                    </span>
+                  </div>
+                </div>
+                {whisperInstalling ? (
+                  <button
+                    type="button"
+                    onClick={() => void cancelWhisperInstall()}
+                    className="w-full py-1 px-2 rounded bg-zinc-800 hover:bg-zinc-700 text-xs text-red-300 cursor-pointer"
+                  >
+                    설치 취소
+                  </button>
+                ) : !(diagnostics?.whisperCli.found && diagnostics?.whisperCli.hasModel) ? (
+                  <button
+                    type="button"
+                    onClick={() => void installWhisper()}
+                    className="w-full py-1 px-2 rounded bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <Download className="w-3 h-3" />
+                    Whisper 설치하기
+                  </button>
+                ) : null}
+              </div>
+
+              <div className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800 flex flex-col justify-between gap-2">
+                <div>
+                  <div className="text-zinc-400 text-xs">Muse CLI (옵션)</div>
+                  <div className="mt-1 font-medium flex items-center gap-1.5">
+                    {diagnostics?.museCli?.found ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    ) : museCliInstalling ? (
+                      <Loader2 className="w-4 h-4 text-emerald-400 shrink-0 animate-spin" />
+                    ) : (
+                      <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                    )}
+                    <span className="truncate">
+                      {diagnostics?.museCli?.found
+                        ? diagnostics.museCli.hasCookies
+                          ? '설치됨 · 쿠키 연동'
+                          : '설치됨 · 쿠키 필요'
+                        : museCliInstalling
+                          ? `설치 중 (${museCliInstallProgress?.percent ?? 0}%)`
+                          : '미설치'}
+                    </span>
+                  </div>
+                </div>
+                {museCliInstalling ? (
+                  <button
+                    type="button"
+                    onClick={() => void cancelMuseCliInstall()}
+                    className="w-full py-1 px-2 rounded bg-zinc-800 hover:bg-zinc-700 text-xs text-red-300 cursor-pointer"
+                  >
+                    설치 취소
+                  </button>
+                ) : !diagnostics?.museCli?.found ? (
+                  <button
+                    type="button"
+                    onClick={() => void installMuseCli()}
+                    className="w-full py-1 px-2 rounded bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <Download className="w-3 h-3" />
+                    Muse CLI 설치하기
+                  </button>
+                ) : null}
+              </div>
+
+              <div className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800 flex flex-col justify-between gap-2">
+                <div>
+                  <div className="text-zinc-400 text-xs">SA3 CLI (로컬 BGM)</div>
+                  <div className="mt-1 font-medium flex items-center gap-1.5">
+                    {diagnostics?.sa3Cli?.found && (diagnostics.sa3Cli.installedModels?.length ?? 0) > 0 ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    ) : sa3Installing ? (
+                      <Loader2 className="w-4 h-4 text-emerald-400 shrink-0 animate-spin" />
+                    ) : (
+                      <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                    )}
+                    <span className="truncate">
+                      {diagnostics?.sa3Cli?.found && (diagnostics.sa3Cli.installedModels?.length ?? 0) > 0
+                        ? '설치됨 (모델 준비됨)'
+                        : sa3Installing
+                          ? `설치 중 (${sa3InstallProgress?.percent ?? 0}%)`
+                          : '미설치'}
+                    </span>
+                  </div>
+                </div>
+                {sa3Installing ? (
+                  <button
+                    type="button"
+                    onClick={() => void cancelSa3Install()}
+                    className="w-full py-1 px-2 rounded bg-zinc-800 hover:bg-zinc-700 text-xs text-red-300 cursor-pointer"
+                  >
+                    설치 취소
+                  </button>
+                ) : !(diagnostics?.sa3Cli?.found && (diagnostics.sa3Cli.installedModels?.length ?? 0) > 0) ? (
+                  <button
+                    type="button"
+                    onClick={() => void installSa3(settings.sa3Model ?? 'small-music')}
+                    className="w-full py-1 px-2 rounded bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <Download className="w-3 h-3" />
+                    SA3 설치하기
+                  </button>
+                ) : null}
               </div>
             </div>
           </section>
@@ -493,32 +661,104 @@ export const SettingsModal: React.FC = () => {
                 <span className="font-semibold text-white">Muse CLI:</span>{' '}
                 {diagnostics?.museCli?.found
                   ? `설치됨 (${diagnostics.museCli.version || 'OK'})`
-                  : '미설치'}
+                  : museCliInstalling
+                    ? `설치 중... (${museCliInstallProgress?.percent ?? 0}%)`
+                    : '미설치'}
                 {' · '}
                 <span className={diagnostics?.museCli?.hasCookies ? 'text-emerald-400 font-medium' : 'text-amber-300 font-medium'}>
                   {diagnostics?.museCli?.hasCookies ? '쿠키 연동됨' : '쿠키 필요'}
                 </span>
               </div>
-              <button
-                type="button"
-                disabled={syncingMuseCookies}
-                onClick={async () => {
-                  setSyncingMuseCookies(true);
-                  setMuseSyncNotice(null);
-                  try {
-                    const res = await window.flowcut.syncMuseCliCookies();
-                    setMuseSyncNotice(res);
-                    setToast(res.message);
-                    await refreshDiagnostics();
-                  } finally {
-                    setSyncingMuseCookies(false);
-                  }
-                }}
-                className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-sm font-medium text-white cursor-pointer"
-              >
-                {syncingMuseCookies ? '가져오는 중...' : '브라우저에서 로그인 가져오기'}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={museCliInstalling}
+                  onClick={async () => {
+                    await installMuseCli();
+                    const latestProgress = useAppStore.getState().museCliInstallProgress;
+                    if (latestProgress?.message) {
+                      setToast(latestProgress.message);
+                    }
+                  }}
+                  className={`px-3 py-1.5 rounded-lg disabled:opacity-50 text-sm font-semibold flex items-center gap-1.5 cursor-pointer transition ${
+                    diagnostics?.museCli?.found
+                      ? 'bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-200'
+                      : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                  }`}
+                >
+                  {museCliInstalling ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      Muse CLI 설치 중...
+                    </>
+                  ) : (
+                    <>
+                      <Download className="w-3.5 h-3.5" />
+                      {diagnostics?.museCli?.found ? 'Muse CLI 업데이트' : 'Muse CLI 설치하기'}
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  disabled={syncingMuseCookies}
+                  onClick={async () => {
+                    setSyncingMuseCookies(true);
+                    setMuseSyncNotice(null);
+                    try {
+                      const res = await window.flowcut.syncMuseCliCookies();
+                      setMuseSyncNotice(res);
+                      setToast(res.message);
+                      await refreshDiagnostics();
+                    } finally {
+                      setSyncingMuseCookies(false);
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-sm font-medium text-white cursor-pointer"
+                >
+                  {syncingMuseCookies ? '가져오는 중...' : '브라우저에서 로그인 가져오기'}
+                </button>
+              </div>
             </div>
+            {museCliInstallProgress &&
+              (museCliInstalling ||
+                museCliInstallProgress.phase === 'failed' ||
+                museCliInstallProgress.phase === 'cancelled') && (
+                <div className="space-y-1.5 rounded-lg bg-zinc-900/80 border border-zinc-800 px-3 py-2">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span
+                      className={`truncate ${
+                        museCliInstallProgress.phase === 'failed'
+                          ? 'text-red-300'
+                          : museCliInstallProgress.phase === 'cancelled'
+                            ? 'text-amber-300'
+                            : 'text-emerald-300'
+                      }`}
+                    >
+                      {museCliInstallProgress.message}
+                      {museCliInstalling ? ` (${museCliInstallProgress.percent}%)` : ''}
+                    </span>
+                    {museCliInstalling && (
+                      <button
+                        type="button"
+                        onClick={() => void cancelMuseCliInstall()}
+                        className="text-red-300 hover:underline shrink-0 cursor-pointer"
+                      >
+                        취소
+                      </button>
+                    )}
+                  </div>
+                  {museCliInstalling && (
+                    <div className="w-full h-1.5 rounded-full bg-zinc-800 overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-500 transition-all duration-200"
+                        style={{
+                          width: `${Math.max(4, Math.min(100, museCliInstallProgress.percent))}%`,
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
             <div className="flex flex-wrap items-center gap-2">
               <input
                 type="password"
@@ -969,28 +1209,20 @@ export const SettingsModal: React.FC = () => {
                     diagnostics?.whisperCli?.found && diagnostics?.whisperCli?.hasModel,
                   );
                   const isWhisperBusy = Boolean(
-                    whisperInstallProgress &&
-                      ['checking', 'installing_binary', 'downloading_model'].includes(
-                        whisperInstallProgress.phase,
-                      ),
+                    whisperInstalling ||
+                      (whisperInstallProgress &&
+                        ['checking', 'installing_binary', 'downloading_model'].includes(
+                          whisperInstallProgress.phase,
+                        )),
                   );
                   return (
                     <button
                       type="button"
                       disabled={isWhisperBusy}
                       onClick={async () => {
-                        setWhisperInstallProgress({
-                          phase: 'checking',
-                          percent: 1,
-                          message: 'Whisper 자동 설치 준비 중...',
-                        });
-                        try {
-                          await window.flowcut.installWhisper();
-                          await refreshDiagnostics();
-                          setToast('whisper-cli 및 모델 자동 설치 완료!');
-                        } catch (err) {
-                          setToast(err instanceof Error ? err.message : String(err));
-                        }
+                        await installWhisper();
+                        const latest = useAppStore.getState().whisperInstallProgress;
+                        if (latest?.message) setToast(latest.message);
                       }}
                       className={`px-3 py-1.5 rounded-lg disabled:opacity-50 text-xs font-semibold flex items-center gap-1 cursor-pointer shrink-0 transition ${
                         isWhisperInstalled
@@ -1053,26 +1285,17 @@ export const SettingsModal: React.FC = () => {
                     <button
                       type="button"
                       disabled={Boolean(
-                        sa3InstallProgress &&
-                          ['checking', 'downloading_binary', 'extracting', 'downloading_model'].includes(
-                            sa3InstallProgress.phase,
-                          ),
+                        sa3Installing ||
+                          (sa3InstallProgress &&
+                            ['checking', 'downloading_binary', 'extracting', 'downloading_model'].includes(
+                              sa3InstallProgress.phase,
+                            )),
                       )}
                       onClick={async () => {
                         const targetVariant = settings.sa3Model ?? 'small-music';
-                        setSa3InstallProgress({
-                          phase: 'checking',
-                          percent: 1,
-                          message: 'SA3 자동 설치 준비 중...',
-                          variant: targetVariant,
-                        });
-                        try {
-                          await window.flowcut.installSa3({ variant: targetVariant });
-                          await refreshDiagnostics();
-                          setToast(`SA3 (${targetVariant}) 자동 설치 완료!`);
-                        } catch (err) {
-                          setToast(err instanceof Error ? err.message : String(err));
-                        }
+                        await installSa3(targetVariant);
+                        const latest = useAppStore.getState().sa3InstallProgress;
+                        if (latest?.message) setToast(latest.message);
                       }}
                       className={`px-3 py-1.5 rounded-lg disabled:opacity-50 text-xs font-semibold flex items-center gap-1 cursor-pointer shrink-0 transition ${
                         isSa3Installed

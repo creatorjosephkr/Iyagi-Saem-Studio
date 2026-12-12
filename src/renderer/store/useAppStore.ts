@@ -28,9 +28,11 @@ import type {
   ExportProgressEvent,
   FfmpegInstallProgressEvent,
   FlowJobEvent,
+  MuseCliInstallProgressEvent,
   ProjectData,
   ProjectSummary,
   Sa3InstallProgressEvent,
+  Sa3ModelVariant,
   SubtitlePresetId,
   SubtitleSegment,
   WhisperInstallProgressEvent,
@@ -106,9 +108,13 @@ interface AppState {
   exportProgress: ExportProgressEvent | null;
   uploadProgress: UploadProgressEvent | null;
   sa3InstallProgress: Sa3InstallProgressEvent | null;
+  sa3Installing: boolean;
   whisperInstallProgress: WhisperInstallProgressEvent | null;
+  whisperInstalling: boolean;
   ffmpegInstallProgress: FfmpegInstallProgressEvent | null;
   ffmpegInstalling: boolean;
+  museCliInstallProgress: MuseCliInstallProgressEvent | null;
+  museCliInstalling: boolean;
   artStylePreviews: Record<string, string>;
   toastMessage: string | null;
   toastId: number;
@@ -119,6 +125,13 @@ interface AppState {
   refreshDiagnostics: () => Promise<void>;
   installFfmpeg: () => Promise<void>;
   cancelFfmpegInstall: () => Promise<void>;
+  installMuseCli: () => Promise<void>;
+  cancelMuseCliInstall: () => Promise<void>;
+  installWhisper: () => Promise<void>;
+  cancelWhisperInstall: () => Promise<void>;
+  installSa3: (variant?: Sa3ModelVariant) => Promise<void>;
+  cancelSa3Install: () => Promise<void>;
+  autoInstallMissingDependencies: () => Promise<void>;
   refreshProjects: () => Promise<void>;
   createProject: (name: string, format: VideoFormat) => Promise<void>;
   openProject: (projectId: string) => Promise<void>;
@@ -213,6 +226,7 @@ interface AppState {
   setSa3InstallProgress: (ev: Sa3InstallProgressEvent | null) => void;
   setWhisperInstallProgress: (ev: WhisperInstallProgressEvent | null) => void;
   setFfmpegInstallProgress: (ev: FfmpegInstallProgressEvent | null) => void;
+  setMuseCliInstallProgress: (ev: MuseCliInstallProgressEvent | null) => void;
   setArtStylePreview: (styleId: string, filePath: string) => void;
   capturePlayheadAsThumbnailBg: () => Promise<boolean>;
 }
@@ -249,6 +263,7 @@ function scheduleSave(get: () => AppState) {
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let lastAutoUndoAt = 0;
 let clearArtStyleOnFirstOpen = true;
+let autoInstallRunning = false;
 const AUTO_UNDO_COALESCE_MS = 600;
 const MAX_UNDO_HISTORY = 50;
 
@@ -297,9 +312,13 @@ export const useAppStore = create<AppState>((set, get) => ({
   exportProgress: null,
   uploadProgress: null,
   sa3InstallProgress: null,
+  sa3Installing: false,
   whisperInstallProgress: null,
+  whisperInstalling: false,
   ffmpegInstallProgress: null,
   ffmpegInstalling: false,
+  museCliInstallProgress: null,
+  museCliInstalling: false,
   artStylePreviews: {},
   toastMessage: null,
   toastId: 0,
@@ -315,9 +334,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       ]);
       const needsSetup = !diagnostics.ffmpeg.found || !diagnostics.egoBrowser.found;
       set({ settings, projects, diagnostics, artStylePreviews, setupGuideOpen: needsSetup });
-      if (!diagnostics.ffmpeg.found) {
-        void get().installFfmpeg();
-      }
+      void get().autoInstallMissingDependencies();
     } finally {
       set({ initialized: true });
     }
@@ -351,6 +368,112 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   cancelFfmpegInstall: async () => {
     await window.flowcut.cancelFfmpegInstall();
+  },
+
+  installMuseCli: async () => {
+    if (get().museCliInstalling) return;
+    set({
+      museCliInstalling: true,
+      museCliInstallProgress: {
+        phase: 'checking',
+        percent: 2,
+        message: 'Muse CLI 설치를 준비하는 중...',
+      },
+    });
+    try {
+      await window.flowcut.installMuseCli();
+      const diagnostics = await window.flowcut.getDiagnostics();
+      set({ diagnostics });
+    } catch {
+      // Progress event already records failure/cancellation message
+    } finally {
+      set({ museCliInstalling: false });
+    }
+  },
+
+  cancelMuseCliInstall: async () => {
+    await window.flowcut.cancelMuseCliInstall();
+  },
+
+  installWhisper: async () => {
+    if (get().whisperInstalling) return;
+    set({
+      whisperInstalling: true,
+      whisperInstallProgress: {
+        phase: 'checking',
+        percent: 2,
+        message: 'Whisper 자동 설치를 준비하는 중...',
+      },
+    });
+    try {
+      await window.flowcut.installWhisper();
+      const diagnostics = await window.flowcut.getDiagnostics();
+      set({ diagnostics });
+    } catch {
+      // Progress event already records failure/cancellation message
+    } finally {
+      set({ whisperInstalling: false });
+    }
+  },
+
+  cancelWhisperInstall: async () => {
+    await window.flowcut.cancelWhisperInstall();
+  },
+
+  installSa3: async (variant?: Sa3ModelVariant) => {
+    if (get().sa3Installing) return;
+    const targetVariant = variant ?? get().settings?.sa3Model ?? 'small-music';
+    set({
+      sa3Installing: true,
+      sa3InstallProgress: {
+        phase: 'checking',
+        percent: 2,
+        message: 'SA3 자동 설치를 준비하는 중...',
+        variant: targetVariant,
+      },
+    });
+    try {
+      await window.flowcut.installSa3({ variant: targetVariant });
+      const diagnostics = await window.flowcut.getDiagnostics();
+      set({ diagnostics });
+    } catch {
+      // Progress event already records failure/cancellation message
+    } finally {
+      set({ sa3Installing: false });
+    }
+  },
+
+  cancelSa3Install: async () => {
+    await window.flowcut.cancelSa3Install();
+  },
+
+  autoInstallMissingDependencies: async () => {
+    if (autoInstallRunning) return;
+    const initial = get().diagnostics;
+    if (!initial) return;
+    autoInstallRunning = true;
+    try {
+      if (!initial.ffmpeg.found || !initial.ffprobe.found) {
+        await get().installFfmpeg();
+      }
+      const afterFfmpeg = get().diagnostics;
+      if (afterFfmpeg && !afterFfmpeg.museCli?.found) {
+        await get().installMuseCli();
+      }
+      const afterMuse = get().diagnostics;
+      if (afterMuse && (!afterMuse.whisperCli?.found || !afterMuse.whisperCli?.hasModel)) {
+        await get().installWhisper();
+      }
+      const afterWhisper = get().diagnostics;
+      if (
+        afterWhisper &&
+        (!afterWhisper.sa3Cli?.found || (afterWhisper.sa3Cli.installedModels?.length ?? 0) === 0)
+      ) {
+        await get().installSa3();
+      }
+    } finally {
+      autoInstallRunning = false;
+    }
   },
 
   refreshProjects: async () => {
@@ -2001,6 +2124,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   setSa3InstallProgress: (ev) => set({ sa3InstallProgress: ev }),
   setWhisperInstallProgress: (ev) => set({ whisperInstallProgress: ev }),
   setFfmpegInstallProgress: (ev) => set({ ffmpegInstallProgress: ev }),
+  setMuseCliInstallProgress: (ev) => set({ museCliInstallProgress: ev }),
   setArtStylePreview: (styleId, filePath) =>
     set((s) => ({
       artStylePreviews: { ...s.artStylePreviews, [styleId]: filePath },

@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import type { MuseCliInstallProgressEvent } from '../../shared/types';
 
 const execFileAsync = promisify(execFile);
 
@@ -280,6 +281,316 @@ export async function saveMuseCliCookiesManual(cookieInput: string): Promise<{
   await fs.writeFile(cookiesPath, `${normalized}\n`, { encoding: 'utf8', mode: 0o600 });
   await fs.chmod(cookiesPath, 0o600).catch(() => {});
   return { ok: true, message: 'Muse CLI 쿠키를 저장했습니다.' };
+}
+
+function buildEnrichedEnv(): NodeJS.ProcessEnv {
+  const isWin = process.platform === 'win32';
+  const sep = isWin ? ';' : ':';
+  const extraDirs = isWin
+    ? [
+        path.join(os.homedir(), '.local', 'bin'),
+        path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'uv'),
+      ]
+    : [
+        path.join(os.homedir(), '.local', 'bin'),
+        '/opt/homebrew/bin',
+        '/usr/local/bin',
+        '/usr/bin',
+        '/bin',
+      ];
+  const currentPath = process.env.PATH || '';
+  const merged = [...extraDirs, ...currentPath.split(sep).filter(Boolean)];
+  const unique = Array.from(new Set(merged));
+  return {
+    ...process.env,
+    PATH: unique.join(sep),
+    MUSE_NO_UPDATE_CHECK: '1',
+  };
+}
+
+export async function resolveUvPath(): Promise<string | null> {
+  const isWin = process.platform === 'win32';
+  const candidates = isWin
+    ? [
+        path.join(os.homedir(), '.local', 'bin', 'uv.exe'),
+        path.join(
+          process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'),
+          'uv',
+          'uv.exe',
+        ),
+        path.join(
+          process.env.USERPROFILE || os.homedir(),
+          '.cargo',
+          'bin',
+          'uv.exe',
+        ),
+      ]
+    : [
+        path.join(os.homedir(), '.local', 'bin', 'uv'),
+        '/opt/homebrew/bin/uv',
+        '/usr/local/bin/uv',
+        path.join(os.homedir(), '.cargo', 'bin', 'uv'),
+      ];
+
+  for (const c of candidates) {
+    if (fsSync.existsSync(c)) return c;
+  }
+
+  try {
+    const whichCmd = isWin ? 'where' : 'which';
+    const { stdout } = await execFileAsync(whichCmd, ['uv'], {
+      timeout: 5000,
+      env: buildEnrichedEnv(),
+    });
+    const first = stdout.split(/\r?\n/).find((l) => l.trim().length > 0);
+    if (first && fsSync.existsSync(first.trim())) return first.trim();
+  } catch {
+    // Not on PATH
+  }
+  return null;
+}
+
+function runCommandWithSignal(
+  cmd: string,
+  args: string[],
+  options: { env?: NodeJS.ProcessEnv; signal?: AbortSignal; timeoutMs?: number } = {},
+): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    if (options.signal?.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+
+    const child = spawn(cmd, args, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: options.env ?? buildEnrichedEnv(),
+      windowsHide: true,
+    });
+
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+
+    const cleanup = () => {
+      if (timer) clearTimeout(timer);
+      if (options.signal) {
+        options.signal.removeEventListener('abort', onAbort);
+      }
+    };
+
+    const onAbort = () => {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        try {
+          child.kill('SIGTERM');
+        } catch {
+          // ignore
+        }
+        reject(new DOMException('Aborted', 'AbortError'));
+      }
+    };
+
+    if (options.signal) {
+      options.signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    const timer = options.timeoutMs
+      ? setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            cleanup();
+            try {
+              child.kill('SIGTERM');
+            } catch {
+              // ignore
+            }
+            reject(new Error(`명령 실행 시간이 초과되었습니다 (${Math.round(options.timeoutMs! / 1000)}초).`));
+          }
+        }, options.timeoutMs)
+      : null;
+
+    child.stdout?.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString('utf8');
+    });
+    child.stderr?.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString('utf8');
+    });
+
+    child.on('error', (err) => {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        reject(err);
+      }
+    });
+
+    child.on('close', (code) => {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        resolve({ exitCode: code ?? 0, stdout, stderr });
+      }
+    });
+  });
+}
+
+/**
+ * Automatically installs `muse-cli` via `uv tool install --upgrade muse-cli`
+ * (installing `uv` first if missing).
+ */
+export async function installMuseCli(options: {
+  customPath?: string;
+  signal?: AbortSignal;
+  onProgress?: (ev: MuseCliInstallProgressEvent) => void;
+} = {}): Promise<{ binPath: string; version?: string }> {
+  const { customPath, signal, onProgress } = options;
+  const env = buildEnrichedEnv();
+
+  onProgress?.({
+    phase: 'checking',
+    percent: 5,
+    message: 'Muse CLI 및 uv 설치 상태 확인 중...',
+  });
+
+  try {
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+
+    let uvPath = await resolveUvPath();
+    if (!uvPath) {
+      onProgress?.({
+        phase: 'installing_uv',
+        percent: 20,
+        message: 'uv 패키지 매니저 설치 중...',
+      });
+
+      if (process.platform === 'win32') {
+        const res = await runCommandWithSignal(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-ExecutionPolicy',
+            'Bypass',
+            '-Command',
+            'irm https://astral.sh/uv/install.ps1 | iex',
+          ],
+          { env, signal, timeoutMs: 240_000 },
+        );
+        if (res.exitCode !== 0) {
+          throw new Error(res.stderr.trim() || res.stdout.trim() || 'uv 설치에 실패했습니다.');
+        }
+      } else {
+        const res = await runCommandWithSignal(
+          'sh',
+          ['-c', 'curl -fsSL https://astral.sh/uv/install.sh | sh'],
+          { env, signal, timeoutMs: 240_000 },
+        );
+        if (res.exitCode !== 0) {
+          throw new Error(res.stderr.trim() || res.stdout.trim() || 'uv 설치에 실패했습니다.');
+        }
+      }
+
+      uvPath = await resolveUvPath();
+      if (!uvPath) {
+        throw new Error('uv 설치 후 실행 파일을 찾지 못했습니다.');
+      }
+    }
+
+    onProgress?.({
+      phase: 'installing_cli',
+      percent: 55,
+      message: 'Muse CLI 설치 중... (uv tool install muse-cli)',
+    });
+
+    let installRes = await runCommandWithSignal(
+      uvPath,
+      ['tool', 'install', '--upgrade', 'muse-cli'],
+      { env, signal, timeoutMs: 300_000 },
+    );
+
+    if (installRes.exitCode !== 0) {
+      onProgress?.({
+        phase: 'installing_cli',
+        percent: 72,
+        message: 'GitHub 저장소에서 Muse CLI 설치 재시도 중...',
+      });
+      installRes = await runCommandWithSignal(
+        uvPath,
+        ['tool', 'install', '--upgrade', 'git+https://github.com/nikships/muse-cli.git'],
+        { env, signal, timeoutMs: 300_000 },
+      );
+      if (installRes.exitCode !== 0) {
+        throw new Error(
+          installRes.stderr.trim() || installRes.stdout.trim() || 'muse-cli 설치에 실패했습니다.',
+        );
+      }
+    }
+
+    onProgress?.({
+      phase: 'installing_cli',
+      percent: 90,
+      message: 'Muse CLI 실행 파일 확인 중...',
+    });
+
+    let binPath = await resolveMuseCliPath(customPath);
+    if (!binPath) {
+      try {
+        const dirRes = await runCommandWithSignal(uvPath, ['tool', 'dir', '--bin'], {
+          env,
+          signal,
+          timeoutMs: 10_000,
+        });
+        const binDir = dirRes.stdout.trim();
+        if (binDir) {
+          const candidate = path.join(
+            binDir,
+            process.platform === 'win32' ? 'muse-cli.exe' : 'muse-cli',
+          );
+          if (fsSync.existsSync(candidate)) {
+            binPath = candidate;
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    if (!binPath) {
+      throw new Error('Muse CLI 설치 후 실행 파일을 찾지 못했습니다.');
+    }
+
+    let version: string | undefined;
+    try {
+      const { stdout } = await execFileAsync(binPath, ['--version'], {
+        timeout: 8000,
+        env,
+      });
+      version = stdout.trim() || 'installed';
+    } catch {
+      version = 'installed';
+    }
+
+    onProgress?.({
+      phase: 'completed',
+      percent: 100,
+      message: `Muse CLI 설치 완료! (${version})`,
+    });
+
+    return { binPath, version };
+  } catch (err) {
+    const isAbort =
+      err instanceof Error && (err.name === 'AbortError' || err.message.includes('aborted'));
+    const msg = err instanceof Error ? err.message : String(err);
+    onProgress?.({
+      phase: isAbort ? 'cancelled' : 'failed',
+      percent: 0,
+      message: isAbort ? 'Muse CLI 설치가 취소되었습니다.' : `Muse CLI 설치 실패: ${msg}`,
+    });
+    throw err;
+  }
 }
 
 export class MuseCliService {

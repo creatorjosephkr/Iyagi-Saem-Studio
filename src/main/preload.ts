@@ -8,6 +8,7 @@ import type {
   FfmpegInstallProgressEvent,
   FlowJobEvent,
   ImageGenerationProvider,
+  MuseCliInstallProgressEvent,
   PlanProvider,
   ProjectData,
   ProjectSummary,
@@ -138,6 +139,8 @@ export interface FlowCutApi {
   cancelFfmpegInstall: () => Promise<void>;
   installWhisper: () => Promise<{ binPath: string; modelPath: string }>;
   cancelWhisperInstall: () => Promise<void>;
+  installMuseCli: () => Promise<{ binPath: string; version?: string }>;
+  cancelMuseCliInstall: () => Promise<void>;
 
   // Ego Browser + Google Flow
   openFlowWorkspace: (project: ProjectData) => Promise<number | null>;
@@ -298,6 +301,7 @@ export interface FlowCutApi {
   onSa3InstallProgress: (cb: (ev: Sa3InstallProgressEvent) => void) => () => void;
   onWhisperInstallProgress: (cb: (ev: WhisperInstallProgressEvent) => void) => () => void;
   onFfmpegInstallProgress: (cb: (ev: FfmpegInstallProgressEvent) => void) => () => void;
+  onMuseCliInstallProgress: (cb: (ev: MuseCliInstallProgressEvent) => void) => () => void;
   onOpenPrivacyPolicy: (cb: () => void) => () => void;
   onMenuAction: (
     cb: (action: 'new-project' | 'open-project' | 'save-project' | 'save-project-as' | 'export-video') => void,
@@ -349,6 +353,8 @@ const api: FlowCutApi = {
   cancelFfmpegInstall: () => ipcRenderer.invoke('ffmpeg:cancelInstall'),
   installWhisper: () => ipcRenderer.invoke('whisper:install'),
   cancelWhisperInstall: () => ipcRenderer.invoke('whisper:cancelInstall'),
+  installMuseCli: () => ipcRenderer.invoke('museCli:install'),
+  cancelMuseCliInstall: () => ipcRenderer.invoke('museCli:cancelInstall'),
 
   openFlowWorkspace: (project) => ipcRenderer.invoke('flow:openWorkspace', project),
   runFlowStage: (params) => ipcRenderer.invoke('flow:runStage', params),
@@ -411,6 +417,12 @@ const api: FlowCutApi = {
       cb(payload);
     ipcRenderer.on('ffmpeg:installProgress', handler);
     return () => ipcRenderer.removeListener('ffmpeg:installProgress', handler);
+  },
+  onMuseCliInstallProgress: (cb) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: MuseCliInstallProgressEvent) =>
+      cb(payload);
+    ipcRenderer.on('museCli:installProgress', handler);
+    return () => ipcRenderer.removeListener('museCli:installProgress', handler);
   },
   onOpenPrivacyPolicy: (cb) => {
     const handler = () => cb();

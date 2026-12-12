@@ -27,11 +27,15 @@ export const SetupGuideModal: React.FC = () => {
     diagnostics,
     ffmpegInstalling,
     ffmpegInstallProgress,
+    museCliInstalling,
+    museCliInstallProgress,
     setSetupGuideOpen,
     setSettingsOpen,
     refreshDiagnostics,
     installFfmpeg,
     cancelFfmpegInstall,
+    installMuseCli,
+    cancelMuseCliInstall,
   } = useAppStore();
 
   const { dragProps, isDragging } = useDraggableModal(setupGuideOpen && !settingsOpen);
@@ -89,6 +93,26 @@ export const SetupGuideModal: React.FC = () => {
           : '앱 실행 시 FFmpeg가 자동으로 다운로드·설치됩니다. 필요하면 Windows 터미널에서 `winget install Gyan.FFmpeg` 로 설치하거나 환경 설정에서 경로를 지정할 수도 있습니다.',
       primaryDownload: null,
       links: [{ label: 'FFmpeg 공식 다운로드', url: 'https://ffmpeg.org/download.html' }],
+    },
+    {
+      id: 'muse-cli',
+      required: false,
+      ok: Boolean(diagnostics.museCli?.found),
+      icon: Sparkles,
+      iconColor: 'text-indigo-400',
+      title: 'Muse CLI (선택 · 고속 브라우저 없는 이미지/영상 생성)',
+      statusText: diagnostics.museCli?.found
+        ? `감지됨 (${diagnostics.museCli.version || '설치됨'})`
+        : museCliInstalling
+          ? `자동 설치 중... (${museCliInstallProgress?.percent ?? 0}%)`
+          : museCliInstallProgress?.phase === 'failed'
+            ? '자동 설치 실패 — 아래 버튼으로 다시 시도하세요'
+            : '미설치 — 앱 실행 시 자동 설치됩니다',
+      description: diagnostics.museCli?.found
+        ? 'Muse CLI가 준비되었습니다. 환경 설정에서 Muse AI 로그인 쿠키를 연동해 바로 사용할 수 있습니다.'
+        : '브라우저 없이 고속으로 Muse AI 이미지·영상을 생성할 수 있는 CLI 도구입니다. 앱 실행 시 자동으로 설치됩니다.',
+      primaryDownload: null,
+      links: [],
     },
     {
       id: 'gemini',
@@ -170,6 +194,7 @@ export const SetupGuideModal: React.FC = () => {
           {items.map((item) => {
             const Icon = item.icon;
             const isFfmpegCard = item.id === 'ffmpeg';
+            const isMuseCliCard = item.id === 'muse-cli';
             const cardStyle = item.required
               ? item.ok
                 ? 'bg-emerald-500/10 border-2 border-emerald-500/50'
@@ -214,7 +239,7 @@ export const SetupGuideModal: React.FC = () => {
                       >
                         {item.ok ? (
                           <CheckCircle2 className="w-4 h-4 shrink-0" />
-                        ) : isFfmpegCard && ffmpegInstalling ? (
+                        ) : (isFfmpegCard && ffmpegInstalling) || (isMuseCliCard && museCliInstalling) ? (
                           <Loader2 className="w-4 h-4 shrink-0 animate-spin" />
                         ) : (
                           <AlertTriangle className="w-4 h-4 shrink-0" />
@@ -252,6 +277,29 @@ export const SetupGuideModal: React.FC = () => {
                         </div>
                       )}
 
+                      {isMuseCliCard && !item.ok && museCliInstallProgress && (
+                        <div className="pt-1 space-y-1.5">
+                          <div className="flex items-center justify-between text-xs text-zinc-200">
+                            <span className="truncate">{museCliInstallProgress.message}</span>
+                            {museCliInstalling && (
+                              <span className="font-semibold shrink-0 ml-2">
+                                {museCliInstallProgress.percent}%
+                              </span>
+                            )}
+                          </div>
+                          {museCliInstalling && (
+                            <div className="w-full h-2 rounded-full bg-zinc-800 overflow-hidden">
+                              <div
+                                className="h-full bg-emerald-500 transition-all duration-200"
+                                style={{
+                                  width: `${Math.max(4, Math.min(100, museCliInstallProgress.percent))}%`,
+                                }}
+                              />
+                            </div>
+                          )}
+                        </div>
+                      )}
+
                       <div className="flex flex-nowrap items-center gap-2 pt-1.5 overflow-x-auto">
                         {item.primaryDownload && (
                           <button
@@ -281,6 +329,25 @@ export const SetupGuideModal: React.FC = () => {
                             >
                               <Download className="w-3.5 h-3.5" />
                               FFmpeg 자동 설치
+                            </button>
+                          )
+                        )}
+
+                        {isMuseCliCard && !item.ok && (
+                          museCliInstalling ? (
+                            <button
+                              onClick={() => void cancelMuseCliInstall()}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold text-zinc-200 cursor-pointer whitespace-nowrap shrink-0"
+                            >
+                              설치 취소
+                            </button>
+                          ) : (
+                            <button
+                              onClick={() => void installMuseCli()}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white cursor-pointer shadow-sm whitespace-nowrap shrink-0"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              Muse CLI 설치하기
                             </button>
                           )
                         )}

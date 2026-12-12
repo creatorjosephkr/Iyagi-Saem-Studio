@@ -63,6 +63,7 @@ export const App: React.FC = () => {
     setSa3InstallProgress,
     setWhisperInstallProgress,
     setFfmpegInstallProgress,
+    setMuseCliInstallProgress,
     setToast,
     undoTimeline,
     redoTimeline,
@@ -134,6 +135,9 @@ export const App: React.FC = () => {
     const unsubFfmpegInstall = window.flowcut.onFfmpegInstallProgress((ev) =>
       setFfmpegInstallProgress(ev),
     );
+    const unsubMuseCliInstall = window.flowcut.onMuseCliInstallProgress((ev) =>
+      setMuseCliInstallProgress(ev),
+    );
     const unsubPrivacyPolicy = window.flowcut.onOpenPrivacyPolicy(() => setPrivacyOpen(true));
     const unsubMenuAction = window.flowcut.onMenuAction((action) => {
       const state = useAppStore.getState();
@@ -175,6 +179,7 @@ export const App: React.FC = () => {
       unsubSa3Install();
       unsubWhisperInstall();
       unsubFfmpegInstall();
+      unsubMuseCliInstall();
       unsubPrivacyPolicy();
       unsubMenuAction();
     };
@@ -186,6 +191,7 @@ export const App: React.FC = () => {
     setSa3InstallProgress,
     setWhisperInstallProgress,
     setFfmpegInstallProgress,
+    setMuseCliInstallProgress,
   ]);
 
   useEffect(() => {

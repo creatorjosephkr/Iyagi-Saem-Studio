@@ -36,6 +36,7 @@ import {
   MuseCliService,
   checkMuseCliStatus,
   exportMuseCliCookiesFromBrowser,
+  installMuseCli,
   saveMuseCliCookiesManual,
 } from './services/museCliService';
 import {
@@ -111,9 +112,17 @@ const flowAdapter = new GoogleFlowAdapter();
 const webAiService = new WebAiBrowserService();
 const exportCoordinator = new VideoExportCoordinator();
 let activeSa3InstallAbort: AbortController | null = null;
+let activeSa3InstallPromise: Promise<{
+  binPath: string;
+  modelsDir: string;
+  variant: Sa3ModelVariant;
+}> | null = null;
 let activeFfmpegInstallAbort: AbortController | null = null;
 let activeFfmpegInstallPromise: Promise<{ ffmpegPath: string; ffprobePath: string }> | null = null;
 let activeWhisperInstallAbort: AbortController | null = null;
+let activeWhisperInstallPromise: Promise<{ binPath: string; modelPath: string }> | null = null;
+let activeMuseCliInstallAbort: AbortController | null = null;
+let activeMuseCliInstallPromise: Promise<{ binPath: string; version?: string }> | null = null;
 
 function getManagedSa3RootDir(): string {
   return path.join(app.getPath('userData'), 'sa3');
@@ -704,26 +713,29 @@ function registerIpcHandlers(): void {
   ipcMain.handle(
     'sa3:install',
     async (_e, params?: { variant?: Sa3ModelVariant }) => {
+      if (activeSa3InstallPromise) {
+        return activeSa3InstallPromise;
+      }
       const settings = await settingsStore.getPublicSettings();
       const variant = params?.variant ?? settings.sa3Model ?? 'small-music';
-      if (activeSa3InstallAbort) {
-        activeSa3InstallAbort.abort();
-      }
       const controller = new AbortController();
       activeSa3InstallAbort = controller;
-      try {
-        return await installSa3RuntimeAndModel({
-          managedRootDir: getManagedSa3RootDir(),
-          variant,
-          customSa3Path: settings.customSa3Path,
-          signal: controller.signal,
-          onProgress: (ev) => emitToRenderer('sa3:installProgress', ev),
-        });
-      } finally {
+      const promise = installSa3RuntimeAndModel({
+        managedRootDir: getManagedSa3RootDir(),
+        variant,
+        customSa3Path: settings.customSa3Path,
+        signal: controller.signal,
+        onProgress: (ev) => emitToRenderer('sa3:installProgress', ev),
+      }).finally(() => {
         if (activeSa3InstallAbort === controller) {
           activeSa3InstallAbort = null;
         }
-      }
+        if (activeSa3InstallPromise === promise) {
+          activeSa3InstallPromise = null;
+        }
+      });
+      activeSa3InstallPromise = promise;
+      return promise;
     },
   );
 
@@ -732,28 +744,71 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('whisper:install', async () => {
-    const settings = await settingsStore.getPublicSettings();
-    if (activeWhisperInstallAbort) {
-      activeWhisperInstallAbort.abort();
+    if (activeWhisperInstallPromise) {
+      return activeWhisperInstallPromise;
     }
+    const settings = await settingsStore.getPublicSettings();
     const controller = new AbortController();
     activeWhisperInstallAbort = controller;
-    try {
-      return await installWhisperLocally({
-        managedRootDir: getManagedWhisperRootDir(),
-        customWhisperPath: settings.customWhisperPath,
-        signal: controller.signal,
-        onProgress: (ev) => emitToRenderer('whisper:installProgress', ev),
+    const promise = installWhisperLocally({
+      managedRootDir: getManagedWhisperRootDir(),
+      customWhisperPath: settings.customWhisperPath,
+      signal: controller.signal,
+      onProgress: (ev) => emitToRenderer('whisper:installProgress', ev),
+    })
+      .catch((err) => {
+        const isAbort =
+          controller.signal.aborted ||
+          (err instanceof Error && (err.name === 'AbortError' || err.message.includes('취소')));
+        const msg = err instanceof Error ? err.message : String(err);
+        emitToRenderer('whisper:installProgress', {
+          phase: isAbort ? 'cancelled' : 'failed',
+          percent: 0,
+          message: isAbort ? 'Whisper 설치가 취소되었습니다.' : `Whisper 자동 설치 실패: ${msg}`,
+        });
+        throw err;
+      })
+      .finally(() => {
+        if (activeWhisperInstallAbort === controller) {
+          activeWhisperInstallAbort = null;
+        }
+        if (activeWhisperInstallPromise === promise) {
+          activeWhisperInstallPromise = null;
+        }
       });
-    } finally {
-      if (activeWhisperInstallAbort === controller) {
-        activeWhisperInstallAbort = null;
-      }
-    }
+    activeWhisperInstallPromise = promise;
+    return promise;
   });
 
   ipcMain.handle('whisper:cancelInstall', () => {
     activeWhisperInstallAbort?.abort();
+  });
+
+  ipcMain.handle('museCli:install', async () => {
+    if (activeMuseCliInstallPromise) {
+      return activeMuseCliInstallPromise;
+    }
+    const settings = await settingsStore.getPublicSettings();
+    const controller = new AbortController();
+    activeMuseCliInstallAbort = controller;
+    const promise = installMuseCli({
+      customPath: settings.customMuseCliPath,
+      signal: controller.signal,
+      onProgress: (ev) => emitToRenderer('museCli:installProgress', ev),
+    }).finally(() => {
+      if (activeMuseCliInstallAbort === controller) {
+        activeMuseCliInstallAbort = null;
+      }
+      if (activeMuseCliInstallPromise === promise) {
+        activeMuseCliInstallPromise = null;
+      }
+    });
+    activeMuseCliInstallPromise = promise;
+    return promise;
+  });
+
+  ipcMain.handle('museCli:cancelInstall', () => {
+    activeMuseCliInstallAbort?.abort();
   });
 
   ipcMain.handle('ffmpeg:install', async () => {

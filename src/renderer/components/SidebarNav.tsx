@@ -24,6 +24,14 @@ export const SidebarNav: React.FC = () => {
     setSettingsOpen,
     settings,
     diagnostics,
+    ffmpegInstalling,
+    ffmpegInstallProgress,
+    museCliInstalling,
+    museCliInstallProgress,
+    whisperInstalling,
+    whisperInstallProgress,
+    sa3Installing,
+    sa3InstallProgress,
   } = useAppStore();
 
   const [newOpen, setNewOpen] = useState(false);
@@ -355,8 +363,8 @@ export const SidebarNav: React.FC = () => {
       </div>
 
       <div className="p-3 border-t border-zinc-800 space-y-2 bg-zinc-950/50">
-        <div className="text-xs space-y-1 text-zinc-400">
-          <div className="flex items-center justify-between">
+        <div className="text-[11px] leading-tight space-y-1 text-zinc-400">
+          <div className="flex items-center justify-between gap-2">
             <span>AI 모드</span>
             <span className="text-sky-300 font-medium">
               {settings?.planProvider === 'gemini-api' && settings?.imageProvider === 'gemini-api'
@@ -364,22 +372,96 @@ export const SidebarNav: React.FC = () => {
                 : '무료 웹 체험'}
             </span>
           </div>
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <span>Gemini API (선택)</span>
             <span className={settings?.hasGeminiApiKey ? 'text-emerald-400' : 'text-zinc-400'}>
               {settings?.hasGeminiApiKey ? '연결됨' : '미설정'}
             </span>
           </div>
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <span>Ego Browser</span>
             <span className={diagnostics?.egoBrowser.found ? 'text-emerald-400' : 'text-red-400'}>
               {diagnostics?.egoBrowser.found ? '준비됨' : '미감지'}
             </span>
           </div>
-          <div className="flex items-center justify-between">
-            <span>FFmpeg ({diagnostics?.ffmpeg.hwEncoder})</span>
-            <span className={diagnostics?.ffmpeg.found ? 'text-emerald-400' : 'text-red-400'}>
-              {diagnostics?.ffmpeg.found ? '준비됨' : '미감지'}
+          <div className="flex items-center justify-between gap-2">
+            <span className="truncate">FFmpeg ({diagnostics?.ffmpeg.hwEncoder})</span>
+            <span
+              className={
+                diagnostics?.ffmpeg.found && diagnostics?.ffprobe.found
+                  ? 'text-emerald-400 shrink-0'
+                  : ffmpegInstalling
+                    ? 'text-amber-300 shrink-0'
+                    : 'text-red-400 shrink-0'
+              }
+            >
+              {diagnostics?.ffmpeg.found && diagnostics?.ffprobe.found
+                ? '준비됨'
+                : ffmpegInstalling
+                  ? `설치 중 (${ffmpegInstallProgress?.percent ?? 0}%)`
+                  : '미감지'}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span>Muse CLI</span>
+            <span
+              className={
+                diagnostics?.museCli?.found
+                  ? diagnostics.museCli.hasCookies
+                    ? 'text-emerald-400'
+                    : 'text-amber-300'
+                  : museCliInstalling
+                    ? 'text-amber-300'
+                    : 'text-zinc-400'
+              }
+            >
+              {diagnostics?.museCli?.found
+                ? diagnostics.museCli.hasCookies
+                  ? '준비됨'
+                  : '설치됨 (쿠키 필요)'
+                : museCliInstalling
+                  ? `설치 중 (${museCliInstallProgress?.percent ?? 0}%)`
+                  : '미설치'}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span>Whisper CLI</span>
+            <span
+              className={
+                diagnostics?.whisperCli?.found && diagnostics?.whisperCli?.hasModel
+                  ? 'text-emerald-400'
+                  : whisperInstalling
+                    ? 'text-amber-300'
+                    : 'text-zinc-400'
+              }
+            >
+              {diagnostics?.whisperCli?.found
+                ? diagnostics.whisperCli.hasModel
+                  ? '준비됨'
+                  : whisperInstalling
+                    ? `설치 중 (${whisperInstallProgress?.percent ?? 0}%)`
+                    : '모델 필요'
+                : whisperInstalling
+                  ? `설치 중 (${whisperInstallProgress?.percent ?? 0}%)`
+                  : '미설치'}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span>SA3 (BGM)</span>
+            <span
+              className={
+                diagnostics?.sa3Cli?.found && (diagnostics.sa3Cli.installedModels?.length ?? 0) > 0
+                  ? 'text-emerald-400'
+                  : sa3Installing
+                    ? 'text-amber-300'
+                    : 'text-zinc-400'
+              }
+            >
+              {diagnostics?.sa3Cli?.found && (diagnostics.sa3Cli.installedModels?.length ?? 0) > 0
+                ? '준비됨'
+                : sa3Installing
+                  ? `설치 중 (${sa3InstallProgress?.percent ?? 0}%)`
+                  : '미설치'}
             </span>
           </div>
         </div>
