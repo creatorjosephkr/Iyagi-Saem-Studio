@@ -1591,27 +1591,66 @@ function registerIpcHandlers(): void {
 
 app.setName('Iyagi Saem Studio');
 
-app.whenReady().then(async () => {
-  if (process.platform === 'darwin') {
-    const iconPath = resolveAppIconPath();
-    if (iconPath) {
-      app.dock?.setIcon(iconPath);
-    }
-  }
-  registerMediaProtocol();
-  registerIpcHandlers();
-  setupApplicationMenu();
-  await createMainWindow();
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+let isShowingDuplicateAlert = false;
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      void createMainWindow();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    const hasMainWindow = Boolean(mainWindow && !mainWindow.isDestroyed());
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) {
+        mainWindow.restore();
+      }
+      mainWindow.show();
+      mainWindow.focus();
+    }
+
+    if (isShowingDuplicateAlert) {
+      return;
+    }
+    isShowingDuplicateAlert = true;
+
+    const dialogOptions: Electron.MessageBoxOptions = {
+      type: 'info',
+      title: '이야기샘 스튜디오',
+      message: '이야기샘 스튜디오가 이미 실행 중입니다.',
+      detail: '이미 열려 있는 창을 사용해 주세요.',
+      buttons: ['확인'],
+    };
+
+    const dialogPromise = hasMainWindow && mainWindow
+      ? dialog.showMessageBox(mainWindow, dialogOptions)
+      : dialog.showMessageBox(dialogOptions);
+
+    void dialogPromise.finally(() => {
+      isShowingDuplicateAlert = false;
+    });
+  });
+
+  app.whenReady().then(async () => {
+    if (process.platform === 'darwin') {
+      const iconPath = resolveAppIconPath();
+      if (iconPath) {
+        app.dock?.setIcon(iconPath);
+      }
+    }
+    registerMediaProtocol();
+    registerIpcHandlers();
+    setupApplicationMenu();
+    await createMainWindow();
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        void createMainWindow();
+      }
+    });
+  });
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') {
+      app.quit();
     }
   });
-});
-
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
-    app.quit();
-  }
-});
+}
