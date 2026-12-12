@@ -1133,6 +1133,7 @@ export interface ThumbnailFontPreset {
   category?: string;
   fontFamily: string;
   fontWeight?: number;
+  fontWeightRange?: string;
   googleFontsFamily?: string;
   localFontUrl?: string;
   license: string;
@@ -1146,6 +1147,16 @@ export const THUMBNAIL_FONT_PRESETS: ThumbnailFontPreset[] = [
     fontFamily: '"Noto Sans KR", sans-serif',
     fontWeight: 900,
     googleFontsFamily: 'Noto+Sans+KR:wght@700;900',
+    license: 'SIL OFL 1.1',
+  },
+  {
+    id: 'source-han-sans-kr',
+    label: '본고딕 (Source Han Sans KR)',
+    category: '기본 내장 폰트 (Adobe)',
+    fontFamily: '"Source Han Sans KR", sans-serif',
+    fontWeight: 700,
+    fontWeightRange: '250 900',
+    localFontUrl: './fonts/SourceHanSansKR-VF.ttf.woff2',
     license: 'SIL OFL 1.1',
   },
   {

@@ -37,7 +37,7 @@ export function ensureFreeFontsLoaded(): Promise<void> {
               const primaryName = p.fontFamily.split(',')[0].replace(/["']/g, '').trim();
               if (!primaryName || !p.localFontUrl) return;
               const face = new FontFace(primaryName, `url("${encodeURI(p.localFontUrl)}")`, {
-                weight: p.fontWeight ? String(p.fontWeight) : 'normal',
+                weight: p.fontWeightRange ?? (p.fontWeight ? String(p.fontWeight) : 'normal'),
               });
               const loaded = await face.load();
               document.fonts.add(loaded);
