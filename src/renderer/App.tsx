@@ -61,6 +61,7 @@ export const App: React.FC = () => {
     setExportProgress,
     setUploadProgress,
     setSa3InstallProgress,
+    setWhisperInstallProgress,
     setFfmpegInstallProgress,
     setToast,
     undoTimeline,
@@ -127,6 +128,9 @@ export const App: React.FC = () => {
     const unsubExport = window.flowcut.onExportProgress((ev) => setExportProgress(ev));
     const unsubUpload = window.flowcut.onUploadProgress((ev) => setUploadProgress(ev));
     const unsubSa3Install = window.flowcut.onSa3InstallProgress((ev) => setSa3InstallProgress(ev));
+    const unsubWhisperInstall = window.flowcut.onWhisperInstallProgress((ev) =>
+      setWhisperInstallProgress(ev),
+    );
     const unsubFfmpegInstall = window.flowcut.onFfmpegInstallProgress((ev) =>
       setFfmpegInstallProgress(ev),
     );
@@ -169,6 +173,7 @@ export const App: React.FC = () => {
       unsubExport();
       unsubUpload();
       unsubSa3Install();
+      unsubWhisperInstall();
       unsubFfmpegInstall();
       unsubPrivacyPolicy();
       unsubMenuAction();
@@ -179,6 +184,7 @@ export const App: React.FC = () => {
     setExportProgress,
     setUploadProgress,
     setSa3InstallProgress,
+    setWhisperInstallProgress,
     setFfmpegInstallProgress,
   ]);
 

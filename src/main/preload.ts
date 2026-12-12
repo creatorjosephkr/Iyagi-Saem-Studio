@@ -20,6 +20,7 @@ import type {
   VideoFormat,
   VideoGenerationProvider,
   WebAiProvider,
+  WhisperInstallProgressEvent,
   YouTubeUploadConfig,
 } from '../shared/types';
 import type { PlanGenerationInput, PromptTranslationInput } from './services/geminiService';
@@ -135,6 +136,8 @@ export interface FlowCutApi {
   }) => Promise<{ peaks: number[]; hasAudio: boolean }>;
   installFfmpeg: () => Promise<{ ffmpegPath: string; ffprobePath: string }>;
   cancelFfmpegInstall: () => Promise<void>;
+  installWhisper: () => Promise<{ binPath: string; modelPath: string }>;
+  cancelWhisperInstall: () => Promise<void>;
 
   // Ego Browser + Google Flow
   openFlowWorkspace: (project: ProjectData) => Promise<number | null>;
@@ -188,6 +191,8 @@ export interface FlowCutApi {
     provider?: WebAiProvider;
     pausedForUser: boolean;
     flowProjectUrl?: string;
+    museChatUrl?: string;
+    museCliThreadId?: string;
     errorCode?: 'flow_activity_blocked';
     errorMessage?: string;
   }>;
@@ -205,6 +210,7 @@ export interface FlowCutApi {
     durationSec?: number;
     taskSpaceId?: number;
     flowProjectUrl?: string;
+    museChatUrl?: string;
   }>;
   extractBridgeFrames: (params: {
     projectId: string;
@@ -248,6 +254,8 @@ export interface FlowCutApi {
     status: 'ok' | 'needs_user_action' | 'failed';
     filePath?: string;
     taskSpaceId?: number;
+    museChatUrl?: string;
+    museCliThreadId?: string;
     message: string;
   }>;
   importStylePreview: (params: { styleId: string; sourcePath: string }) => Promise<string>;
@@ -260,8 +268,12 @@ export interface FlowCutApi {
     status: 'ok' | 'needs_user_action' | 'failed';
     filePath?: string;
     taskSpaceId?: number;
+    museChatUrl?: string;
+    museCliThreadId?: string;
     message: string;
   }>;
+  syncMuseCliCookies: () => Promise<{ ok: boolean; message: string }>;
+  saveMuseCliCookies: (cookieInput: string) => Promise<{ ok: boolean; message: string }>;
   cancelWebAi: () => Promise<void>;
 
   // Export MP4
@@ -284,6 +296,7 @@ export interface FlowCutApi {
   onExportProgress: (cb: (ev: ExportProgressEvent) => void) => () => void;
   onUploadProgress: (cb: (ev: UploadProgressEvent) => void) => () => void;
   onSa3InstallProgress: (cb: (ev: Sa3InstallProgressEvent) => void) => () => void;
+  onWhisperInstallProgress: (cb: (ev: WhisperInstallProgressEvent) => void) => () => void;
   onFfmpegInstallProgress: (cb: (ev: FfmpegInstallProgressEvent) => void) => () => void;
   onOpenPrivacyPolicy: (cb: () => void) => () => void;
   onMenuAction: (
@@ -334,6 +347,8 @@ const api: FlowCutApi = {
   getAudioWaveform: (params) => ipcRenderer.invoke('ffmpeg:getAudioWaveform', params),
   installFfmpeg: () => ipcRenderer.invoke('ffmpeg:install'),
   cancelFfmpegInstall: () => ipcRenderer.invoke('ffmpeg:cancelInstall'),
+  installWhisper: () => ipcRenderer.invoke('whisper:install'),
+  cancelWhisperInstall: () => ipcRenderer.invoke('whisper:cancelInstall'),
 
   openFlowWorkspace: (project) => ipcRenderer.invoke('flow:openWorkspace', project),
   runFlowStage: (params) => ipcRenderer.invoke('flow:runStage', params),
@@ -351,6 +366,8 @@ const api: FlowCutApi = {
   generateStylePreviewUnified: (params) => ipcRenderer.invoke('webai:generateStylePreview', params),
   importStylePreview: (params) => ipcRenderer.invoke('webai:importStylePreview', params),
   generateThumbnailBgUnified: (params) => ipcRenderer.invoke('webai:generateThumbnailBg', params),
+  syncMuseCliCookies: () => ipcRenderer.invoke('museCli:syncCookies'),
+  saveMuseCliCookies: (cookieInput) => ipcRenderer.invoke('museCli:saveCookies', cookieInput),
   cancelWebAi: () => ipcRenderer.invoke('webai:cancel'),
 
   exportVideo: (params) => ipcRenderer.invoke('export:start', params),
@@ -382,6 +399,12 @@ const api: FlowCutApi = {
       cb(payload);
     ipcRenderer.on('sa3:installProgress', handler);
     return () => ipcRenderer.removeListener('sa3:installProgress', handler);
+  },
+  onWhisperInstallProgress: (cb) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: WhisperInstallProgressEvent) =>
+      cb(payload);
+    ipcRenderer.on('whisper:installProgress', handler);
+    return () => ipcRenderer.removeListener('whisper:installProgress', handler);
   },
   onFfmpegInstallProgress: (cb) => {
     const handler = (_event: Electron.IpcRendererEvent, payload: FfmpegInstallProgressEvent) =>

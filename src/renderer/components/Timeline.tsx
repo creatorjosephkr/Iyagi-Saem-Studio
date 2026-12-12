@@ -1911,7 +1911,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                   <span className="truncate pointer-events-none">
                     {aiDisclosure.text || 'AI 활용 제작'}
                   </span>
-                  <span className="text-xs text-emerald-200/80 ml-1.5 shrink-0 pointer-events-none">
+                  <span className="text-xs text-emerald-200 opacity-80 ml-1.5 shrink-0 pointer-events-none">
                     {aiDisclosure.durationSec.toFixed(1)}s
                   </span>
                   <div
@@ -1940,7 +1940,8 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                     left: `${aiDisclosure.startSec * timelineZoom}px`,
                     width: `${Math.max(150, aiDisclosure.durationSec * timelineZoom)}px`,
                   }}
-                  className="absolute top-1 bottom-1 rounded px-2.5 text-xs border border-dashed border-emerald-700/60 bg-emerald-950/20 text-emerald-300/75 hover:border-emerald-400 hover:text-emerald-200 truncate text-left cursor-pointer"
+                  data-timeline-item-kind="ai-disclosure-placeholder"
+                  className="absolute top-1 bottom-1 rounded px-2.5 text-xs font-medium border border-dashed border-emerald-700/60 bg-emerald-950/20 text-emerald-300 hover:border-emerald-400 hover:text-emerald-200 truncate text-left cursor-pointer"
                   title="클릭하거나 왼쪽 'AI 표시 문구' 체크박스를 켜면 활성화됩니다"
                 >
                   체크 시 "{aiDisclosure.text || 'AI 활용 제작'}" ({aiDisclosure.startSec.toFixed(1)}~

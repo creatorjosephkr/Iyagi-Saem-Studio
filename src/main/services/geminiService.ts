@@ -9,6 +9,7 @@ import type {
   SubtitleSegment,
   SubtitleWord,
   VideoFormat,
+  VideoGenerationProvider,
 } from '../../shared/types';
 
 export interface PlanGenerationInput {
@@ -19,6 +20,56 @@ export interface PlanGenerationInput {
   artStyle: string;
   sceneCount?: number;
   additionalPrompt?: string;
+  videoProvider?: VideoGenerationProvider;
+}
+
+export interface VideoProviderPlanningGuide {
+  label: string;
+  minSec: number;
+  maxSec: number;
+  defaultSec: number;
+  note: string;
+}
+
+export function getVideoProviderPlanningGuide(
+  videoProvider?: VideoGenerationProvider,
+): VideoProviderPlanningGuide {
+  switch (videoProvider) {
+    case 'browser-muse':
+    case 'cli-muse':
+      return {
+        label: videoProvider === 'cli-muse' ? 'Muse CLI (Muse AI)' : 'Muse AI (브라우저)',
+        minSec: 5,
+        maxSec: 15,
+        defaultSec: 8,
+        note: '단일 영상 클립 5~10초 권장(최대 15초). 각 장면 durationSec을 5~10초(긴 장면은 최대 15초) 범위로 설계하고, 캐릭터/배경 일관성이 유지되는 자연스러운 동작 위주로 videoPrompt를 작성하세요.',
+      };
+    case 'gemini-api':
+      return {
+        label: 'Google Veo API',
+        minSec: 4,
+        maxSec: 8,
+        defaultSec: 6,
+        note: '단일 영상 클립 4~8초(4/6/8초 권장). 각 장면 durationSec을 4~8초 범위로 맞추세요.',
+      };
+    case 'ken-burns-local':
+      return {
+        label: '로컬 모션 변환 (Ken Burns)',
+        minSec: 3,
+        maxSec: 15,
+        defaultSec: 6,
+        note: '정지 이미지를 부드럽게 줌·팬하는 로컬 모션 방식이므로 3~15초 범위에서 자유롭게 배분할 수 있습니다.',
+      };
+    case 'browser-flow':
+    default:
+      return {
+        label: 'Google Flow (Veo)',
+        minSec: 5,
+        maxSec: 8,
+        defaultSec: 7,
+        note: '단일 영상 클립 최대 약 8초(5~8초 권장). 각 장면 durationSec을 5~8초 범위로 맞추고 Frames-to-Video에 적합한 카메라 모션으로 videoPrompt를 작성하세요.',
+      };
+  }
 }
 
 const PLAN_JSON_SCHEMA = {
@@ -136,10 +187,17 @@ export async function generateContentPlan(
 
   const client = new GoogleGenAI({ apiKey });
   const isShorts = params.format === 'shorts';
+  const videoGuide = getVideoProviderPlanningGuide(params.videoProvider);
   const hasExplicitSceneCount = typeof params.sceneCount === 'number' && params.sceneCount > 0;
   const suggestedScenes =
-    params.sceneCount ?? (isShorts ? Math.max(4, Math.min(8, Math.round(params.targetDurationSec / 6))) : 8);
-  const avgSceneSec = Math.max(3, Math.min(15, Math.round(params.targetDurationSec / suggestedScenes)));
+    params.sceneCount ??
+    (isShorts
+      ? Math.max(3, Math.min(8, Math.round(params.targetDurationSec / videoGuide.defaultSec)))
+      : Math.max(4, Math.min(12, Math.round(params.targetDurationSec / videoGuide.defaultSec))));
+  const avgSceneSec = Math.max(
+    videoGuide.minSec,
+    Math.min(videoGuide.maxSec, Math.round(params.targetDurationSec / suggestedScenes)),
+  );
 
   const systemInstruction = [
     'You are an expert Korean YouTube Producer and AI Film Director specializing in Google Flow (Imagen + Veo).',
@@ -162,8 +220,9 @@ ${additionalPromptText ? `추가 기획 요청 사항 (최우선 반영): ${addi
 원하는 장면 수: ${
     hasExplicitSceneCount
       ? `정확히 ${suggestedScenes}개 (장면당 평균 약 ${avgSceneSec}초, 합계 약 ${params.targetDurationSec}초가 되도록 각 장면의 durationSec 배분)`
-      : `${suggestedScenes}개 내외 (각 장면은 4~8초 분량)`
+      : `${suggestedScenes}개 내외 (각 장면은 ${videoGuide.minSec}~${videoGuide.maxSec}초 분량)`
   }
+사용할 영상 생성 도구: ${videoGuide.label} — ${videoGuide.note}
 톤앤매너: ${hasCustomTone ? params.tone.trim() : '자동 설정 (주제에 가장 잘 어울리는 톤앤매너를 직접 정해 tone 필드에 한국어로 작성하고 전체 대본·연출에 일관되게 반영하세요)'}
 화풍/비주얼 스타일: ${params.artStyle}
 

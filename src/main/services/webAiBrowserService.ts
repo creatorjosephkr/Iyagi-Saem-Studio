@@ -26,8 +26,10 @@ import {
   type PlanGenerationInput,
   generateImageWithGeminiApi,
   generateVideoWithGeminiApi,
+  getVideoProviderPlanningGuide,
   parsePlanJsonFromText,
 } from './geminiService';
+import { MuseCliService } from './museCliService';
 
 export const FLOW_ACTIVITY_BLOCK_MESSAGE =
   'Google Flow에서 연속 생성 시도로 인해 생성이 거부되었으나 안심하시고 잠시 후 다시 시도하여 보세요.';
@@ -40,6 +42,7 @@ export interface BrowserStepOutput {
   rawText?: string;
   useClipboard?: boolean;
   flowProjectUrl?: string;
+  museChatUrl?: string;
   browserExePath?: string;
   errorCode?: 'flow_activity_blocked';
 }
@@ -52,6 +55,8 @@ function getSpaceTitle(provider: WebAiProvider): string {
       return '이야기샘 스튜디오 — Gemini 웹';
     case 'google-flow':
       return '이야기샘 스튜디오 — Google Flow';
+    case 'muse-ai':
+      return '이야기샘 스튜디오 — Muse AI';
   }
 }
 
@@ -76,6 +81,8 @@ export function getProviderHostHints(provider: WebAiProvider): string[] {
       return ['gemini.google.com'];
     case 'google-flow':
       return ['flow.google.com', 'labs.google'];
+    case 'muse-ai':
+      return ['muse.ai'];
   }
 }
 
@@ -137,6 +144,9 @@ export function mapImageProviderToWeb(
   switch (provider) {
     case 'browser-flow':
       return 'google-flow';
+    case 'browser-muse':
+      return 'muse-ai';
+    case 'cli-muse':
     case 'gemini-api':
       return null;
   }
@@ -148,6 +158,9 @@ export function mapVideoProviderToWeb(
   switch (provider) {
     case 'browser-flow':
       return 'google-flow';
+    case 'browser-muse':
+      return 'muse-ai';
+    case 'cli-muse':
     case 'ken-burns-local':
     case 'gemini-api':
       return null;
@@ -156,10 +169,17 @@ export function mapVideoProviderToWeb(
 
 export function buildWebAiPlanPrompt(input: PlanGenerationInput): string {
   const isShorts = input.format === 'shorts';
+  const videoGuide = getVideoProviderPlanningGuide(input.videoProvider);
   const hasExplicitSceneCount = typeof input.sceneCount === 'number' && input.sceneCount > 0;
   const suggestedScenes =
-    input.sceneCount ?? (isShorts ? Math.max(3, Math.min(5, Math.round(input.targetDurationSec / 6))) : 6);
-  const avgSceneSec = Math.max(3, Math.min(15, Math.round(input.targetDurationSec / suggestedScenes)));
+    input.sceneCount ??
+    (isShorts
+      ? Math.max(3, Math.min(6, Math.round(input.targetDurationSec / videoGuide.defaultSec)))
+      : Math.max(4, Math.min(10, Math.round(input.targetDurationSec / videoGuide.defaultSec))));
+  const avgSceneSec = Math.max(
+    videoGuide.minSec,
+    Math.min(videoGuide.maxSec, Math.round(input.targetDurationSec / suggestedScenes)),
+  );
 
   const hasCustomTone = Boolean(input.tone?.trim());
   const additionalPromptText = input.additionalPrompt?.trim();
@@ -173,8 +193,9 @@ export function buildWebAiPlanPrompt(input: PlanGenerationInput): string {
     `- 전체 길이: 약 ${input.targetDurationSec}초 (${
       hasExplicitSceneCount
         ? `장면 정확히 ${suggestedScenes}개, 장면당 평균 약 ${avgSceneSec}초`
-        : `장면 ${suggestedScenes}개 내외, 장면당 4~7초`
+        : `장면 ${suggestedScenes}개 내외, 장면당 ${videoGuide.minSec}~${videoGuide.maxSec}초`
     })`,
+    `- 사용할 영상 생성 도구: ${videoGuide.label} (${videoGuide.note})`,
     `- 분위기(톤앤매너): ${
       hasCustomTone
         ? input.tone.trim()
@@ -201,11 +222,13 @@ export function buildWebAiPlanPrompt(input: PlanGenerationInput): string {
 
 export class WebAiBrowserService {
   private runner = new EgoBrowserRunner();
+  private museCli = new MuseCliService();
   private cancelled = false;
 
   cancel(): void {
     this.cancelled = true;
     this.runner.cancelActive();
+    this.museCli.cancel();
   }
 
   private buildGuardedScript(
@@ -378,6 +401,17 @@ ${body}
   const hasLoginBtn = /Sign in|로그인/i.test(text) && !hasPromptBox;
   const hasCaptcha = hasVisibleCaptchaChallenge();
   return { isAuthPage, hasLoginBtn, hasCaptcha, href };`
+          : provider === 'muse-ai'
+            ? `
+  ${captchaHelperSnippet}
+  const href = location.href;
+  const text = document.body?.innerText || "";
+  const isAuthPage = href.includes("/login") || href.includes("/signin") || href.includes("/auth") || href.includes("accounts.google.com");
+  const hasPromptBox = Boolean(document.querySelector('textarea[placeholder="메시지 보내기"], textarea[aria-label="메시지 보내기"], textarea'));
+  const hasChatLog = Boolean(document.querySelector('[role="log"]'));
+  const hasLoginBtn = /Sign in|Log in|로그인|Get started|시작하기/i.test(text) && !hasPromptBox && !hasChatLog;
+  const hasCaptcha = hasVisibleCaptchaChallenge();
+  return { isAuthPage, hasLoginBtn, hasCaptcha, href };`
           : `
   ${captchaHelperSnippet}
   const href = location.href;
@@ -405,7 +439,9 @@ ${body}
         ? 'Ego 브라우저에서 ChatGPT 무료 계정 로그인(또는 보안 확인)을 완료한 뒤 [완료 후 계속하기]를 눌러주세요.'
         : provider === 'gemini-web'
           ? 'Ego 브라우저에서 Google 계정 로그인을 완료해 Gemini 화면이 보이면 [완료 후 계속하기]를 눌러주세요.'
-          : 'Ego 브라우저에서 Google Flow 로그인(또는 보안 확인)을 완료한 뒤 [완료 후 계속하기]를 눌러주세요.';
+          : provider === 'muse-ai'
+            ? 'Ego 브라우저에서 Muse AI 로그인(또는 보안 확인)을 완료한 뒤 [완료 후 계속하기]를 눌러주세요.'
+            : 'Ego 브라우저에서 Google Flow 로그인(또는 보안 확인)을 완료한 뒤 [완료 후 계속하기]를 눌러주세요.';
 
     return `
 const currentUrl = await page.evaluate(() => location.href);
@@ -1153,6 +1189,14 @@ const downloadFlowVideoViaEditMenu = async (outputPath) => {
         '[contenteditable="true"]',
       ];
     }
+    if (provider === 'muse-ai') {
+      return [
+        'textarea[placeholder="메시지 보내기"]',
+        'textarea[aria-label="메시지 보내기"]',
+        'textarea',
+        '[role="textbox"]',
+      ];
+    }
     return (flowSelectors?.promptTextarea || 'textarea, [contenteditable="true"]')
       .split(',')
       .map((s) => s.trim())
@@ -1169,6 +1213,9 @@ const downloadFlowVideoViaEditMenu = async (outputPath) => {
     if (provider === 'gemini-web') {
       return 'button[aria-label*="Send"], button[aria-label*="보내기"], button[aria-label*="전송"], button.send-button';
     }
+    if (provider === 'muse-ai') {
+      return 'button[aria-label="보내기"], button[aria-label*="Send"], button[aria-label*="전송"], button[type="submit"]';
+    }
     return (
       flowSelectors?.generateButton ||
       'button[aria-label*="생성 시작"], button[aria-label*="Generate"], button[type="submit"]'
@@ -1184,6 +1231,9 @@ const downloadFlowVideoViaEditMenu = async (outputPath) => {
     }
     if (provider === 'gemini-web') {
       return 'button[aria-label*="Download"], button[aria-label*="다운로드"], button[data-test-id*="download"], a[download]';
+    }
+    if (provider === 'muse-ai') {
+      return 'button[aria-label*="다운로드"], button[aria-label*="Download"], a[download]';
     }
     return (
       flowSelectors?.downloadButton ||
@@ -2102,6 +2152,7 @@ emitResult({
     outputPath: string;
     spaceId?: number | null;
     flowProjectUrl?: string | null;
+    museChatUrl?: string | null;
     flowSelectors: FlowSelectorConfig;
     flowGenConfig?: Partial<FlowGenerationConfig>;
     customEgoPath?: string;
@@ -2121,6 +2172,7 @@ emitResult({
       outputPath,
       spaceId,
       flowProjectUrl,
+      museChatUrl,
       flowSelectors,
       flowGenConfig,
       customEgoPath,
@@ -2181,9 +2233,19 @@ emitResult({
       }
     }
 
-    const formattedPrompt =
-      provider === 'google-flow'
-        ? `${prompt} Aspect ratio ${aspectRatio}.`
+    const isFlow = provider === 'google-flow';
+    const isMuse = provider === 'muse-ai';
+    const hasRefs = existingRefs.length > 0;
+    const formattedPrompt = isFlow
+      ? `${prompt} Aspect ratio ${aspectRatio}.`
+      : isMuse
+        ? mode === 'image'
+          ? hasRefs
+            ? `Using the attached reference image(s), strictly preserve the exact same character face, hairstyle, outfit/clothing, accessories, colors, and art style (do NOT change the character's clothes or uniform), create a high-quality ${aspectRatio} image (no text, no watermarks): ${prompt}`
+            : `Create a high-quality ${aspectRatio} image (no text, no watermarks): ${prompt}`
+          : hasRefs
+            ? `Animate the attached reference image as the exact starting frame into a ${aspectRatio} video${flowGenConfig?.videoDurationSec ? ` (${flowGenConfig.videoDurationSec}s)` : ''} (strictly preserve the exact character, pose, background, colors, and art style from the attached image; no text, no watermarks): ${prompt}`
+            : `I want to create a ${aspectRatio} video${flowGenConfig?.videoDurationSec ? ` (${flowGenConfig.videoDurationSec}s)` : ''} (no text, no watermarks): ${prompt}`
         : mode === 'image'
           ? `Create a high-quality ${aspectRatio} image (no text, no watermarks): ${prompt}`
           : `Create a ${aspectRatio} short video clip: ${prompt}`;
@@ -2194,21 +2256,27 @@ emitResult({
     const submitSelectors = this.getSubmitButtonSelectors(provider, flowSelectors);
     const dlSelectors = this.getDownloadButtonSelectors(provider, flowSelectors);
 
-    const isFlow = provider === 'google-flow';
     const targetFlowProjectUrl =
       isFlow && stage !== 'style-preview' ? (flowProjectUrl || '').trim() : '';
     const requireNewFlowProject = isFlow && stage !== 'style-preview' && !targetFlowProjectUrl;
+    const targetMuseChatUrl =
+      isMuse && stage !== 'style-preview' ? (museChatUrl || '').trim() : '';
+    const requireNewMuseChat = isMuse && !targetMuseChatUrl;
     const freshMediaUrl =
       provider === 'google-flow' ? flowSelectors.url : WEB_AI_PROVIDERS[provider].url;
     const providerName = WEB_AI_PROVIDERS[provider].shortName;
     const responseSelector =
       provider === 'chatgpt'
         ? '[data-message-author-role="assistant"], article[data-testid*="conversation-turn"]'
-        : 'model-response, message-content, .model-response-text';
+        : provider === 'muse-ai'
+          ? '[role="log"] > div'
+          : 'model-response, message-content, .model-response-text';
     const stopSelector =
       provider === 'chatgpt'
         ? 'button[data-testid="stop-button"], button[aria-label*="Stop"]'
-        : 'button[aria-label*="Stop"], button[aria-label*="중지"]';
+        : provider === 'muse-ai'
+          ? 'button[aria-label*="중지"], button[aria-label*="Stop"], button[aria-label*="취소"], button[aria-label*="Cancel"]'
+          : 'button[aria-label*="Stop"], button[aria-label*="중지"]';
     const modeTabSel =
       mode === 'image' ? flowSelectors.imageModeTab : flowSelectors.videoModeTab;
 
@@ -2419,6 +2487,17 @@ const getResolvedFlowProjectUrl = async () => {
   if (!TRACK_FLOW_PROJECT_URL) return undefined;
   const u = await getNormalizedFlowProjectUrl();
   return u || undefined;
+};
+const TRACK_MUSE_CHAT_URL = ${isMuse && stage !== 'style-preview' ? 'true' : 'false'};
+const TARGET_MUSE_CHAT_URL = ${JSON.stringify(targetMuseChatUrl)};
+const REQUIRE_NEW_MUSE_CHAT = ${requireNewMuseChat ? 'true' : 'false'};
+const getResolvedMuseChatUrl = async () => {
+  if (!TRACK_MUSE_CHAT_URL) return undefined;
+  try {
+    const u = await page.evaluate(() => location.href.replace(/[?#].*$/, ""));
+    if (u.includes("/thread/") && !u.endsWith("/thread/new")) return u;
+  } catch {}
+  return TARGET_MUSE_CHAT_URL || undefined;
 };
 
 for (let attempt = 0; attempt < (${isFlow ? 1 : 2}); attempt++) {
@@ -3026,8 +3105,34 @@ if (!configuredViaPopover) {
     : ''
 }
 
+// Ensure Muse AI is in the right thread BEFORE uploading reference images so navigation never clears attachments
+if (${isMuse ? 'true' : 'false'}) {
+  const museCurUrl = await page.evaluate(() => location.href.replace(/[?#].*$/, "")).catch(() => "");
+  if (TARGET_MUSE_CHAT_URL) {
+    if (!museCurUrl.startsWith(TARGET_MUSE_CHAT_URL)) {
+      await page.goto(TARGET_MUSE_CHAT_URL, { timeout: 45000 }).catch(() => {});
+      await page.waitForLoadState("domcontentloaded").catch(() => {});
+      await page.waitForSelector('textarea[placeholder="메시지 보내기"], textarea', { timeout: 8000 }).catch(() => {});
+      await sleep(1500);
+    }
+  } else if (REQUIRE_NEW_MUSE_CHAT) {
+    const existingLogCount = await page.evaluate(() => {
+      const log = document.querySelector('[role="log"]');
+      return log ? log.querySelectorAll('[data-message-item="true"]').length : -1;
+    }).catch(() => -1);
+    if (!museCurUrl.endsWith("/thread/new") || existingLogCount !== 0) {
+      await page.goto("https://muse.ai/thread/new", { timeout: 45000 }).catch(() => {});
+      await page.waitForLoadState("domcontentloaded").catch(() => {});
+      await page.waitForSelector('textarea[placeholder="메시지 보내기"], textarea', { timeout: 8000 }).catch(() => {});
+      await sleep(1000);
+    }
+  }
+}
+
 // Optional reference / start & end frame upload
-const refFiles = ${JSON.stringify(existingRefs)};
+const refFiles = ${JSON.stringify(
+      isMuse && mode === 'video' && existingRefs.length > 0 ? [existingRefs[0]] : existingRefs,
+    )};
 const flowAttachItems = ${JSON.stringify(
       isFlow
         ? mode === 'video'
@@ -3059,6 +3164,23 @@ if (${isFlow ? 'flowAttachItems.length > 0' : 'refFiles.length > 0'}) {
       uploaded = true;
       break;
     } catch {}
+  }
+  ${
+    isMuse
+      ? `
+  if (!uploaded) {
+    try {
+      const chooserPromise = page.waitForFileChooser({ timeout: 5000 }).catch(() => null);
+      await page.click('button[aria-label="파일 첨부"]', { label: "open Muse file attachment", timeout: 3000 });
+      const chooser = await chooserPromise;
+      if (chooser) {
+        await chooser.setFiles(refFiles);
+        uploaded = true;
+      }
+    } catch {}
+  }
+  `
+      : ''
   }
   `
       : `
@@ -3241,53 +3363,123 @@ if (${isFlow ? 'flowAttachItems.length > 0' : 'refFiles.length > 0'}) {
   if (attachedSlots.length > 0) console.log("FLOW_ATTACHED_SLOTS:", JSON.stringify(attachedSlots));
   `
   }
-  if (uploaded) await sleep(800);
+  if (uploaded) await sleep(${isMuse ? 2000 : 800});
 }
 
 // Snapshot existing media & text responses before generating
-const collectMediaNodes = () => page.evaluate(({ isVideo, isFlowProvider }) => {
-  const isFlowVideoTile = (img) => {
-    const alt = (img.getAttribute("alt") || "").trim();
-    if (alt === "소재 이미지") return false;
-    if ((img.clientWidth || 0) < 80 || (img.clientHeight || 0) < 80) return false;
-    if (/동영상|video/i.test(alt)) return true;
-    let cur = img.parentElement;
-    for (let d = 0; d < 4 && cur; d++) {
-      if (/play_circle/i.test(cur.innerText || "")) return true;
-      cur = cur.parentElement;
-    }
-    return false;
-  };
-  const nodes = isFlowProvider && isVideo
-    ? [...document.querySelectorAll("video, video source, img")]
-    : [...document.querySelectorAll(isVideo ? "video, video source" : "img")];
-  return nodes
-    .map((el) => {
-      if (isFlowProvider && el.tagName === "IMG") {
-        const alt = (el.getAttribute("alt") || "").trim();
-        if (alt === "소재 이미지" || (el.clientWidth || 0) < 80 || (el.clientHeight || 0) < 80) {
-          return null;
-        }
-        if (isVideo && !isFlowVideoTile(el)) {
-          return null;
+const collectMediaNodes = ({ prevMsgIds = [], cutoffIndex = -1, forBaseline = false } = {}) =>
+  page.evaluate(({ isVideo, isFlowProvider, isMuseProvider, prevMsgIds, cutoffIndex, forBaseline }) => {
+    const isFlowVideoTile = (img) => {
+      const alt = (img.getAttribute("alt") || "").trim();
+      if (alt === "소재 이미지") return false;
+      if ((img.clientWidth || 0) < 80 || (img.clientHeight || 0) < 80) return false;
+      if (/동영상|video/i.test(alt)) return true;
+      let cur = img.parentElement;
+      for (let d = 0; d < 4 && cur; d++) {
+        if (/play_circle/i.test(cur.innerText || "")) return true;
+        cur = cur.parentElement;
+      }
+      return false;
+    };
+    const isMuseVideoTile = (img) => {
+      if ((img.clientWidth || 0) < 120 || (img.clientHeight || 0) < 120) return false;
+      const item = img.closest('[data-message-item="true"]') || img.parentElement?.parentElement;
+      const txt = (item?.innerText || "").trim();
+      return /동영상\\s*길이|video\\s*length|\\b\\d+:\\d{2}\\b/i.test(txt);
+    };
+    const chatLogRoot = isMuseProvider ? document.querySelector('[role="log"]') : null;
+    if (isMuseProvider && !chatLogRoot) return [];
+
+    if (isMuseProvider && !forBaseline) {
+      const allItems = [...chatLogRoot.querySelectorAll('[data-message-item="true"]')];
+      const targetItems = allItems.filter((item, idx) => {
+        if (cutoffIndex >= 0 && idx < cutoffIndex) return false;
+        if (item.getAttribute("data-message-role") !== "assistant") return false;
+        const msgId = item.getAttribute("data-message-id") || "";
+        if (msgId && prevMsgIds.includes(msgId)) return false;
+        if (item.querySelector('[aria-busy="true"]')) return false;
+        return true;
+      });
+      const collected = [];
+      for (const item of targetItems) {
+        const nodes = isVideo
+          ? [...item.querySelectorAll("video, video source, img")]
+          : [...item.querySelectorAll("img")];
+        for (const el of nodes) {
+          if (isVideo && el.tagName === "IMG" && !isMuseVideoTile(el)) continue;
+          const src = el.getAttribute("src") || el.currentSrc || "";
+          const w = el.naturalWidth || el.videoWidth || el.clientWidth || 0;
+          const h = el.naturalHeight || el.videoHeight || el.clientHeight || 0;
+          const ready = el.tagName !== "IMG" || (el.complete === true && el.naturalWidth > 0);
+          if (!src || !ready) continue;
+          if (src.startsWith("data:image/svg") || src.includes(".svg")) continue;
+          if (src.includes("lh3.googleusercontent.com/a/") || src.includes("gravatar.com")) continue;
+          if (w < 150 || h < 150) continue;
+          collected.push({ src, w, h, ready });
         }
       }
-      const src = el.getAttribute("src") || el.currentSrc || "";
-      const w = el.naturalWidth || el.videoWidth || el.clientWidth || 0;
-      const h = el.naturalHeight || el.videoHeight || el.clientHeight || 0;
-      const ready = el.tagName !== "IMG" || el.complete !== false;
-      return { src, w, h, ready };
-    })
-    .filter((x) => {
-      if (!x || !x.src || !x.ready) return false;
-      if (x.src.startsWith("data:image/svg") || x.src.includes(".svg")) return false;
-      if (x.src.includes("lh3.googleusercontent.com/a/")) return false;
-      if (x.src.includes("gravatar.com")) return false;
-      return x.w >= 200 && x.h >= 150;
-    });
-}, { isVideo: ${mode === 'video' ? 'true' : 'false'}, isFlowProvider: ${isFlow ? 'true' : 'false'} });
+      return collected;
+    }
 
-const beforeMediaSnapshot = (await collectMediaNodes()).map((m) => m.src);
+    const scopeRoot = chatLogRoot || document;
+    const nodes = (isFlowProvider || isMuseProvider) && isVideo
+      ? [...scopeRoot.querySelectorAll("video, video source, img")]
+      : [...scopeRoot.querySelectorAll(isVideo ? "video, video source" : "img")];
+    return nodes
+      .map((el) => {
+        if (isMuseProvider && chatLogRoot && !chatLogRoot.contains(el)) {
+          return null;
+        }
+        if (isMuseProvider && !forBaseline && isVideo && el.tagName === "IMG" && !isMuseVideoTile(el)) {
+          return null;
+        }
+        if (isFlowProvider && el.tagName === "IMG") {
+          const alt = (el.getAttribute("alt") || "").trim();
+          if (alt === "소재 이미지" || (el.clientWidth || 0) < 80 || (el.clientHeight || 0) < 80) {
+            return null;
+          }
+          if (isVideo && !isFlowVideoTile(el)) {
+            return null;
+          }
+        }
+        const src = el.getAttribute("src") || el.currentSrc || "";
+        const w = el.naturalWidth || el.videoWidth || el.clientWidth || 0;
+        const h = el.naturalHeight || el.videoHeight || el.clientHeight || 0;
+        const ready = forBaseline ? true : (el.tagName !== "IMG" || el.complete !== false);
+        return { src, w, h, ready };
+      })
+      .filter((x) => {
+        if (!x || !x.src || !x.ready) return false;
+        if (x.src.startsWith("data:image/svg") || x.src.includes(".svg")) return false;
+        if (x.src.includes("lh3.googleusercontent.com/a/")) return false;
+        if (x.src.includes("gravatar.com")) return false;
+        if (forBaseline) return true;
+        if (isMuseProvider) {
+          return x.w >= 150 && x.h >= 150;
+        }
+        return x.w >= 200 && x.h >= 150;
+      });
+  }, {
+    isVideo: ${mode === 'video' ? 'true' : 'false'},
+    isFlowProvider: ${isFlow ? 'true' : 'false'},
+    isMuseProvider: ${isMuse ? 'true' : 'false'},
+    prevMsgIds,
+    cutoffIndex,
+    forBaseline,
+  });
+
+const beforeMuseState = ${isMuse ? 'true' : 'false'}
+  ? await page.evaluate(() => {
+      const log = document.querySelector('[role="log"]');
+      const items = log ? [...log.querySelectorAll('[data-message-item="true"]')] : [];
+      return {
+        msgIds: items.map((el) => el.getAttribute("data-message-id") || "").filter(Boolean),
+        msgCount: items.length,
+      };
+    })
+  : { msgIds: [], msgCount: 0 };
+
+const beforeMediaSnapshot = (await collectMediaNodes({ forBaseline: true })).map((m) => m.src);
 const beforeRespCount = await page.evaluate((sel) => document.querySelectorAll(sel).length, ${JSON.stringify(responseSelector)});
 const countFlowActivityBlocks = () => page.evaluate(() => {
   const isVis = (el) => {
@@ -3305,6 +3497,13 @@ const countFlowActivityBlocks = () => page.evaluate(() => {
 });
 const beforeFlowBlockCount = ${isFlow ? 'true' : 'false'} ? await countFlowActivityBlocks() : 0;
 sawFlowActivityBlock = false;
+
+// Ensure Muse AI is on chat view before looking for prompt box
+if (${isMuse ? 'true' : 'false'} && !(await findAndTagVisiblePromptBox())) {
+  await page.goto(${JSON.stringify(freshMediaUrl)}, { timeout: 30000 }).catch(() => {});
+  await page.waitForLoadState("domcontentloaded").catch(() => {});
+  await sleep(1500);
+}
 
 // Fill visible prompt box cleanly
 let filled = false;
@@ -3337,7 +3536,11 @@ if (!filled) {
   emitResult({
     status: "needs_user_action",
     taskSpaceId: task.spaceId,
-    message: "프롬프트 입력창을 찾지 못했습니다. Flow 창에서 [새 프로젝트]를 눌러 프롬프트 화면을 연 뒤 직접 붙여넣어 생성하거나 [완료 후 계속하기]를 눌러주세요."
+    message: ${JSON.stringify(
+      isFlow
+        ? '프롬프트 입력창을 찾지 못했습니다. Flow 창에서 [새 프로젝트]를 눌러 프롬프트 화면을 연 뒤 직접 붙여넣어 생성하거나 [완료 후 계속하기]를 눌러주세요.'
+        : `${providerName} 프롬프트 입력창을 찾지 못했습니다. 브라우저에서 채팅 입력 화면을 연 뒤 [완료 후 계속하기]를 눌러주세요.`,
+    )}
   });
   return;
 }
@@ -3360,6 +3563,21 @@ if (!clickedSend) {
   await page.keyboard.press("Enter");
 }
 
+let submittedMuseCutoffIndex = beforeMuseState.msgCount;
+if (${isMuse ? 'true' : 'false'}) {
+  for (let w = 0; w < 20; w++) {
+    await sleep(400);
+    const curCount = await page.evaluate(() => {
+      const log = document.querySelector('[role="log"]');
+      return log ? log.querySelectorAll('[data-message-item="true"]').length : 0;
+    }).catch(() => 0);
+    if (curCount > beforeMuseState.msgCount) {
+      submittedMuseCutoffIndex = beforeMuseState.msgCount;
+      break;
+    }
+  }
+}
+
 await captureLivePreview();
 
 // Wait for new generated image or video
@@ -3378,19 +3596,42 @@ while (Date.now() - startTime < timeoutMs) {
   }
   await captureLivePreview();
   await sleep(1500);
-  const currentMedia = await collectMediaNodes();
+  const currentMedia = await collectMediaNodes({
+    prevMsgIds: beforeMuseState.msgIds,
+    cutoffIndex: submittedMuseCutoffIndex,
+  });
 
   const added = currentMedia.filter((m) => !beforeMediaSnapshot.includes(m.src));
   if (added.length > 0) {
     newMediaUrl = added[added.length - 1].src;
     await sleep(1500);
     if (!${isFlow ? 'true' : 'false'}) {
-      for (let w = 0; w < 10; w++) {
+      for (let w = 0; w < 15; w++) {
         const stillBusy = await page
-          .evaluate((stopSel) => Boolean(document.querySelector(stopSel)), ${JSON.stringify(stopSelector)})
+          .evaluate(({ stopSel, isMuseProvider, cutoffIndex }) => {
+            if (document.querySelector(stopSel)) return true;
+            if (isMuseProvider) {
+              const log = document.querySelector('[role="log"]');
+              if (log) {
+                const items = [...log.querySelectorAll('[data-message-item="true"]')].slice(cutoffIndex);
+                if (items.some((el) => el.querySelector('[aria-busy="true"]'))) return true;
+              }
+            }
+            return false;
+          }, { stopSel: ${JSON.stringify(stopSelector)}, isMuseProvider: ${isMuse ? 'true' : 'false'}, cutoffIndex: submittedMuseCutoffIndex })
           .catch(() => false);
         if (!stillBusy) break;
         await sleep(600);
+      }
+      if (${isMuse ? 'true' : 'false'}) {
+        const refreshedMedia = await collectMediaNodes({
+          prevMsgIds: beforeMuseState.msgIds,
+          cutoffIndex: submittedMuseCutoffIndex,
+        });
+        const refreshedAdded = refreshedMedia.filter((m) => !beforeMediaSnapshot.includes(m.src));
+        if (refreshedAdded.length > 0) {
+          newMediaUrl = refreshedAdded[refreshedAdded.length - 1].src;
+        }
       }
     }
     break;
@@ -3436,20 +3677,24 @@ if (!newMediaUrl) {
     return;
   }
   if (sawInlineError) {
+    const errMuseChatUrl = await getResolvedMuseChatUrl();
     await finishKeepPage();
     emitResult({
       status: "failed",
       taskSpaceId: activeSpaceId,
+      museChatUrl: errMuseChatUrl,
       message: ${JSON.stringify(`${providerName}에서 일시적 오류 또는 이미지 생성 제한 응답이 떴습니다. 잠시 후 다시 시도하거나 다른 무료 AI 서비스를 선택해 주세요.`)}
     });
     return;
   }
   const timeoutFlowProjectUrl = ${isFlow ? 'await getResolvedFlowProjectUrl()' : 'undefined'};
+  const timeoutMuseChatUrl = await getResolvedMuseChatUrl();
   await task.handOff();
   emitResult({
     status: "needs_user_action",
     taskSpaceId: task.spaceId,
     flowProjectUrl: timeoutFlowProjectUrl,
+    museChatUrl: timeoutMuseChatUrl,
     message: "생성이 오래 걸리거나 무료 한도 안내가 떴을 수 있습니다. 브라우저를 확인하고 이미지/영상이 완성되면 [브라우저에서 가져오기] 버튼을 눌러주세요."
   });
   return;
@@ -3499,28 +3744,79 @@ if (${isFlow && mode === 'video' ? 'true' : 'false'}) {
     await page.waitForLoadState("domcontentloaded").catch(() => {});
     await sleep(1000);
   }
+} else if (${isMuse && mode === 'video' ? 'true' : 'false'}) {
+  const existingVideoSrcs = await page.evaluate(() =>
+    [...document.querySelectorAll("video, video source")]
+      .map((v) => v.getAttribute("src") || v.currentSrc || "")
+      .filter(Boolean)
+  );
+  const thumbSel = await page.evaluate((targetSrc) => {
+    document.querySelectorAll("[data-flowcut-muse-vthumb]").forEach((el) => el.removeAttribute("data-flowcut-muse-vthumb"));
+    const log = document.querySelector('[role="log"]') || document;
+    const imgs = [...log.querySelectorAll("img")];
+    const match = imgs.find((el) => (el.getAttribute("src") || el.currentSrc || "") === targetSrc);
+    if (!match) return "";
+    match.setAttribute("data-flowcut-muse-vthumb", "1");
+    return '[data-flowcut-muse-vthumb="1"]';
+  }, newMediaUrl);
+
+  let modalVideoSrc = "";
+  if (thumbSel) {
+    await page.click(thumbSel, { label: "open Muse generated video", timeout: 4000 }).catch(() => {});
+    for (let w = 0; w < 20; w++) {
+      await sleep(500);
+      modalVideoSrc = await page.evaluate((prevSrcs) => {
+        const log = document.querySelector('[role="log"]');
+        const vids = [...document.querySelectorAll("video, video source")]
+          .map((v) => ({
+            src: v.getAttribute("src") || v.currentSrc || "",
+            w: v.videoWidth || v.clientWidth || 0,
+            h: v.videoHeight || v.clientHeight || 0,
+            inLog: log ? log.contains(v) : false,
+          }))
+          .filter((v) => v.src && (v.inLog || !prevSrcs.includes(v.src)) && v.w >= 150 && v.h >= 150);
+        vids.sort((a, b) => (b.w * b.h) - (a.w * a.h));
+        return vids[0]?.src || "";
+      }, existingVideoSrcs);
+      if (modalVideoSrc) break;
+    }
+  } else {
+    modalVideoSrc = newMediaUrl;
+  }
+
+  if (modalVideoSrc) {
+    ok = await downloadAssetToPath(modalVideoSrc, outputPath, false);
+  }
+  if (thumbSel) {
+    await page.keyboard.press("Escape").catch(() => {});
+    await sleep(300);
+  }
 } else {
   ok = await downloadAssetToPath(newMediaUrl, outputPath, ${isFlow || provider === 'gemini-web' ? 'true' : 'false'});
 }
 
 if (!ok) {
   const failFlowProjectUrl = ${isFlow ? 'await getResolvedFlowProjectUrl()' : 'undefined'};
+  const failMuseChatUrl = await getResolvedMuseChatUrl();
   await task.handOff();
   emitResult({
     status: "needs_user_action",
     taskSpaceId: task.spaceId,
     flowProjectUrl: failFlowProjectUrl,
+    museChatUrl: failMuseChatUrl,
     message: "생성된 이미지를 자동 저장하지 못했습니다. [브라우저에서 가져오기]를 다시 누르거나 직접 다운로드 후 [파일] 버튼으로 불러와 주세요."
   });
   return;
 }
 
 const completedFlowProjectUrl = ${isFlow ? 'await getResolvedFlowProjectUrl()' : 'undefined'};
+const completedMuseChatUrl = await getResolvedMuseChatUrl();
 await finishKeepPage();
 emitResult({
   status: "ok",
   taskSpaceId: activeSpaceId,
   flowProjectUrl: completedFlowProjectUrl,
+  museChatUrl: completedMuseChatUrl,
   savedPath: outputPath,
   message: "무료 웹 AI 생성 및 다운로드 완료!"
 });
@@ -3607,6 +3903,7 @@ emitResult({
     outputPath: string;
     spaceId?: number | null;
     flowProjectUrl?: string | null;
+    museChatUrl?: string | null;
     flowPickStep?: 'open' | 'confirm';
     flowSelectors: FlowSelectorConfig;
     customEgoPath?: string;
@@ -3619,6 +3916,7 @@ emitResult({
       outputPath,
       spaceId,
       flowProjectUrl,
+      museChatUrl,
       flowPickStep,
       flowSelectors,
       customEgoPath,
@@ -3628,7 +3926,9 @@ emitResult({
     await fs.mkdir(path.dirname(outputPath), { recursive: true });
     const dlSelectors = this.getDownloadButtonSelectors(provider, flowSelectors);
     const isFlow = provider === 'google-flow';
+    const isMuse = provider === 'muse-ai';
     const targetFlowProjectUrl = isFlow ? (flowProjectUrl || '').trim() : '';
+    const targetMuseChatUrl = isMuse ? (museChatUrl || '').trim() : '';
 
     const script = this.buildGuardedScript(
       provider,
@@ -3640,6 +3940,24 @@ ${this.buildDownloadHelpersSnippet(dlSelectors)}
 const TRACK_FLOW_URL = ${isFlow ? 'true' : 'false'};
 const TARGET_FLOW_URL = ${JSON.stringify(targetFlowProjectUrl)};
 const FLOW_BASE_URL = ${JSON.stringify(flowSelectors.url)};
+const TRACK_MUSE_URL = ${isMuse ? 'true' : 'false'};
+const TARGET_MUSE_URL = ${JSON.stringify(targetMuseChatUrl)};
+const getNormalizedMuseChatUrl = async () => {
+  if (!TRACK_MUSE_URL) return undefined;
+  try {
+    const u = await page.evaluate(() => location.href.replace(/[?#].*$/, ""));
+    if (u.includes("/thread/") && !u.endsWith("/thread/new")) return u;
+  } catch {}
+  return TARGET_MUSE_URL || undefined;
+};
+if (TRACK_MUSE_URL && TARGET_MUSE_URL) {
+  const curMuse = await page.evaluate(() => location.href.replace(/[?#].*$/, "")).catch(() => "");
+  if (!curMuse.startsWith(TARGET_MUSE_URL)) {
+    await page.goto(TARGET_MUSE_URL, { timeout: 45000 }).catch(() => {});
+    await page.waitForLoadState("domcontentloaded").catch(() => {});
+    await sleep(1200);
+  }
+}
 const getNormalizedFlowProjectUrl = async () => {
   if (!TRACK_FLOW_URL) return undefined;
   try {
@@ -3774,11 +4092,73 @@ if (${provider === 'google-flow' && mode === 'video' ? 'true' : 'false'}) {
     await page.waitForLoadState("domcontentloaded").catch(() => {});
     await sleep(800);
   }
+} else if (${provider === 'muse-ai' && mode === 'video' ? 'true' : 'false'}) {
+  const existingVideoSrcs = await page.evaluate(() =>
+    [...document.querySelectorAll("video, video source")]
+      .map((v) => v.getAttribute("src") || v.currentSrc || "")
+      .filter(Boolean)
+  );
+  const thumbSel = await page.evaluate(() => {
+    document.querySelectorAll("[data-flowcut-muse-vthumb]").forEach((el) => el.removeAttribute("data-flowcut-muse-vthumb"));
+    const log = document.querySelector('[role="log"]');
+    if (!log) return "";
+    const imgs = [...log.querySelectorAll('[data-message-item="true"][data-message-role="assistant"] img')].filter((img) => {
+      if ((img.clientWidth || 0) < 120 || (img.clientHeight || 0) < 120) return false;
+      const item = img.closest('[data-message-item="true"]') || img.parentElement?.parentElement;
+      const txt = (item?.innerText || "").trim();
+      return /동영상\\s*길이|video\\s*length|\\b\\d+:\\d{2}\\b/i.test(txt);
+    });
+    const last = imgs[imgs.length - 1];
+    if (!last) return "";
+    last.setAttribute("data-flowcut-muse-vthumb", "1");
+    return '[data-flowcut-muse-vthumb="1"]';
+  });
+  let modalVideoSrc = "";
+  if (thumbSel) {
+    await page.click(thumbSel, { label: "open Muse generated video", timeout: 4000 }).catch(() => {});
+    for (let w = 0; w < 20; w++) {
+      await sleep(500);
+      modalVideoSrc = await page.evaluate((prevSrcs) => {
+        const log = document.querySelector('[role="log"]');
+        const vids = [...document.querySelectorAll("video, video source")]
+          .map((v) => ({
+            src: v.getAttribute("src") || v.currentSrc || "",
+            w: v.videoWidth || v.clientWidth || 0,
+            h: v.videoHeight || v.clientHeight || 0,
+            inLog: log ? log.contains(v) : false,
+          }))
+          .filter((v) => v.src && (v.inLog || !prevSrcs.includes(v.src)) && v.w >= 150 && v.h >= 150);
+        vids.sort((a, b) => (b.w * b.h) - (a.w * a.h));
+        return vids[0]?.src || "";
+      }, existingVideoSrcs);
+      if (modalVideoSrc) break;
+    }
+  }
+  if (!modalVideoSrc) {
+    await finishKeepPage();
+    emitResult({
+      status: "failed",
+      taskSpaceId: activeSpaceId,
+      message: "열린 Muse AI 화면에서 가져올 영상을 찾지 못했습니다. 생성이 끝난 뒤 다시 눌러주세요."
+    });
+    return;
+  }
+  ok = await downloadAssetToPath(modalVideoSrc, ${JSON.stringify(outputPath)}, false);
+  await page.keyboard.press("Escape").catch(() => {});
 } else {
-  const pickResult = await page.evaluate(({ isVideo, isFlow }) => {
-    const nodes = [...document.querySelectorAll(isVideo ? "video, video source" : "img")];
+  const pickResult = await page.evaluate(({ isVideo, isFlow, isMuse }) => {
+    const chatLogRoot = isMuse ? document.querySelector('[role="log"]') : null;
+    const scopeRoot = isMuse
+      ? (chatLogRoot ? null : document)
+      : document;
+    const nodes = isMuse && chatLogRoot
+      ? [...chatLogRoot.querySelectorAll('[data-message-item="true"][data-message-role="assistant"]')].flatMap((item) =>
+          [...item.querySelectorAll(isVideo ? "video, video source" : "img")]
+        )
+      : [...(scopeRoot || document).querySelectorAll(isVideo ? "video, video source" : "img")];
     const candidates = nodes
       .map((el) => {
+        if (isMuse && chatLogRoot && !chatLogRoot.contains(el)) return null;
         const src = el.getAttribute("src") || el.currentSrc || "";
         const w = el.naturalWidth || el.videoWidth || el.clientWidth || 0;
         const h = el.naturalHeight || el.videoHeight || el.clientHeight || 0;
@@ -3786,10 +4166,11 @@ if (${provider === 'google-flow' && mode === 'video' ? 'true' : 'false'}) {
         return { src, w, h, ready };
       })
       .filter((x) => {
-        if (!x.src || !x.ready) return false;
+        if (!x || !x.src || !x.ready) return false;
         if (x.src.startsWith("data:image/svg") || x.src.includes(".svg")) return false;
         if (x.src.includes("lh3.googleusercontent.com/a/")) return false;
         if (x.src.includes("gravatar.com")) return false;
+        if (isMuse) return x.w >= 150 && x.h >= 150;
         return x.w >= 200 && x.h >= 150;
       });
     if (candidates.length === 0) return null;
@@ -3802,7 +4183,7 @@ if (${provider === 'google-flow' && mode === 'video' ? 'true' : 'false'}) {
       return pool[0];
     }
     return candidates[candidates.length - 1];
-  }, { isVideo: ${mode === 'video' ? 'true' : 'false'}, isFlow: ${provider === 'google-flow' ? 'true' : 'false'} });
+  }, { isVideo: ${mode === 'video' ? 'true' : 'false'}, isFlow: ${provider === 'google-flow' ? 'true' : 'false'}, isMuse: ${provider === 'muse-ai' ? 'true' : 'false'} });
 
   if (!pickResult) {
     await finishKeepPage();
@@ -3830,11 +4211,13 @@ if (!ok) {
 }
 
 const completedFlowProjectUrl = await getNormalizedFlowProjectUrl();
+const completedMuseChatUrl = await getNormalizedMuseChatUrl();
 await finishKeepPage();
 emitResult({
   status: "ok",
   taskSpaceId: activeSpaceId,
   flowProjectUrl: completedFlowProjectUrl,
+  museChatUrl: completedMuseChatUrl,
   savedPath: ${JSON.stringify(outputPath)},
   message: "브라우저의 최신 결과물을 프로젝트에 적용했습니다!"
 });
@@ -3876,6 +4259,7 @@ emitResult({
     flowGenConfig?: Partial<FlowGenerationConfig>;
     customEgoPath?: string;
     customFfmpegPath?: string;
+    customMuseCliPath?: string;
     resumeFromUser?: boolean;
     onResolveAssetPath: (
       subdir: 'assets/characters' | 'assets/scenes' | 'assets/clips',
@@ -3887,6 +4271,8 @@ emitResult({
     provider?: WebAiProvider;
     pausedForUser: boolean;
     flowProjectUrl?: string;
+    museChatUrl?: string;
+    museCliThreadId?: string;
     errorCode?: 'flow_activity_blocked';
     errorMessage?: string;
   }> {
@@ -3902,12 +4288,15 @@ emitResult({
       flowGenConfig,
       customEgoPath,
       customFfmpegPath,
+      customMuseCliPath,
       onEvent,
     } = options;
 
     const aspectRatio = project.format === 'shorts' ? '9:16' : '16:9';
     let resumeNext = Boolean(options.resumeFromUser);
     let currentFlowProjectUrl = project.flowProjectUrl;
+    let currentMuseChatUrl = project.museChatUrl;
+    let currentMuseCliThreadId = project.museCliThreadId;
 
     if (stage === 'characters' || stage === 'scenes') {
       const webProvider = mapImageProviderToWeb(imageProvider);
@@ -3931,6 +4320,54 @@ emitResult({
           );
 
           if (!webProvider) {
+            if (imageProvider === 'cli-muse') {
+              onEvent({
+                projectId: project.id,
+                stage: 'characters',
+                itemId: char.id,
+                status: 'running',
+                message: `${char.name} 이미지 생성 중 (Muse CLI)...`,
+              });
+              try {
+                const cliRes = await this.museCli.generateMedia({
+                  mode: 'image',
+                  prompt: char.visualPrompt,
+                  aspectRatio,
+                  outputPath: outPath,
+                  threadId: currentMuseCliThreadId,
+                  projectName: project.name,
+                  customPath: customMuseCliPath,
+                  onLog: (line) =>
+                    onEvent({
+                      projectId: project.id,
+                      stage: 'characters',
+                      itemId: char.id,
+                      status: 'log',
+                      message: line,
+                    }),
+                });
+                currentMuseCliThreadId = cliRes.threadId;
+                onEvent({
+                  projectId: project.id,
+                  stage: 'characters',
+                  itemId: char.id,
+                  status: 'completed',
+                  message: 'Muse CLI 이미지 생성 완료',
+                  assetPath: cliRes.savedPath,
+                  museCliThreadId: currentMuseCliThreadId,
+                });
+              } catch (err) {
+                onEvent({
+                  projectId: project.id,
+                  stage: 'characters',
+                  itemId: char.id,
+                  status: 'failed',
+                  message: err instanceof Error ? err.message : String(err),
+                  museCliThreadId: currentMuseCliThreadId,
+                });
+              }
+              continue;
+            }
             // Optional Paid Gemini API
             onEvent({
               projectId: project.id,
@@ -3978,6 +4415,7 @@ emitResult({
             outputPath: outPath,
             spaceId: currentSpaceId,
             flowProjectUrl: currentFlowProjectUrl,
+            museChatUrl: currentMuseChatUrl,
             flowSelectors,
             flowGenConfig,
             customEgoPath,
@@ -3987,6 +4425,7 @@ emitResult({
           resumeNext = false;
           if (res.taskSpaceId) currentSpaceId = res.taskSpaceId;
           if (res.flowProjectUrl) currentFlowProjectUrl = res.flowProjectUrl;
+          if (res.museChatUrl) currentMuseChatUrl = res.museChatUrl;
 
           if (res.status === 'needs_user_action') {
             onEvent({
@@ -3998,12 +4437,14 @@ emitResult({
               message: res.message,
               taskSpaceId: currentSpaceId,
               flowProjectUrl: currentFlowProjectUrl,
+              museChatUrl: currentMuseChatUrl,
             });
             return {
               taskSpaceId: currentSpaceId,
               provider: webProvider,
               pausedForUser: true,
               flowProjectUrl: currentFlowProjectUrl,
+              museChatUrl: currentMuseChatUrl,
             };
           }
           if (res.errorCode === 'flow_activity_blocked') {
@@ -4017,12 +4458,14 @@ emitResult({
               message: res.message,
               taskSpaceId: currentSpaceId,
               flowProjectUrl: currentFlowProjectUrl,
+              museChatUrl: currentMuseChatUrl,
             });
             return {
               taskSpaceId: currentSpaceId,
               provider: webProvider,
               pausedForUser: false,
               flowProjectUrl: currentFlowProjectUrl,
+              museChatUrl: currentMuseChatUrl,
               errorCode: 'flow_activity_blocked',
               errorMessage: res.message,
             };
@@ -4037,6 +4480,7 @@ emitResult({
             assetPath: res.savedPath,
             taskSpaceId: currentSpaceId,
             flowProjectUrl: currentFlowProjectUrl,
+            museChatUrl: currentMuseChatUrl,
           });
         }
         return {
@@ -4044,6 +4488,8 @@ emitResult({
           provider: webProvider ?? undefined,
           pausedForUser: false,
           flowProjectUrl: currentFlowProjectUrl,
+          museChatUrl: currentMuseChatUrl,
+          museCliThreadId: currentMuseCliThreadId,
         };
       }
 
@@ -4066,45 +4512,56 @@ emitResult({
           }),
         );
 
-        if (videoProvider === 'gemini-api') {
-        onEvent({
-          projectId: project.id,
-          stage: 'videos',
-          itemId: scene.id,
-          status: 'running',
-          message: `씬 ${scene.index} 영상 생성 중 (Google API)...`,
-        });
-        try {
-          await generateVideoWithGeminiApi(geminiApiKey || '', {
-            prompt: scene.videoPrompt || scene.imagePrompt || scene.title,
-            format: project.format,
-            outputPath: outPath,
-            durationSec: scene.durationSec,
-            resolution: flowGenConfig?.videoResolution ?? '720p',
-            referenceImagePath: scene.imagePath,
-          });
-          onEvent({
-            projectId: project.id,
-            stage: 'videos',
-            itemId: scene.id,
-            status: 'completed',
-            message: 'Google API 영상 생성 완료!',
-            assetPath: outPath,
-            durationSec: scene.durationSec,
-          });
-        } catch (err) {
-          onEvent({
-            projectId: project.id,
-            stage: 'videos',
-            itemId: scene.id,
-            status: 'failed',
-            message: err instanceof Error ? err.message : String(err),
-          });
-        }
-        continue;
-      }
-
-      if (!webProvider) {
+        if (!webProvider) {
+          if (imageProvider === 'cli-muse') {
+            onEvent({
+              projectId: project.id,
+              stage: 'scenes',
+              itemId: scene.id,
+              status: 'running',
+              message: `씬 ${scene.index} 이미지 생성 중 (Muse CLI)...`,
+            });
+            try {
+              const cliRes = await this.museCli.generateMedia({
+                mode: 'image',
+                prompt: scene.imagePrompt,
+                aspectRatio,
+                outputPath: outPath,
+                threadId: currentMuseCliThreadId,
+                projectName: project.name,
+                customPath: customMuseCliPath,
+                referenceFiles: refPaths,
+                onLog: (line) =>
+                  onEvent({
+                    projectId: project.id,
+                    stage: 'scenes',
+                    itemId: scene.id,
+                    status: 'log',
+                    message: line,
+                  }),
+              });
+              currentMuseCliThreadId = cliRes.threadId;
+              onEvent({
+                projectId: project.id,
+                stage: 'scenes',
+                itemId: scene.id,
+                status: 'completed',
+                message: 'Muse CLI 이미지 생성 완료',
+                assetPath: cliRes.savedPath,
+                museCliThreadId: currentMuseCliThreadId,
+              });
+            } catch (err) {
+              onEvent({
+                projectId: project.id,
+                stage: 'scenes',
+                itemId: scene.id,
+                status: 'failed',
+                message: err instanceof Error ? err.message : String(err),
+                museCliThreadId: currentMuseCliThreadId,
+              });
+            }
+            continue;
+          }
           onEvent({
             projectId: project.id,
             stage: 'scenes',
@@ -4151,6 +4608,7 @@ emitResult({
           outputPath: outPath,
           spaceId: currentSpaceId,
           flowProjectUrl: currentFlowProjectUrl,
+          museChatUrl: currentMuseChatUrl,
           flowSelectors,
           flowGenConfig,
           customEgoPath,
@@ -4160,6 +4618,7 @@ emitResult({
         resumeNext = false;
         if (res.taskSpaceId) currentSpaceId = res.taskSpaceId;
         if (res.flowProjectUrl) currentFlowProjectUrl = res.flowProjectUrl;
+        if (res.museChatUrl) currentMuseChatUrl = res.museChatUrl;
 
         if (res.status === 'needs_user_action') {
           onEvent({
@@ -4171,12 +4630,14 @@ emitResult({
             message: res.message,
             taskSpaceId: currentSpaceId,
             flowProjectUrl: currentFlowProjectUrl,
+            museChatUrl: currentMuseChatUrl,
           });
           return {
             taskSpaceId: currentSpaceId,
             provider: webProvider,
             pausedForUser: true,
             flowProjectUrl: currentFlowProjectUrl,
+            museChatUrl: currentMuseChatUrl,
           };
         }
         if (res.errorCode === 'flow_activity_blocked') {
@@ -4190,12 +4651,14 @@ emitResult({
             message: res.message,
             taskSpaceId: currentSpaceId,
             flowProjectUrl: currentFlowProjectUrl,
+            museChatUrl: currentMuseChatUrl,
           });
           return {
             taskSpaceId: currentSpaceId,
             provider: webProvider,
             pausedForUser: false,
             flowProjectUrl: currentFlowProjectUrl,
+            museChatUrl: currentMuseChatUrl,
             errorCode: 'flow_activity_blocked',
             errorMessage: res.message,
           };
@@ -4210,6 +4673,7 @@ emitResult({
           assetPath: res.savedPath,
           taskSpaceId: currentSpaceId,
           flowProjectUrl: currentFlowProjectUrl,
+          museChatUrl: currentMuseChatUrl,
         });
       }
       return {
@@ -4217,6 +4681,8 @@ emitResult({
         provider: webProvider ?? undefined,
         pausedForUser: false,
         flowProjectUrl: currentFlowProjectUrl,
+        museChatUrl: currentMuseChatUrl,
+        museCliThreadId: currentMuseCliThreadId,
       };
     }
 
@@ -4279,6 +4745,79 @@ emitResult({
       }
 
       if (!webProvider) {
+        if (videoProvider === 'cli-muse') {
+          onEvent({
+            projectId: project.id,
+            stage: 'videos',
+            itemId: scene.id,
+            status: 'running',
+            message: `씬 ${scene.index} 영상 생성 중 (Muse CLI)...`,
+          });
+          try {
+            const targetAutoDurationSec =
+              scene.ttsDurationSec && scene.ttsDurationSec > 0
+                ? Math.ceil(scene.ttsDurationSec + 0.3)
+                : scene.durationSec || 5;
+            const sceneVideoDurationSec =
+              flowGenConfig?.videoDurationSec && flowGenConfig.videoDurationSec > 0
+                ? flowGenConfig.videoDurationSec
+                : Math.max(3, Math.min(15, Math.round(targetAutoDurationSec)));
+            const charRefPaths = scene.characterIds
+              .map((cid) => project.plan.characters.find((c) => c.id === cid)?.assetPath)
+              .filter((p): p is string => Boolean(p));
+            const videoRefPaths = [
+              ...(scene.imagePath ? [scene.imagePath] : []),
+              ...charRefPaths,
+            ];
+            const cliRes = await this.museCli.generateMedia({
+              mode: 'video',
+              prompt: `${scene.videoPrompt}. Camera: ${scene.cameraMovement}.`,
+              aspectRatio,
+              durationSec: sceneVideoDurationSec,
+              outputPath: outPath,
+              threadId: currentMuseCliThreadId,
+              projectName: project.name,
+              customPath: customMuseCliPath,
+              referenceFiles: videoRefPaths,
+              onLog: (line) =>
+                onEvent({
+                  projectId: project.id,
+                  stage: 'videos',
+                  itemId: scene.id,
+                  status: 'log',
+                  message: line,
+                }),
+            });
+            currentMuseCliThreadId = cliRes.threadId;
+            let durationSec = scene.durationSec;
+            try {
+              const info = await probeMedia(cliRes.savedPath, customFfmpegPath);
+              if (info.durationSec > 0) durationSec = info.durationSec;
+            } catch {
+              // keep planned duration
+            }
+            onEvent({
+              projectId: project.id,
+              stage: 'videos',
+              itemId: scene.id,
+              status: 'completed',
+              message: 'Muse CLI 영상 생성 완료!',
+              assetPath: cliRes.savedPath,
+              durationSec,
+              museCliThreadId: currentMuseCliThreadId,
+            });
+          } catch (err) {
+            onEvent({
+              projectId: project.id,
+              stage: 'videos',
+              itemId: scene.id,
+              status: 'failed',
+              message: err instanceof Error ? err.message : String(err),
+              museCliThreadId: currentMuseCliThreadId,
+            });
+          }
+          continue;
+        }
         // Free instant local Ken Burns motion conversion from scene image
         if (!scene.imagePath) {
           onEvent({
@@ -4355,6 +4894,7 @@ emitResult({
         outputPath: outPath,
         spaceId: currentSpaceId,
         flowProjectUrl: currentFlowProjectUrl,
+        museChatUrl: currentMuseChatUrl,
         flowSelectors,
         flowGenConfig: { ...flowGenConfig, videoDurationSec: sceneVideoDurationSec },
         customEgoPath,
@@ -4364,6 +4904,7 @@ emitResult({
       resumeNext = false;
       if (res.taskSpaceId) currentSpaceId = res.taskSpaceId;
       if (res.flowProjectUrl) currentFlowProjectUrl = res.flowProjectUrl;
+      if (res.museChatUrl) currentMuseChatUrl = res.museChatUrl;
 
       if (res.status === 'needs_user_action') {
         onEvent({
@@ -4375,12 +4916,14 @@ emitResult({
           message: res.message,
           taskSpaceId: currentSpaceId,
           flowProjectUrl: currentFlowProjectUrl,
+          museChatUrl: currentMuseChatUrl,
         });
         return {
           taskSpaceId: currentSpaceId,
           provider: webProvider,
           pausedForUser: true,
           flowProjectUrl: currentFlowProjectUrl,
+          museChatUrl: currentMuseChatUrl,
         };
       }
 
@@ -4395,12 +4938,14 @@ emitResult({
           message: res.message,
           taskSpaceId: currentSpaceId,
           flowProjectUrl: currentFlowProjectUrl,
+          museChatUrl: currentMuseChatUrl,
         });
         return {
           taskSpaceId: currentSpaceId,
           provider: webProvider,
           pausedForUser: false,
           flowProjectUrl: currentFlowProjectUrl,
+          museChatUrl: currentMuseChatUrl,
           errorCode: 'flow_activity_blocked',
           errorMessage: res.message,
         };
@@ -4427,6 +4972,7 @@ emitResult({
         durationSec,
         taskSpaceId: currentSpaceId,
         flowProjectUrl: currentFlowProjectUrl,
+        museChatUrl: currentMuseChatUrl,
       });
     }
 
@@ -4435,6 +4981,8 @@ emitResult({
       provider: webProvider ?? undefined,
       pausedForUser: false,
       flowProjectUrl: currentFlowProjectUrl,
+      museChatUrl: currentMuseChatUrl,
+      museCliThreadId: currentMuseCliThreadId,
     };
   }
 }

@@ -39,11 +39,11 @@ import { toMediaUrl } from '../utils/mediaUrl';
 import { useDraggableModal } from '../utils/useDraggableModal';
 
 function toWebProviderFromImage(p: ImageGenerationProvider): WebAiProvider {
-  return p === 'browser-flow' ? 'google-flow' : 'google-flow';
+  return p === 'browser-muse' ? 'muse-ai' : 'google-flow';
 }
 
 function toWebProviderFromVideo(p: VideoGenerationProvider): WebAiProvider {
-  return p === 'browser-flow' ? 'google-flow' : 'google-flow';
+  return p === 'browser-muse' ? 'muse-ai' : 'google-flow';
 }
 
 export const GeneratorView: React.FC = () => {
@@ -150,11 +150,30 @@ export const GeneratorView: React.FC = () => {
     resumeFromUser = false,
   ) => {
     const usesBrowser =
-      stage === 'videos' ? videoProvider === 'browser-flow' : imageProvider !== 'gemini-api';
+      stage === 'videos'
+        ? videoProvider === 'browser-flow' || videoProvider === 'browser-muse'
+        : imageProvider === 'browser-flow' || imageProvider === 'browser-muse';
 
     if (usesBrowser && !diagnostics?.egoBrowser.found) {
       setToast('ego-browser가 감지되지 않았습니다. 환경 설정에서 경로를 확인해주세요.');
       return;
+    }
+
+    const usesMuseCli =
+      stage === 'videos' ? videoProvider === 'cli-muse' : imageProvider === 'cli-muse';
+    if (usesMuseCli) {
+      if (!diagnostics?.museCli?.found) {
+        setToast('muse-cli가 감지되지 않았습니다. 환경 설정에서 Muse CLI 상태를 확인해주세요.');
+        setSettingsOpen(true);
+        return;
+      }
+      if (!diagnostics?.museCli?.hasCookies) {
+        setToast(
+          'Muse CLI 로그인 쿠키가 없습니다. 설정에서 [브라우저에서 로그인 가져오기] 또는 hatch_sess 쿠키를 입력해주세요.',
+        );
+        setSettingsOpen(true);
+        return;
+      }
     }
 
     if (
@@ -169,7 +188,10 @@ export const GeneratorView: React.FC = () => {
 
     setPausedInfo({ stage, targetIds });
     setFlowBlockedMessage(null);
-    setFlowRunning(true, false, '작업 준비 중...');
+    if (usesMuseCli) {
+      clearFlowLogs();
+    }
+    setFlowRunning(true, false, usesMuseCli ? 'Muse CLI로 생성 중...' : '작업 준비 중...');
     try {
       const res = await window.flowcut.runWebAiStage({
         project,
@@ -180,14 +202,23 @@ export const GeneratorView: React.FC = () => {
         resumeFromUser,
       });
 
-      if ((typeof res.taskSpaceId === 'number' && res.provider) || res.flowProjectUrl) {
+      if (
+        (typeof res.taskSpaceId === 'number' && res.provider) ||
+        res.flowProjectUrl ||
+        res.museChatUrl ||
+        res.museCliThreadId
+      ) {
         const tsId = res.taskSpaceId;
         const prov = res.provider;
         const nextFlowProjectUrl = res.flowProjectUrl;
+        const nextMuseChatUrl = res.museChatUrl;
+        const nextMuseCliThreadId = res.museCliThreadId;
         updateProject((p) => ({
           ...p,
           flowTaskSpaceId: prov === 'google-flow' && typeof tsId === 'number' ? tsId : p.flowTaskSpaceId,
           flowProjectUrl: nextFlowProjectUrl ?? p.flowProjectUrl,
+          museChatUrl: nextMuseChatUrl ?? p.museChatUrl,
+          museCliThreadId: nextMuseCliThreadId ?? p.museCliThreadId,
           providerTaskSpaceIds:
             prov && typeof tsId === 'number'
               ? { ...(p.providerTaskSpaceIds ?? {}), [prov]: tsId }
@@ -377,14 +408,16 @@ export const GeneratorView: React.FC = () => {
         targetName: buildTargetAssetName(kind, itemId),
         flowPickStep,
       });
-      if (typeof res.taskSpaceId === 'number' || res.flowProjectUrl) {
+      if (typeof res.taskSpaceId === 'number' || res.flowProjectUrl || res.museChatUrl) {
         const tsId = res.taskSpaceId;
         const nextUrl = res.flowProjectUrl;
+        const nextMuseUrl = res.museChatUrl;
         updateProject((p) => ({
           ...p,
           flowTaskSpaceId:
             provider === 'google-flow' && typeof tsId === 'number' ? tsId : p.flowTaskSpaceId,
           flowProjectUrl: nextUrl ?? p.flowProjectUrl,
+          museChatUrl: nextMuseUrl ?? p.museChatUrl,
           providerTaskSpaceIds:
             typeof tsId === 'number'
               ? { ...(p.providerTaskSpaceIds ?? {}), [provider]: tsId }
@@ -586,6 +619,33 @@ export const GeneratorView: React.FC = () => {
     title: string,
     subtitle?: string,
   ) => {
+    const isMuseCliStage =
+      stage === 'videos' ? videoProvider === 'cli-muse' : imageProvider === 'cli-muse';
+    if (isMuseCliStage) {
+      const recentLogs = flowLogs.slice(-8);
+      return (
+        <div className="theme-keep-dark w-full h-full bg-[#09090b] text-left flex flex-col overflow-hidden p-2.5 font-mono">
+          <div className="flex items-center gap-1.5 pb-1.5 mb-1.5 border-b border-[#27272a] text-xs font-semibold text-emerald-300 shrink-0">
+            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+            <Terminal className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            <span className="truncate">Muse CLI로 생성 중</span>
+            <Loader2 className="w-3 h-3 animate-spin text-emerald-400 ml-auto shrink-0" />
+          </div>
+          <div className="flex-1 overflow-y-auto space-y-1 text-[11px] leading-snug text-emerald-300/90">
+            {recentLogs.length === 0 ? (
+              <div className="text-zinc-400">$ muse-cli 명령 준비 중...</div>
+            ) : (
+              recentLogs.map((line, idx) => (
+                <div key={idx} className="break-all whitespace-pre-wrap">
+                  {line}
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      );
+    }
+
     if (
       flowLivePreview &&
       flowLivePreview.stage === stage &&
@@ -711,6 +771,8 @@ export const GeneratorView: React.FC = () => {
               className="w-full px-2.5 py-2 rounded-xl bg-zinc-950 border border-zinc-700 text-sm text-white"
             >
               <option value="browser-flow">Google Flow (무료/유료)</option>
+              <option value="browser-muse">Muse AI (Ego 브라우저)</option>
+              <option value="cli-muse">Muse CLI (고속·브라우저 없음)</option>
               <option value="gemini-api">Google API (유료)</option>
             </select>
           </div>
@@ -727,6 +789,8 @@ export const GeneratorView: React.FC = () => {
               className="w-full px-2.5 py-2 rounded-xl bg-zinc-950 border border-zinc-700 text-sm text-white"
             >
               <option value="browser-flow">Google Flow (무료/유료)</option>
+              <option value="browser-muse">Muse AI (Ego 브라우저)</option>
+              <option value="cli-muse">Muse CLI (고속·브라우저 없음)</option>
               <option value="ken-burns-local">모션그래픽 (무료)</option>
               <option value="gemini-api">Google API (유료)</option>
             </select>
@@ -759,6 +823,15 @@ export const GeneratorView: React.FC = () => {
             >
               <Globe className="w-3.5 h-3.5" />
               Google Flow 열기
+            </button>
+            <button
+              type="button"
+              disabled={flowRunning}
+              onClick={() => void handleOpenWebAi('muse-ai')}
+              className="px-2.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-xs font-medium text-fuchsia-300 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Globe className="w-3.5 h-3.5" />
+              Muse AI 열기
             </button>
             <button
               type="button"

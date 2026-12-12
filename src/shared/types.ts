@@ -14,13 +14,13 @@ export interface UpdateInfo {
   publishedAt?: string;
 }
 
-export type WebAiProvider = 'chatgpt' | 'gemini-web' | 'google-flow';
+export type WebAiProvider = 'chatgpt' | 'gemini-web' | 'google-flow' | 'muse-ai';
 
 export type PlanProvider = 'browser-gemini' | 'browser-chatgpt' | 'gemini-api';
 
-export type ImageGenerationProvider = 'browser-flow' | 'gemini-api';
+export type ImageGenerationProvider = 'browser-flow' | 'browser-muse' | 'cli-muse' | 'gemini-api';
 
-export type VideoGenerationProvider = 'browser-flow' | 'ken-burns-local' | 'gemini-api';
+export type VideoGenerationProvider = 'browser-flow' | 'browser-muse' | 'cli-muse' | 'ken-burns-local' | 'gemini-api';
 
 export type AssetStatus = 'pending' | 'running' | 'completed' | 'failed';
 
@@ -328,6 +328,8 @@ export interface ProjectData {
   exportedVideoPath?: string;
   flowTaskSpaceId?: number | null;
   flowProjectUrl?: string;
+  museChatUrl?: string;
+  museCliThreadId?: string;
   providerTaskSpaceIds?: Partial<Record<WebAiProvider, number>>;
 }
 
@@ -401,6 +403,7 @@ export interface AppSettings {
   customFfmpegPath: string;
   customEgoBrowserPath: string;
   customWhisperPath: string;
+  customMuseCliPath: string;
   projectsRootDir: string;
   hasYoutubeClientConfig: boolean;
   youtubeClientId: string;
@@ -420,8 +423,9 @@ export interface EnvironmentDiagnostics {
   ffmpeg: { found: boolean; path?: string; hwEncoder: string; encoders: string[] };
   ffprobe: { found: boolean; path?: string };
   egoBrowser: { found: boolean; path?: string; version?: string };
-  whisperCli: { found: boolean; path?: string };
+  whisperCli: { found: boolean; path?: string; hasModel?: boolean };
   sa3Cli: { found: boolean; path?: string; installedModels?: Sa3ModelVariant[] };
+  museCli: { found: boolean; path?: string; version?: string; hasCookies?: boolean };
 }
 
 export interface Sa3InstallProgressEvent {
@@ -444,6 +448,12 @@ export interface FfmpegInstallProgressEvent {
   message: string;
 }
 
+export interface WhisperInstallProgressEvent {
+  phase: 'checking' | 'installing_binary' | 'downloading_model' | 'completed' | 'failed' | 'cancelled';
+  percent: number;
+  message: string;
+}
+
 export interface FlowJobEvent {
   projectId: string;
   provider?: WebAiProvider;
@@ -457,6 +467,8 @@ export interface FlowJobEvent {
   durationSec?: number;
   taskSpaceId?: number | null;
   flowProjectUrl?: string;
+  museChatUrl?: string;
+  museCliThreadId?: string;
   errorCode?: 'flow_activity_blocked';
 }
 

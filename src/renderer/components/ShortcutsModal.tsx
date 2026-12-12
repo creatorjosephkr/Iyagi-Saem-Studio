@@ -147,7 +147,43 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ open, onClose, p
   if (!open) return null;
 
   const shortcuts = getEditorShortcuts(viewOs);
-  const categories: ShortcutItem['category'][] = ['재생 / 탐색', '편집 / 선택', '타임라인 배율'];
+  const leftCategories: ShortcutItem['category'][] = ['재생 / 탐색', '타임라인 배율'];
+  const rightCategories: ShortcutItem['category'][] = ['편집 / 선택'];
+
+  const renderCategory = (cat: ShortcutItem['category']) => {
+    const items = shortcuts.filter((s) => s.category === cat);
+    return (
+      <div key={cat} className="space-y-2">
+        <div className="text-xs font-semibold text-zinc-400 px-0.5">{cat}</div>
+        <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 divide-y divide-zinc-800/70">
+          {items.map((item) => (
+            <div
+              key={item.description}
+              className="px-3.5 py-2.5 flex items-center justify-between gap-4"
+            >
+              <span className="text-[13px] text-zinc-200 whitespace-nowrap">{item.description}</span>
+              <div className="flex items-center gap-1 shrink-0 whitespace-nowrap">
+                {item.keys.map((k, idx) =>
+                  k === '/' || k === '+' ? (
+                    <span key={idx} className="text-xs text-zinc-500 px-0.5">
+                      {k}
+                    </span>
+                  ) : (
+                    <kbd
+                      key={idx}
+                      className="px-2 py-0.5 rounded-md bg-zinc-800 border border-zinc-700 text-xs font-mono text-zinc-100 shadow-sm"
+                    >
+                      {k}
+                    </kbd>
+                  ),
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  };
 
   return (
     <div
@@ -157,7 +193,7 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ open, onClose, p
       <div
         {...dragProps}
         onClick={(e) => e.stopPropagation()}
-        className={`w-full max-w-xl rounded-2xl bg-zinc-900 border border-zinc-700 shadow-2xl overflow-hidden ${
+        className={`w-[92vw] max-w-[1320px] rounded-2xl bg-zinc-900 border border-zinc-700 shadow-2xl overflow-hidden ${
           isDragging ? 'select-none cursor-grabbing' : ''
         }`}
       >
@@ -205,41 +241,9 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ open, onClose, p
         </div>
 
         {/* Shortcut Groups */}
-        <div className="p-5 max-h-[70vh] overflow-y-auto space-y-4">
-          {categories.map((cat) => {
-            const items = shortcuts.filter((s) => s.category === cat);
-            return (
-              <div key={cat} className="space-y-2">
-                <div className="text-xs font-semibold text-zinc-400">{cat}</div>
-                <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 divide-y divide-zinc-800/70">
-                  {items.map((item) => (
-                    <div
-                      key={item.description}
-                      className="px-3.5 py-2.5 flex items-center justify-between gap-4"
-                    >
-                      <span className="text-sm text-zinc-200">{item.description}</span>
-                      <div className="flex items-center gap-1 shrink-0 flex-wrap justify-end">
-                        {item.keys.map((k, idx) =>
-                          k === '/' || k === '+' ? (
-                            <span key={idx} className="text-xs text-zinc-500 px-0.5">
-                              {k}
-                            </span>
-                          ) : (
-                            <kbd
-                              key={idx}
-                              className="px-2 py-0.5 rounded-md bg-zinc-800 border border-zinc-700 text-xs font-mono text-zinc-100 shadow-sm"
-                            >
-                              {k}
-                            </kbd>
-                          ),
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            );
-          })}
+        <div className="p-5 max-h-[82vh] overflow-y-auto grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+          <div className="space-y-4">{leftCategories.map(renderCategory)}</div>
+          <div className="space-y-4">{rightCategories.map(renderCategory)}</div>
         </div>
 
         {/* Footer */}

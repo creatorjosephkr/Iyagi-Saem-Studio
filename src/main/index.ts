@@ -33,6 +33,12 @@ import { ProjectStore } from './projectStore';
 import { SettingsStore } from './settingsStore';
 import { checkEgoBrowserStatus } from './services/egoBrowserService';
 import {
+  MuseCliService,
+  checkMuseCliStatus,
+  exportMuseCliCookiesFromBrowser,
+  saveMuseCliCookiesManual,
+} from './services/museCliService';
+import {
   captureVideoFrame,
   detectStillSegments,
   convertImageToKenBurnsClip,
@@ -71,7 +77,11 @@ import {
   resolveProviderTaskSpaceId,
 } from './services/webAiBrowserService';
 import { VideoExportCoordinator } from './services/overlayExportService';
-import { transcribeWithWhisperLocal } from './services/whisperService';
+import {
+  installWhisperLocally,
+  resolveWhisperModelPath,
+  transcribeWithWhisperLocal,
+} from './services/whisperService';
 import { checkForGitHubUpdate } from './services/updateService';
 import {
   connectYouTubeAccount,
@@ -103,6 +113,7 @@ const exportCoordinator = new VideoExportCoordinator();
 let activeSa3InstallAbort: AbortController | null = null;
 let activeFfmpegInstallAbort: AbortController | null = null;
 let activeFfmpegInstallPromise: Promise<{ ffmpegPath: string; ffprobePath: string }> | null = null;
+let activeWhisperInstallAbort: AbortController | null = null;
 
 function getManagedSa3RootDir(): string {
   return path.join(app.getPath('userData'), 'sa3');
@@ -110,6 +121,10 @@ function getManagedSa3RootDir(): string {
 
 function getManagedFfmpegBinDir(): string {
   return path.join(app.getPath('userData'), 'ffmpeg', 'bin');
+}
+
+function getManagedWhisperRootDir(): string {
+  return path.join(app.getPath('userData'), 'whisper');
 }
 
 function getMimeType(filePath: string): string {
@@ -391,10 +406,16 @@ function registerIpcHandlers(): void {
       ? await detectHardwareEncoder(ffmpegPath)
       : { hwEncoder: 'libx264', encoders: [] };
     const ego = await checkEgoBrowserStatus(settings.customEgoBrowserPath);
-    const whisper = await resolveWhisperCliPath(settings.customWhisperPath);
+    const whisperRoot = getManagedWhisperRootDir();
+    const whisper = await resolveWhisperCliPath(
+      settings.customWhisperPath,
+      path.join(whisperRoot, 'bin'),
+    );
+    const whisperHasModel = Boolean(resolveWhisperModelPath(whisperRoot));
     const managedRoot = getManagedSa3RootDir();
     const sa3 = await resolveSa3CliPath(settings.customSa3Path, path.join(managedRoot, 'bin'));
     const sa3Models = await listInstalledSa3Models(path.join(managedRoot, 'models'));
+    const museCli = await checkMuseCliStatus(settings.customMuseCliPath);
 
     return {
       platform: process.platform,
@@ -413,12 +434,14 @@ function registerIpcHandlers(): void {
       whisperCli: {
         found: Boolean(whisper),
         path: whisper ?? undefined,
+        hasModel: whisperHasModel,
       },
       sa3Cli: {
         found: Boolean(sa3),
         path: sa3 ?? undefined,
         installedModels: sa3Models,
       },
+      museCli,
     };
   });
 
@@ -590,7 +613,10 @@ function registerIpcHandlers(): void {
   ipcMain.handle('gemini:generatePlan', async (_e, params: PlanGenerationInput) => {
     const apiKey = await settingsStore.getGeminiApiKey();
     const settings = await settingsStore.getPublicSettings();
-    return generateContentPlan(apiKey, settings.planningModel, params);
+    return generateContentPlan(apiKey, settings.planningModel, {
+      ...params,
+      videoProvider: params.videoProvider ?? settings.videoProvider,
+    });
   });
 
   ipcMain.handle('planner:translatePrompt', async (_e, params: PromptTranslationInput) => {
@@ -703,6 +729,31 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('sa3:cancelInstall', () => {
     activeSa3InstallAbort?.abort();
+  });
+
+  ipcMain.handle('whisper:install', async () => {
+    const settings = await settingsStore.getPublicSettings();
+    if (activeWhisperInstallAbort) {
+      activeWhisperInstallAbort.abort();
+    }
+    const controller = new AbortController();
+    activeWhisperInstallAbort = controller;
+    try {
+      return await installWhisperLocally({
+        managedRootDir: getManagedWhisperRootDir(),
+        customWhisperPath: settings.customWhisperPath,
+        signal: controller.signal,
+        onProgress: (ev) => emitToRenderer('whisper:installProgress', ev),
+      });
+    } finally {
+      if (activeWhisperInstallAbort === controller) {
+        activeWhisperInstallAbort = null;
+      }
+    }
+  });
+
+  ipcMain.handle('whisper:cancelInstall', () => {
+    activeWhisperInstallAbort?.abort();
   });
 
   ipcMain.handle('ffmpeg:install', async () => {
@@ -829,6 +880,7 @@ function registerIpcHandlers(): void {
       if (settings.sttProvider === 'whisper-local') {
         return transcribeWithWhisperLocal({
           customWhisperPath: settings.customWhisperPath,
+          managedRootDir: getManagedWhisperRootDir(),
           audioWavPath: wavPath,
           format: params.project.format,
           presetId: params.project.timeline.defaultSubtitlePreset,
@@ -1081,9 +1133,13 @@ function registerIpcHandlers(): void {
     }> => {
       const settings = await settingsStore.getPublicSettings();
       const provider = params.provider ?? settings.planProvider;
+      const enrichedInput: PlanGenerationInput = {
+        ...params.input,
+        videoProvider: params.input.videoProvider ?? settings.videoProvider,
+      };
       if (provider === 'gemini-api') {
         const apiKey = await settingsStore.getGeminiApiKey();
-        const plan = await generateContentPlan(apiKey, settings.planningModel, params.input);
+        const plan = await generateContentPlan(apiKey, settings.planningModel, enrichedInput);
         return { status: 'ok', plan, message: 'Gemini API 기획안 생성 완료!' };
       }
 
@@ -1093,7 +1149,7 @@ function registerIpcHandlers(): void {
       const res = await webAiService.generatePlanViaBrowser({
         projectId: params.project.id,
         provider: webProvider,
-        input: params.input,
+        input: enrichedInput,
         spaceId,
         customEgoPath: settings.customEgoBrowserPath,
         resumeFromUser: params.resumeFromUser,
@@ -1213,6 +1269,7 @@ function registerIpcHandlers(): void {
         outputPath: outPath,
         spaceId,
         flowProjectUrl: params.project.flowProjectUrl,
+        museChatUrl: params.project.museChatUrl,
         flowPickStep: params.flowPickStep,
         flowSelectors: settings.flowSelectors,
         customEgoPath: settings.customEgoBrowserPath,
@@ -1237,6 +1294,7 @@ function registerIpcHandlers(): void {
         durationSec,
         taskSpaceId: res.taskSpaceId,
         flowProjectUrl: res.flowProjectUrl,
+        museChatUrl: res.museChatUrl,
       };
     },
   );
@@ -1319,6 +1377,7 @@ function registerIpcHandlers(): void {
         outputPath: outPath,
         spaceId,
         flowProjectUrl: params.project.flowProjectUrl,
+        museChatUrl: params.project.museChatUrl,
         flowSelectors: settings.flowSelectors,
         flowGenConfig: {
           imageModel: settings.flowImageModel,
@@ -1406,6 +1465,8 @@ function registerIpcHandlers(): void {
       status: 'ok' | 'needs_user_action' | 'failed';
       filePath?: string;
       taskSpaceId?: number;
+      museChatUrl?: string;
+      museCliThreadId?: string;
       message: string;
     }> => {
       const settings = await settingsStore.getPublicSettings();
@@ -1517,6 +1578,8 @@ function registerIpcHandlers(): void {
       status: 'ok' | 'needs_user_action' | 'failed';
       filePath?: string;
       taskSpaceId?: number;
+      museChatUrl?: string;
+      museCliThreadId?: string;
       message: string;
     }> => {
       const settings = await settingsStore.getPublicSettings();
@@ -1528,6 +1591,31 @@ function registerIpcHandlers(): void {
       );
       const webProvider = mapImageProviderToWeb(imageProvider);
       if (!webProvider) {
+        if (imageProvider === 'cli-muse') {
+          const cli = new MuseCliService();
+          const cliRes = await cli.generateMedia({
+            mode: 'image',
+            prompt: `${params.prompt}. Eye-catching YouTube thumbnail background composition, high contrast, clean focal subject, no embedded text.`,
+            aspectRatio: params.project.format === 'shorts' ? '9:16' : '16:9',
+            outputPath: outPath,
+            threadId: params.project.museCliThreadId,
+            projectName: params.project.name,
+            customPath: settings.customMuseCliPath,
+            onLog: (line) =>
+              emitToRenderer('flow:event', {
+                projectId: params.project.id,
+                stage: 'thumbnail',
+                status: 'log',
+                message: line,
+              }),
+          });
+          return {
+            status: 'ok',
+            filePath: cliRes.savedPath,
+            museCliThreadId: cliRes.threadId,
+            message: 'Muse CLI 썸네일 배경 생성 완료!',
+          };
+        }
         const apiKey = await settingsStore.getGeminiApiKey();
         const savedPath = await generateThumbnailBaseImage(
           apiKey,
@@ -1550,6 +1638,7 @@ function registerIpcHandlers(): void {
         outputPath: outPath,
         spaceId,
         flowProjectUrl: params.project.flowProjectUrl,
+        museChatUrl: params.project.museChatUrl,
         flowSelectors: settings.flowSelectors,
         flowGenConfig: {
           imageModel: settings.flowImageModel,
@@ -1570,10 +1659,20 @@ function registerIpcHandlers(): void {
         status: res.status,
         filePath: res.savedPath,
         taskSpaceId: res.taskSpaceId,
+        museChatUrl: res.museChatUrl,
         message: res.message,
       };
     },
   );
+
+  ipcMain.handle('museCli:syncCookies', async () => {
+    const settings = await settingsStore.getPublicSettings();
+    return exportMuseCliCookiesFromBrowser(settings.customMuseCliPath);
+  });
+
+  ipcMain.handle('museCli:saveCookies', async (_e, cookieInput: string) => {
+    return saveMuseCliCookiesManual(cookieInput);
+  });
 
   ipcMain.handle('webai:cancel', () => {
     webAiService.cancel();

@@ -30,6 +30,9 @@ import { DEFAULT_FLOW_SELECTORS } from '../src/shared/presets';
 import {
   FLOW_ACTIVITY_BLOCK_MESSAGE,
   WebAiBrowserService,
+  mapImageProviderToWeb,
+  mapVideoProviderToWeb,
+  matchesProviderUrl,
 } from '../src/main/services/webAiBrowserService';
 
 async function captureFlowScript(stage: 'characters' | 'style-preview'): Promise<string> {
@@ -370,5 +373,91 @@ describe('Windows ego-browser focus script', () => {
     expect(script).not.toContain('||');
     expect(script).toContain('RUNNING');
     expect(script).toContain('NOT_RUNNING');
+  });
+});
+
+describe('Muse AI media generation integration', () => {
+  async function captureMuseScript(
+    mode: 'image' | 'video',
+    museChatUrl?: string | null,
+    referenceFiles: string[] = [],
+  ): Promise<string> {
+    const service = new WebAiBrowserService();
+    let captured = '';
+    (service as unknown as { runner: { runScript: (s: string) => Promise<unknown> } }).runner = {
+      runScript: async (script: string) => {
+        captured = script;
+        return {
+          exitCode: 0,
+          stdout: '',
+          stderr: '',
+          data: { status: 'ok', taskSpaceId: 1, message: 'ok' },
+        };
+      },
+    };
+    await service.generateMediaViaBrowser({
+      projectId: 'test-project',
+      provider: 'muse-ai',
+      stage: mode === 'image' ? 'scenes' : 'videos',
+      itemId: 'item-1',
+      mode,
+      prompt: 'a cute cat walking in sunlight',
+      aspectRatio: '16:9',
+      referenceFiles,
+      outputPath: path.join(os.tmpdir(), mode === 'image' ? 'muse-test.png' : 'muse-test.mp4'),
+      spaceId: null,
+      museChatUrl,
+      flowSelectors: DEFAULT_FLOW_SELECTORS,
+      onEvent: () => {},
+    });
+    return captured;
+  }
+
+  it('maps browser-muse providers and matches muse.ai URLs', () => {
+    expect(mapImageProviderToWeb('browser-muse')).toBe('muse-ai');
+    expect(mapVideoProviderToWeb('browser-muse')).toBe('muse-ai');
+    expect(matchesProviderUrl('https://muse.ai/', 'muse-ai')).toBe(true);
+    expect(matchesProviderUrl('https://muse.ai/library/media?view=video', 'muse-ai')).toBe(true);
+  });
+
+  it.each(['image', 'video'] as const)(
+    'starts new Muse AI projects on /thread/new and filters assistant messages for mode %s',
+    async (mode) => {
+      const script = await captureMuseScript(mode, null);
+      expect(script.length).toBeGreaterThan(0);
+      const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+      expect(() => new AsyncFunction(wrapEgoScript(script))).not.toThrow();
+      expect(script).toContain('textarea[placeholder="메시지 보내기"]');
+      expect(script).toContain('button[aria-label=\\"보내기\\"]');
+      expect(script).toContain('[role="log"]');
+      expect(script).toContain('isMuseProvider: true');
+      expect(script).toContain('https://muse.ai/thread/new');
+      expect(script).toContain('const REQUIRE_NEW_MUSE_CHAT = true;');
+      expect(script).toContain('data-message-role');
+      expect(script).toContain('submittedMuseCutoffIndex');
+      if (mode === 'video') {
+        expect(script).toContain('/동영상\\s*길이|video\\s*length|\\b\\d+:\\d{2}\\b/i');
+      }
+    },
+  );
+
+  it('reuses existing museChatUrl when provided for a project', async () => {
+    const existingUrl = 'https://muse.ai/thread/abc123';
+    const script = await captureMuseScript('image', existingUrl);
+    const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+    expect(() => new AsyncFunction(wrapEgoScript(script))).not.toThrow();
+    expect(script).toContain(`const TARGET_MUSE_CHAT_URL = "${existingUrl}";`);
+    expect(script).toContain('const REQUIRE_NEW_MUSE_CHAT = false;');
+  });
+
+  it('navigates Muse AI thread before uploading reference files and uses faithful i2v prompt', async () => {
+    const existingRef = __filename;
+    const script = await captureMuseScript('video', null, [existingRef]);
+    const navIdx = script.indexOf('https://muse.ai/thread/new');
+    const uploadIdx = script.indexOf('page.setInputFiles');
+    expect(navIdx).toBeGreaterThan(-1);
+    expect(uploadIdx).toBeGreaterThan(-1);
+    expect(navIdx).toBeLessThan(uploadIdx);
+    expect(script).toContain('Animate the attached reference image as the exact starting frame');
   });
 });

@@ -698,6 +698,17 @@ export const WEB_AI_PROVIDERS: Record<WebAiProvider, WebAiProviderMeta> = {
     supportsVideo: true,
     description: '만든 장면 그림을 자연스럽게 움직이는 AI 영상 클립으로 바꿉니다.',
   },
+  'muse-ai': {
+    id: 'muse-ai',
+    name: 'Muse AI (Ego 브라우저)',
+    shortName: 'Muse AI',
+    url: 'https://muse.ai/',
+    badge: 'Ego 브라우저 에이전트',
+    supportsPlan: false,
+    supportsImage: true,
+    supportsVideo: true,
+    description: 'Muse AI 채팅에서 이미지와 짧은 영상을 바로 생성합니다.',
+  },
 };
 
 export interface SeniorExperienceTemplate {

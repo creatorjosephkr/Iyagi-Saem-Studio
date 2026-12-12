@@ -33,6 +33,7 @@ interface StoredSettings {
   customFfmpegPath: string;
   customEgoBrowserPath: string;
   customWhisperPath: string;
+  customMuseCliPath: string;
   projectsRootDir: string;
   youtubeClientId: string;
   youtubeClientSecretEnc?: string;
@@ -168,11 +169,19 @@ function sanitizeCustomArtStyles(raw: unknown): CustomArtStyle[] {
 }
 
 function sanitizeImageProvider(value: unknown): AppSettings['imageProvider'] {
-  return value === 'gemini-api' ? 'gemini-api' : 'browser-flow';
+  if (value === 'gemini-api' || value === 'browser-muse' || value === 'cli-muse') {
+    return value;
+  }
+  return 'browser-flow';
 }
 
 function sanitizeVideoProvider(value: unknown): AppSettings['videoProvider'] {
-  if (value === 'ken-burns-local' || value === 'gemini-api') {
+  if (
+    value === 'ken-burns-local' ||
+    value === 'gemini-api' ||
+    value === 'browser-muse' ||
+    value === 'cli-muse'
+  ) {
     return value;
   }
   return 'browser-flow';
@@ -207,6 +216,7 @@ export class SettingsStore {
       customFfmpegPath: '',
       customEgoBrowserPath: '',
       customWhisperPath: '',
+      customMuseCliPath: '',
       projectsRootDir: path.join(app.getPath('documents'), 'IyagiSaemStudioProjects'),
       youtubeClientId: '',
       flowSelectors: { ...DEFAULT_FLOW_SELECTORS },
@@ -268,6 +278,7 @@ export class SettingsStore {
       customFfmpegPath: raw.customFfmpegPath,
       customEgoBrowserPath: raw.customEgoBrowserPath,
       customWhisperPath: raw.customWhisperPath,
+      customMuseCliPath: raw.customMuseCliPath ?? '',
       projectsRootDir: raw.projectsRootDir,
       hasYoutubeClientConfig: Boolean(raw.youtubeClientId && ytSecret),
       youtubeClientId: raw.youtubeClientId,
@@ -301,11 +312,18 @@ export class SettingsStore {
         : undefined;
     }
     if (patch.planProvider) next.planProvider = patch.planProvider;
-    if (patch.imageProvider === 'browser-flow' || patch.imageProvider === 'gemini-api') {
+    if (
+      patch.imageProvider === 'browser-flow' ||
+      patch.imageProvider === 'browser-muse' ||
+      patch.imageProvider === 'cli-muse' ||
+      patch.imageProvider === 'gemini-api'
+    ) {
       next.imageProvider = patch.imageProvider;
     }
     if (
       patch.videoProvider === 'browser-flow' ||
+      patch.videoProvider === 'browser-muse' ||
+      patch.videoProvider === 'cli-muse' ||
       patch.videoProvider === 'ken-burns-local' ||
       patch.videoProvider === 'gemini-api'
     ) {
@@ -347,6 +365,7 @@ export class SettingsStore {
     if (typeof patch.customFfmpegPath === 'string') next.customFfmpegPath = patch.customFfmpegPath.trim();
     if (typeof patch.customEgoBrowserPath === 'string') next.customEgoBrowserPath = patch.customEgoBrowserPath.trim();
     if (typeof patch.customWhisperPath === 'string') next.customWhisperPath = patch.customWhisperPath.trim();
+    if (typeof patch.customMuseCliPath === 'string') next.customMuseCliPath = patch.customMuseCliPath.trim();
     if (typeof patch.projectsRootDir === 'string' && patch.projectsRootDir.trim()) {
       next.projectsRootDir = patch.projectsRootDir.trim();
     }

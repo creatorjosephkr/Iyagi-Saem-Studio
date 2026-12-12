@@ -33,6 +33,7 @@ import type {
   Sa3InstallProgressEvent,
   SubtitlePresetId,
   SubtitleSegment,
+  WhisperInstallProgressEvent,
   SubtitleStyleOverride,
   TextOverlay,
   TimelineState,
@@ -105,6 +106,7 @@ interface AppState {
   exportProgress: ExportProgressEvent | null;
   uploadProgress: UploadProgressEvent | null;
   sa3InstallProgress: Sa3InstallProgressEvent | null;
+  whisperInstallProgress: WhisperInstallProgressEvent | null;
   ffmpegInstallProgress: FfmpegInstallProgressEvent | null;
   ffmpegInstalling: boolean;
   artStylePreviews: Record<string, string>;
@@ -209,6 +211,7 @@ interface AppState {
   setExportProgress: (ev: ExportProgressEvent | null) => void;
   setUploadProgress: (ev: UploadProgressEvent | null) => void;
   setSa3InstallProgress: (ev: Sa3InstallProgressEvent | null) => void;
+  setWhisperInstallProgress: (ev: WhisperInstallProgressEvent | null) => void;
   setFfmpegInstallProgress: (ev: FfmpegInstallProgressEvent | null) => void;
   setArtStylePreview: (styleId: string, filePath: string) => void;
   capturePlayheadAsThumbnailBg: () => Promise<boolean>;
@@ -294,6 +297,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   exportProgress: null,
   uploadProgress: null,
   sa3InstallProgress: null,
+  whisperInstallProgress: null,
   ffmpegInstallProgress: null,
   ffmpegInstalling: false,
   artStylePreviews: {},
@@ -1818,6 +1822,12 @@ export const useAppStore = create<AppState>((set, get) => ({
         if (ev.flowProjectUrl) {
           next.flowProjectUrl = ev.flowProjectUrl;
         }
+        if (ev.museChatUrl) {
+          next.museChatUrl = ev.museChatUrl;
+        }
+        if (ev.museCliThreadId) {
+          next.museCliThreadId = ev.museCliThreadId;
+        }
         if (ev.stage === 'characters' && ev.itemId) {
           next = {
             ...next,
@@ -1989,6 +1999,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   setExportProgress: (ev) => set({ exportProgress: ev }),
   setUploadProgress: (ev) => set({ uploadProgress: ev }),
   setSa3InstallProgress: (ev) => set({ sa3InstallProgress: ev }),
+  setWhisperInstallProgress: (ev) => set({ whisperInstallProgress: ev }),
   setFfmpegInstallProgress: (ev) => set({ ffmpegInstallProgress: ev }),
   setArtStylePreview: (styleId, filePath) =>
     set((s) => ({

@@ -482,12 +482,22 @@ export const ThumbnailView: React.FC = () => {
         provider: bgProvider,
         resumeFromUser,
       });
-      if (typeof res.taskSpaceId === 'number' && bgProvider !== 'gemini-api') {
-        const webP: WebAiProvider = 'google-flow';
+      if (
+        (typeof res.taskSpaceId === 'number' || res.museChatUrl || res.museCliThreadId) &&
+        bgProvider !== 'gemini-api'
+      ) {
+        const webP: WebAiProvider = bgProvider === 'browser-muse' ? 'muse-ai' : 'google-flow';
         const ts = res.taskSpaceId;
+        const nextMuseUrl = res.museChatUrl;
+        const nextCliThread = res.museCliThreadId;
         updateProject((p) => ({
           ...p,
-          providerTaskSpaceIds: { ...(p.providerTaskSpaceIds ?? {}), [webP]: ts },
+          museChatUrl: nextMuseUrl ?? p.museChatUrl,
+          museCliThreadId: nextCliThread ?? p.museCliThreadId,
+          providerTaskSpaceIds:
+            typeof ts === 'number'
+              ? { ...(p.providerTaskSpaceIds ?? {}), [webP]: ts }
+              : p.providerTaskSpaceIds,
         }));
       }
       if (res.status === 'needs_user_action') {
@@ -512,11 +522,11 @@ export const ThumbnailView: React.FC = () => {
   };
 
   const handleGrabBrowserBg = async () => {
-    if (bgProvider === 'gemini-api') {
-      setToast('Google Flow를 선택한 뒤 눌러주세요.');
+    if (bgProvider === 'gemini-api' || bgProvider === 'cli-muse') {
+      setToast('Google Flow 또는 Muse AI(Ego 브라우저)를 선택한 뒤 눌러주세요.');
       return;
     }
-    const webP: WebAiProvider = 'google-flow';
+    const webP: WebAiProvider = bgProvider === 'browser-muse' ? 'muse-ai' : 'google-flow';
     setGeneratingBg(true);
     try {
       const res = await window.flowcut.grabLatestWebAiMedia({
@@ -866,6 +876,8 @@ export const ThumbnailView: React.FC = () => {
                 className="px-2.5 py-1 rounded-lg bg-zinc-950 border border-zinc-700 text-xs text-white"
               >
                 <option value="browser-flow">Google Flow (무료/유료)</option>
+                <option value="browser-muse">Muse AI (Ego 브라우저)</option>
+                <option value="cli-muse">Muse CLI (고속·브라우저 없음)</option>
                 <option value="gemini-api">Google API (유료)</option>
               </select>
             </div>

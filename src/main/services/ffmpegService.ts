@@ -100,9 +100,38 @@ export async function resolveBinaryPath(
   return null;
 }
 
-export async function resolveWhisperCliPath(customPath?: string): Promise<string | null> {
+export async function resolveWhisperCliPath(
+  customPath?: string,
+  managedBinDir?: string,
+): Promise<string | null> {
   if (customPath && fs.existsSync(customPath)) return customPath;
   const binNames = process.platform === 'win32' ? ['whisper-cli.exe', 'main.exe'] : ['whisper-cli', 'whisper'];
+
+  if (managedBinDir && fs.existsSync(managedBinDir)) {
+    for (const bin of binNames) {
+      const direct = path.join(managedBinDir, bin);
+      if (fs.existsSync(direct)) return direct;
+    }
+    try {
+      const entries = fs.readdirSync(managedBinDir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        for (const bin of binNames) {
+          const nested = path.join(managedBinDir, entry.name, bin);
+          if (fs.existsSync(nested)) return nested;
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  if (process.platform === 'darwin') {
+    for (const p of ['/opt/homebrew/bin/whisper-cli', '/usr/local/bin/whisper-cli']) {
+      if (fs.existsSync(p)) return p;
+    }
+  }
+
   for (const name of binNames) {
     try {
       const cmd = process.platform === 'win32' ? 'where' : 'which';

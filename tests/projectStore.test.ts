@@ -191,6 +191,7 @@ describe('useAppStore project lifecycle & rename', () => {
     egoBrowser: { found: true },
     whisperCli: { found: false },
     sa3Cli: { found: false, installedModels: [] },
+    museCli: { found: false },
   };
 
   let db: Map<string, ProjectData>;

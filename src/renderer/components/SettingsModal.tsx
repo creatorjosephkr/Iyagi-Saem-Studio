@@ -15,7 +15,6 @@ import {
   Volume2,
   Square,
   Loader2,
-  HelpCircle,
 } from 'lucide-react';
 import { GEMINI_TTS_VOICES } from '../../shared/presets';
 import type {
@@ -28,6 +27,16 @@ import { useAppStore } from '../store/useAppStore';
 import { toMediaUrl } from '../utils/mediaUrl';
 import { useDraggableModal } from '../utils/useDraggableModal';
 
+type SettingsTabId = 'general' | 'ai' | 'gemini' | 'youtube' | 'tools';
+
+const SETTINGS_TABS: Array<{ id: SettingsTabId; label: string }> = [
+  { id: 'general', label: '기본 · 환경 진단' },
+  { id: 'ai', label: 'AI 생성 · Muse CLI' },
+  { id: 'gemini', label: 'Gemini API · 음성' },
+  { id: 'youtube', label: '유튜브 연동' },
+  { id: 'tools', label: '고급 경로 · BGM 도구' },
+];
+
 export const SettingsModal: React.FC = () => {
   const {
     project,
@@ -36,9 +45,11 @@ export const SettingsModal: React.FC = () => {
     settings,
     diagnostics,
     sa3InstallProgress,
+    whisperInstallProgress,
     updateSettings,
     refreshDiagnostics,
     setSa3InstallProgress,
+    setWhisperInstallProgress,
     setToast,
   } = useAppStore();
 
@@ -56,6 +67,11 @@ export const SettingsModal: React.FC = () => {
   const [egoPath, setEgoPath] = useState('');
   const [whisperPath, setWhisperPath] = useState('');
   const [sa3Path, setSa3Path] = useState('');
+  const [museCliPath, setMuseCliPath] = useState('');
+  const [museCookieDraft, setMuseCookieDraft] = useState('');
+  const [syncingMuseCookies, setSyncingMuseCookies] = useState(false);
+  const [museSyncNotice, setMuseSyncNotice] = useState<{ ok: boolean; message: string } | null>(null);
+  const [activeTab, setActiveTab] = useState<SettingsTabId>('general');
   const [projectsDir, setProjectsDir] = useState('');
   const [ytClientId, setYtClientId] = useState('');
   const [ytClientSecret, setYtClientSecret] = useState('');
@@ -63,24 +79,27 @@ export const SettingsModal: React.FC = () => {
   const [testingKey, setTestingKey] = useState(false);
   const [keyTestResult, setKeyTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [connectingYt, setConnectingYt] = useState(false);
-  const [ytGuideOpen, setYtGuideOpen] = useState(false);
   const [previewingTts, setPreviewingTts] = useState(false);
   const [playingTts, setPlayingTts] = useState(false);
   const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
   const { dragProps, isDragging } = useDraggableModal(settingsOpen);
-  const {
-    dragProps: ytGuideDragProps,
-    isDragging: isYtGuideDragging,
-    handleBackdropClick: handleYtGuideBackdropClick,
-  } = useDraggableModal(ytGuideOpen);
 
   useEffect(() => {
     if (settings && settingsOpen) {
       setTheme(settings.theme === 'light' ? 'light' : 'dark');
       setPlanProvider(settings.planProvider || 'browser-gemini');
-      setImageProvider(settings.imageProvider === 'gemini-api' ? 'gemini-api' : 'browser-flow');
+      setImageProvider(
+        settings.imageProvider === 'gemini-api' ||
+          settings.imageProvider === 'browser-muse' ||
+          settings.imageProvider === 'cli-muse'
+          ? settings.imageProvider
+          : 'browser-flow',
+      );
       setVideoProvider(
-        settings.videoProvider === 'ken-burns-local' || settings.videoProvider === 'gemini-api'
+        settings.videoProvider === 'ken-burns-local' ||
+          settings.videoProvider === 'gemini-api' ||
+          settings.videoProvider === 'browser-muse' ||
+          settings.videoProvider === 'cli-muse'
           ? settings.videoProvider
           : 'browser-flow',
       );
@@ -93,6 +112,8 @@ export const SettingsModal: React.FC = () => {
       setEgoPath(settings.customEgoBrowserPath);
       setWhisperPath(settings.customWhisperPath);
       setSa3Path(settings.customSa3Path || '');
+      setMuseCliPath(settings.customMuseCliPath || '');
+      setMuseSyncNotice(null);
       setProjectsDir(settings.projectsRootDir);
       setYtClientId(settings.youtubeClientId);
       setFlowUrl(settings.flowSelectors.url);
@@ -113,23 +134,26 @@ export const SettingsModal: React.FC = () => {
   };
 
   useEffect(() => {
+    if (!settingsOpen) return;
+    document.documentElement.classList.remove('dark', 'light');
+    document.documentElement.classList.add(theme);
+    document.documentElement.style.colorScheme = theme;
+    return () => {
+      const savedTheme = useAppStore.getState().settings?.theme === 'light' ? 'light' : 'dark';
+      document.documentElement.classList.remove('dark', 'light');
+      document.documentElement.classList.add(savedTheme);
+      document.documentElement.style.colorScheme = savedTheme;
+    };
+  }, [settingsOpen, theme]);
+
+  useEffect(() => {
     if (!settingsOpen) {
       stopTtsPreviewAudio();
-      setYtGuideOpen(false);
     }
     return () => {
       stopTtsPreviewAudio();
     };
   }, [settingsOpen]);
-
-  useEffect(() => {
-    if (!ytGuideOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setYtGuideOpen(false);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [ytGuideOpen]);
 
   const handlePreviewTtsVoice = async () => {
     if (playingTts) {
@@ -209,6 +233,7 @@ export const SettingsModal: React.FC = () => {
       customEgoBrowserPath: egoPath,
       customWhisperPath: whisperPath,
       customSa3Path: sa3Path,
+      customMuseCliPath: museCliPath,
       projectsRootDir: projectsDir,
       youtubeClientId: ytClientId,
       flowSelectors: { ...settings.flowSelectors, url: flowUrl },
@@ -262,7 +287,7 @@ export const SettingsModal: React.FC = () => {
     <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
       <div
         {...dragProps}
-        className={`w-full max-w-4xl max-h-[88vh] bg-zinc-900 border border-zinc-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden ${
+        className={`w-[96vw] max-w-7xl h-[88vh] max-h-[92vh] bg-zinc-900 border border-zinc-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden ${
           isDragging ? 'select-none cursor-grabbing' : ''
         }`}
       >
@@ -276,9 +301,28 @@ export const SettingsModal: React.FC = () => {
           </button>
         </div>
 
+        <div className="px-6 py-2.5 border-b border-zinc-800 bg-zinc-950/60 flex items-center gap-1.5 overflow-x-auto shrink-0">
+          {SETTINGS_TABS.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`px-3.5 py-1.5 rounded-lg text-sm font-semibold whitespace-nowrap transition cursor-pointer ${
+                activeTab === tab.id
+                  ? 'bg-indigo-600 text-white shadow'
+                  : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/70'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
-          {/* Theme */}
-          <section className="p-4 rounded-xl bg-zinc-950 border border-zinc-800 flex flex-wrap items-center justify-between gap-3">
+          {activeTab === 'general' && (
+            <>
+              {/* Theme */}
+              <section className="p-4 rounded-xl bg-zinc-950 border border-zinc-800 flex flex-wrap items-center justify-between gap-3">
             <div className="text-sm font-semibold text-zinc-200">앱 실행 기본 색상 테마</div>
             <div className="inline-flex rounded-lg bg-zinc-900 border border-zinc-800 p-1 gap-1">
               <button
@@ -322,7 +366,7 @@ export const SettingsModal: React.FC = () => {
                 다시 검사
               </button>
             </div>
-            <div className="grid grid-cols-3 gap-2 text-sm">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 text-sm">
               <div className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800">
                 <div className="text-zinc-400 text-xs">FFmpeg & HW 인코더</div>
                 <div className="mt-1 font-medium flex items-center gap-1.5">
@@ -351,15 +395,41 @@ export const SettingsModal: React.FC = () => {
                 <div className="text-zinc-400 text-xs">whisper-cli (옵션)</div>
                 <div className="mt-1 font-medium flex items-center gap-1.5">
                   {diagnostics?.whisperCli.found ? (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                    <>
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <span className="truncate">
+                        {diagnostics.whisperCli.hasModel ? '설치됨 (모델 준비됨)' : '설치됨 (모델 필요)'}
+                      </span>
+                    </>
                   ) : (
                     <span className="text-zinc-500 text-xs">미설치 (Gemini STT 사용)</span>
                   )}
                 </div>
               </div>
+              <div className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800">
+                <div className="text-zinc-400 text-xs">Muse CLI (옵션)</div>
+                <div className="mt-1 font-medium flex items-center gap-1.5">
+                  {diagnostics?.museCli?.found ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 text-amber-400" />
+                  )}
+                  <span className="truncate">
+                    {diagnostics?.museCli?.found
+                      ? diagnostics.museCli.hasCookies
+                        ? '설치됨 · 쿠키 연동'
+                        : '설치됨 · 쿠키 필요'
+                      : '미설치'}
+                  </span>
+                </div>
+              </div>
             </div>
           </section>
+            </>
+          )}
 
+          {activeTab === 'ai' && (
+            <>
           {/* AI Service Provider Modes (Free Web Account Default vs Optional Paid API) */}
           <section className="p-4 rounded-xl bg-indigo-500/5 border border-indigo-500/25 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -395,6 +465,8 @@ export const SettingsModal: React.FC = () => {
                   className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-sm text-white"
                 >
                   <option value="browser-flow">Google Flow (무료/유료)</option>
+                  <option value="browser-muse">Muse AI (Ego 브라우저)</option>
+                  <option value="cli-muse">Muse CLI (고속·브라우저 없음)</option>
                   <option value="gemini-api">Google API (유료)</option>
                 </select>
               </div>
@@ -406,6 +478,8 @@ export const SettingsModal: React.FC = () => {
                   className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-sm text-white"
                 >
                   <option value="browser-flow">Google Flow (무료/유료)</option>
+                  <option value="browser-muse">Muse AI (Ego 브라우저)</option>
+                  <option value="cli-muse">Muse CLI (고속·브라우저 없음)</option>
                   <option value="ken-burns-local">모션그래픽 (무료)</option>
                   <option value="gemini-api">Google API (유료)</option>
                 </select>
@@ -413,6 +487,105 @@ export const SettingsModal: React.FC = () => {
             </div>
           </section>
 
+          <section className="p-4 rounded-xl bg-zinc-950/70 border border-zinc-800 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-sm text-zinc-200">
+                <span className="font-semibold text-white">Muse CLI:</span>{' '}
+                {diagnostics?.museCli?.found
+                  ? `설치됨 (${diagnostics.museCli.version || 'OK'})`
+                  : '미설치'}
+                {' · '}
+                <span className={diagnostics?.museCli?.hasCookies ? 'text-emerald-400 font-medium' : 'text-amber-300 font-medium'}>
+                  {diagnostics?.museCli?.hasCookies ? '쿠키 연동됨' : '쿠키 필요'}
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={syncingMuseCookies}
+                onClick={async () => {
+                  setSyncingMuseCookies(true);
+                  setMuseSyncNotice(null);
+                  try {
+                    const res = await window.flowcut.syncMuseCliCookies();
+                    setMuseSyncNotice(res);
+                    setToast(res.message);
+                    await refreshDiagnostics();
+                  } finally {
+                    setSyncingMuseCookies(false);
+                  }
+                }}
+                className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-sm font-medium text-white cursor-pointer"
+              >
+                {syncingMuseCookies ? '가져오는 중...' : '브라우저에서 로그인 가져오기'}
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="password"
+                value={museCookieDraft}
+                onChange={(e) => setMuseCookieDraft(e.target.value)}
+                placeholder="hatch_sess 쿠키 값 붙여넣기 (또는 hatch_sess=...)"
+                className="flex-1 min-w-[220px] px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-sm text-white"
+              />
+              <button
+                type="button"
+                disabled={!museCookieDraft.trim()}
+                onClick={async () => {
+                  const res = await window.flowcut.saveMuseCliCookies(museCookieDraft);
+                  setMuseSyncNotice(res);
+                  setToast(res.message);
+                  if (res.ok) {
+                    setMuseCookieDraft('');
+                    await refreshDiagnostics();
+                  }
+                }}
+                className="px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-sm font-medium text-zinc-200 cursor-pointer shrink-0"
+              >
+                쿠키 저장
+              </button>
+            </div>
+            {museSyncNotice && (
+              <p
+                className={`text-sm leading-relaxed rounded-lg px-3 py-2 border ${
+                  museSyncNotice.ok
+                    ? 'text-emerald-300 bg-emerald-500/10 border-emerald-500/30'
+                    : 'text-amber-300 bg-amber-500/10 border-amber-500/30'
+                }`}
+              >
+                {museSyncNotice.message}
+              </p>
+            )}
+            <div className="rounded-lg bg-zinc-900/70 border border-zinc-800/80 px-3 py-2.5 text-sm leading-relaxed text-zinc-300 space-y-1">
+              <div className="font-semibold text-zinc-100">Muse CLI 로그인 쿠키 설정 안내</div>
+              <div>
+                <span className="font-medium text-indigo-300">방법 1 (자동 가져오기):</span>{' '}
+                크롬 브라우저에서 <span className="text-zinc-100">muse.ai</span>에 로그인해 놓은 상태에서 위{' '}
+                <span className="font-bold text-zinc-100">[브라우저에서 로그인 가져오기]</span>를 누르세요.
+              </div>
+              <div>
+                <span className="font-medium text-amber-300">방법 2 (Ego 브라우저 사용 시):</span>{' '}
+                Ego 브라우저는 보안상 자동 쿠키 읽기가 차단되어 있으므로, Ego 브라우저의{' '}
+                <span className="text-zinc-100">muse.ai</span> 탭에서 개발자도구(Mac{' '}
+                <span className="text-zinc-100">Cmd+Option+I</span> / Windows{' '}
+                <span className="text-zinc-100">F12</span>) → <span className="text-zinc-100">Application</span> →{' '}
+                <span className="text-zinc-100">Cookies</span> → <span className="text-zinc-100">https://muse.ai</span>에서{' '}
+                <span className="text-zinc-100">hatch_sess</span> 값을 복사해 위 입력칸에 붙여넣고{' '}
+                <span className="text-zinc-100">[쿠키 저장]</span>을 누르세요.
+              </div>
+            </div>
+            <input
+              type="text"
+              value={museCliPath}
+              onChange={(e) => setMuseCliPath(e.target.value)}
+              placeholder="Muse CLI 경로 (옵션, 예: ~/.local/bin/muse-cli)"
+              className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-sm text-white"
+            />
+          </section>
+            </>
+          )}
+
+          {activeTab === 'gemini' && (
+            <>
           {/* Gemini API */}
           <section className="space-y-3">
             <div className="flex items-center justify-between">
@@ -458,6 +631,28 @@ export const SettingsModal: React.FC = () => {
                 {keyTestResult.message}
               </div>
             )}
+            <div className="p-3.5 rounded-xl bg-zinc-950/80 border border-zinc-800 text-sm leading-relaxed text-zinc-300 space-y-2">
+              <div className="font-semibold text-white">Gemini API 요금제 · 무료 사용 범위 안내</div>
+              <div>
+                <span className="font-semibold text-amber-300">유료 요금제(결제 계정 연결) 필요 항목:</span>{' '}
+                Gemini API를 통한 <span className="text-zinc-100">이미지 생성</span>,{' '}
+                <span className="text-zinc-100">영상 생성(Veo)</span>,{' '}
+                <span className="text-zinc-100">BGM 생성(Lyria)</span> 및 대량·연속 TTS/STT 호출은 Google AI Studio 유료 결제 연결이 필요합니다.
+              </div>
+              <div className="space-y-1">
+                <div className="font-semibold text-emerald-300">무료로 이용 가능한 항목과 범위:</div>
+                <ul className="list-disc list-inside space-y-0.5 text-zinc-300">
+                  <li>
+                    <span className="font-medium text-zinc-100">Gemini API 무료 티어:</span>{' '}
+                    텍스트 기획·대본 작성, 프롬프트 번역, 소량 테스트용 TTS·STT(일일·분당 무료 할당량 범위 내, 초과 시 429 제한 발생)
+                  </li>
+                  <li>
+                    <span className="font-medium text-zinc-100">API 키 없이 100% 무료 사용:</span>{' '}
+                    기획(Gemini 웹·ChatGPT 웹), 이미지·영상(Google Flow·Muse AI·로컬 모션그래픽), 자막 STT(로컬 Whisper CLI), BGM(로컬 SA3)
+                  </li>
+                </ul>
+              </div>
+            </div>
 
             <div className="grid grid-cols-2 gap-3 pt-1">
               <div>
@@ -572,23 +767,17 @@ export const SettingsModal: React.FC = () => {
               </div>
             </div>
           </section>
+            </>
+          )}
 
+          {activeTab === 'youtube' && (
+            <>
           {/* YouTube OAuth */}
-          <section className="space-y-3 pt-2 border-t border-zinc-800">
+          <section className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="flex items-center gap-2 text-base font-semibold text-white whitespace-nowrap">
-                  <Youtube className="w-4 h-4 text-red-500 shrink-0" />
-                  유튜브 자동 업로드 OAuth 2.0 설정 (내부용 데스크톱 앱)
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setYtGuideOpen(true)}
-                  className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-medium text-zinc-200 flex items-center gap-1 cursor-pointer"
-                >
-                  <HelpCircle className="w-3.5 h-3.5 text-indigo-400" />
-                  설정 방법 안내
-                </button>
+              <div className="flex items-center gap-2 text-base font-semibold text-white whitespace-nowrap">
+                <Youtube className="w-4 h-4 text-red-500 shrink-0" />
+                유튜브 자동 업로드 OAuth 2.0 설정 (내부용 데스크톱 앱)
               </div>
               <div className="flex items-center gap-3 shrink-0">
                 <button
@@ -668,10 +857,57 @@ export const SettingsModal: React.FC = () => {
                 </>
               )}
             </div>
+            <div className="p-4 rounded-xl bg-zinc-950/70 border border-zinc-800 space-y-3 text-sm leading-relaxed text-zinc-300">
+              <div className="font-semibold text-white">
+                유튜브 OAuth 2.0 설정 방법 안내 (개인 Google 계정 기준)
+              </div>
+              <ol className="grid grid-cols-1 md:grid-cols-2 gap-3 list-decimal list-inside">
+                <li className="p-3 rounded-xl bg-zinc-900/70 border border-zinc-800">
+                  <span className="font-semibold text-white">YouTube Data API v3 활성화</span>
+                  <p className="text-sm text-zinc-300 mt-1">
+                    Google Cloud 프로젝트에서 <strong>YouTube Data API v3</strong>를 검색해 사용 설정(Enable)합니다.
+                  </p>
+                </li>
+                <li className="p-3 rounded-xl bg-zinc-900/70 border border-zinc-800">
+                  <span className="font-semibold text-white">
+                    OAuth 동의 화면 / 대상 설정 (외부 선택 &amp; 테스트 사용자 추가)
+                  </span>
+                  <div className="text-sm text-zinc-300 mt-1 space-y-1">
+                    <p>
+                      • 대상(Audience) 단계에서 <strong>외부(External)</strong>를 선택하고 만들기까지 완료합니다.
+                      (앱 심사·프로덕션 게시는 하지 않아도 됩니다.)
+                    </p>
+                    <p>
+                      • 완료 후 왼쪽 메뉴 <strong>대상(Audience)</strong> → <strong>테스트 사용자(Test users)</strong>에서{' '}
+                      <strong>사용자 추가</strong>를 눌러 업로드에 사용할 본인 Google 이메일을 반드시 등록하세요.
+                    </p>
+                  </div>
+                </li>
+                <li className="p-3 rounded-xl bg-zinc-900/70 border border-zinc-800">
+                  <span className="font-semibold text-white">데스크톱 앱 OAuth 클라이언트 생성</span>
+                  <p className="text-sm text-zinc-300 mt-1">
+                    <strong>클라이언트(Clients)</strong>(또는 사용자 인증 정보) → <strong>클라이언트 만들기</strong> →
+                    애플리케이션 유형을 <strong>데스크톱 앱(Desktop app)</strong>으로 선택해 발급된{' '}
+                    <strong>Client ID</strong>와 <strong>Client Secret</strong>을 설정 창에 입력합니다.
+                  </p>
+                </li>
+                <li className="p-3 rounded-xl bg-zinc-900/70 border border-zinc-800">
+                  <span className="font-semibold text-white">유튜브 채널 연결 시 보안 경고 통과</span>
+                  <p className="text-sm text-zinc-300 mt-1">
+                    테스트 모드에서는 로그인 시 <em>&ldquo;Google에서 확인하지 않은 앱&rdquo;</em> 화면이 나올 수 있습니다.
+                    이때 <strong>고급 → (앱 이름)(안전하지 않음)(으)로 이동</strong>을 눌러 허용하면 정상 연결됩니다.
+                  </p>
+                </li>
+              </ol>
+            </div>
           </section>
+            </>
+          )}
 
+          {activeTab === 'tools' && (
+            <>
           {/* Binary Paths */}
-          <section className="space-y-2.5 pt-2 border-t border-zinc-800">
+          <section className="space-y-3">
             <div className="flex items-center justify-between">
               <div className="text-sm font-semibold text-zinc-300">
                 고급 경로 설정 (자동 감지 실패 시에만 입력)
@@ -705,6 +941,86 @@ export const SettingsModal: React.FC = () => {
                 placeholder="Google Flow URL"
                 className="px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-sm text-white"
               />
+            </div>
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={whisperPath}
+                  onChange={(e) => setWhisperPath(e.target.value)}
+                  placeholder="로컬 Whisper CLI 경로 (whisper-cli, 옵션)"
+                  className="flex-1 min-w-[220px] px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-sm text-white"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const picked = await window.flowcut.pickFile({
+                      title: '로컬 Whisper CLI 실행 파일 선택 (whisper-cli)',
+                    });
+                    if (picked) setWhisperPath(picked);
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  찾기
+                </button>
+                {(() => {
+                  const isWhisperInstalled = Boolean(
+                    diagnostics?.whisperCli?.found && diagnostics?.whisperCli?.hasModel,
+                  );
+                  const isWhisperBusy = Boolean(
+                    whisperInstallProgress &&
+                      ['checking', 'installing_binary', 'downloading_model'].includes(
+                        whisperInstallProgress.phase,
+                      ),
+                  );
+                  return (
+                    <button
+                      type="button"
+                      disabled={isWhisperBusy}
+                      onClick={async () => {
+                        setWhisperInstallProgress({
+                          phase: 'checking',
+                          percent: 1,
+                          message: 'Whisper 자동 설치 준비 중...',
+                        });
+                        try {
+                          await window.flowcut.installWhisper();
+                          await refreshDiagnostics();
+                          setToast('whisper-cli 및 모델 자동 설치 완료!');
+                        } catch (err) {
+                          setToast(err instanceof Error ? err.message : String(err));
+                        }
+                      }}
+                      className={`px-3 py-1.5 rounded-lg disabled:opacity-50 text-xs font-semibold flex items-center gap-1 cursor-pointer shrink-0 transition ${
+                        isWhisperInstalled
+                          ? 'bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-400'
+                          : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                      }`}
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Whisper 자동 설치 ({isWhisperInstalled ? '설치됨' : '미설치'})
+                    </button>
+                  );
+                })()}
+              </div>
+              {whisperInstallProgress &&
+                ['checking', 'installing_binary', 'downloading_model'].includes(
+                  whisperInstallProgress.phase,
+                ) && (
+                  <div className="text-xs text-emerald-300 flex items-center justify-between gap-2">
+                    <span className="truncate">
+                      {whisperInstallProgress.message} ({whisperInstallProgress.percent}%)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void window.flowcut.cancelWhisperInstall()}
+                      className="text-red-300 hover:underline shrink-0 cursor-pointer"
+                    >
+                      취소
+                    </button>
+                  </div>
+                )}
             </div>
             <div className="space-y-2">
               <div className="flex flex-wrap items-center gap-2">
@@ -789,6 +1105,8 @@ export const SettingsModal: React.FC = () => {
                 )}
             </div>
           </section>
+            </>
+          )}
         </div>
 
         <div className="px-6 py-3.5 border-t border-zinc-800 flex justify-end gap-2 bg-zinc-950/60">
@@ -806,90 +1124,6 @@ export const SettingsModal: React.FC = () => {
           </button>
         </div>
       </div>
-
-      {ytGuideOpen && (
-        <div
-          onClick={handleYtGuideBackdropClick(() => setYtGuideOpen(false))}
-          className="fixed inset-0 z-[60] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
-        >
-          <div
-            {...ytGuideDragProps}
-            onClick={(e) => e.stopPropagation()}
-            className={`w-full max-w-2xl max-h-[85vh] bg-zinc-900 border border-zinc-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden ${
-              isYtGuideDragging ? 'select-none cursor-grabbing' : ''
-            }`}
-          >
-            <div className="px-6 py-4 border-b border-zinc-800 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2 text-base font-bold text-white">
-                <Youtube className="w-5 h-5 text-red-500 shrink-0" />
-                유튜브 OAuth 2.0 설정 방법 안내 (개인 Google 계정 기준)
-              </div>
-              <button
-                type="button"
-                onClick={() => setYtGuideOpen(false)}
-                className="p-1.5 rounded-lg hover:bg-zinc-800 text-zinc-400 hover:text-white cursor-pointer"
-                title="닫기 (Esc)"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-6 space-y-4 text-sm text-zinc-300 leading-relaxed">
-              <ol className="space-y-3 list-decimal list-inside">
-                <li className="p-3 rounded-xl bg-zinc-950 border border-zinc-800">
-                  <span className="font-semibold text-white">YouTube Data API v3 활성화</span>
-                  <p className="text-xs text-zinc-400 mt-1">
-                    Google Cloud 프로젝트에서 <strong>YouTube Data API v3</strong>를 검색해 사용 설정(Enable)합니다.
-                  </p>
-                </li>
-
-                <li className="p-3 rounded-xl bg-zinc-950 border border-zinc-800">
-                  <span className="font-semibold text-white">
-                    OAuth 동의 화면 / 대상 설정 (외부 선택 &amp; 테스트 사용자 추가)
-                  </span>
-                  <div className="text-xs text-zinc-400 mt-1 space-y-1">
-                    <p>
-                      • 대상(Audience) 단계에서 <strong>외부(External)</strong>를 선택하고 만들기까지 완료합니다.
-                      (앱 심사·프로덕션 게시는 하지 않아도 됩니다.)
-                    </p>
-                    <p>
-                      • 완료 후 왼쪽 메뉴 <strong>대상(Audience)</strong> → <strong>테스트 사용자(Test users)</strong>에서{' '}
-                      <strong>사용자 추가</strong>를 눌러 업로드에 사용할 본인 Google 이메일을 반드시 등록하세요.
-                    </p>
-                  </div>
-                </li>
-
-                <li className="p-3 rounded-xl bg-zinc-950 border border-zinc-800">
-                  <span className="font-semibold text-white">데스크톱 앱 OAuth 클라이언트 생성</span>
-                  <p className="text-xs text-zinc-400 mt-1">
-                    <strong>클라이언트(Clients)</strong>(또는 사용자 인증 정보) → <strong>클라이언트 만들기</strong> →
-                    애플리케이션 유형을 <strong>데스크톱 앱(Desktop app)</strong>으로 선택해 발급된{' '}
-                    <strong>Client ID</strong>와 <strong>Client Secret</strong>을 설정 창에 입력합니다.
-                  </p>
-                </li>
-
-                <li className="p-3 rounded-xl bg-zinc-950 border border-zinc-800">
-                  <span className="font-semibold text-white">유튜브 채널 연결 시 보안 경고 통과</span>
-                  <p className="text-xs text-zinc-400 mt-1">
-                    테스트 모드에서는 로그인 시 <em>&ldquo;Google에서 확인하지 않은 앱&rdquo;</em> 화면이 나올 수 있습니다.
-                    이때 <strong>고급 → (앱 이름)(안전하지 않음)(으)로 이동</strong>을 눌러 허용하면 정상 연결됩니다.
-                  </p>
-                </li>
-              </ol>
-            </div>
-
-            <div className="px-6 py-3.5 border-t border-zinc-800 flex justify-end bg-zinc-950/60">
-              <button
-                type="button"
-                onClick={() => setYtGuideOpen(false)}
-                className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-sm font-semibold text-white cursor-pointer"
-              >
-                확인
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

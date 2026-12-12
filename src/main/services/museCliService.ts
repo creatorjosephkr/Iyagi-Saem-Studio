@@ -1,0 +1,742 @@
+import { execFile, spawn } from 'node:child_process';
+import fsSync from 'node:fs';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
+
+const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif']);
+const VIDEO_EXTS = new Set(['.mp4', '.webm', '.mov', '.mkv']);
+
+export function getMuseCliCookiesPath(): string {
+  return path.join(os.homedir(), '.config', 'muse-cli', 'cookies.txt');
+}
+
+export async function resolveMuseCliPath(customPath?: string): Promise<string | null> {
+  if (customPath && fsSync.existsSync(customPath)) {
+    return customPath;
+  }
+
+  const isWin = process.platform === 'win32';
+  const candidates: string[] = isWin
+    ? [
+        path.join(os.homedir(), '.local', 'bin', 'muse-cli.exe'),
+        path.join(
+          process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'),
+          'Programs',
+          'muse-cli',
+          'muse-cli.exe',
+        ),
+      ]
+    : [
+        path.join(os.homedir(), '.local', 'bin', 'muse-cli'),
+        '/opt/homebrew/bin/muse-cli',
+        '/usr/local/bin/muse-cli',
+      ];
+
+  for (const c of candidates) {
+    if (fsSync.existsSync(c)) return c;
+  }
+
+  try {
+    const whichCmd = isWin ? 'where' : 'which';
+    const { stdout } = await execFileAsync(whichCmd, ['muse-cli'], { timeout: 5000 });
+    const first = stdout.split(/\r?\n/).find((l) => l.trim().length > 0);
+    if (first && fsSync.existsSync(first.trim())) return first.trim();
+  } catch {
+    // Not on PATH
+  }
+
+  return null;
+}
+
+export function hasMuseHatchSessCookie(raw: string): boolean {
+  return (
+    /hatch_sess\s*=\s*[^;\s]+/i.test(raw) ||
+    /\thatch_sess\t[^\r\n\t]+/i.test(raw) ||
+    /"hatch_sess"\s*:\s*"[^"]+"/i.test(raw)
+  );
+}
+
+export async function checkMuseCliStatus(customPath?: string): Promise<{
+  found: boolean;
+  path?: string;
+  version?: string;
+  hasCookies: boolean;
+}> {
+  const cookiesPath = getMuseCliCookiesPath();
+  let hasCookies = false;
+  try {
+    const raw = await fs.readFile(cookiesPath, 'utf8');
+    hasCookies = hasMuseHatchSessCookie(raw);
+  } catch {
+    hasCookies = false;
+  }
+
+  const binPath = await resolveMuseCliPath(customPath);
+  if (!binPath) {
+    return { found: false, hasCookies };
+  }
+
+  try {
+    const { stdout } = await execFileAsync(binPath, ['--version'], {
+      timeout: 5000,
+      env: { ...process.env, MUSE_NO_UPDATE_CHECK: '1' },
+    });
+    return { found: true, path: binPath, version: stdout.trim() || 'installed', hasCookies };
+  } catch {
+    return { found: true, path: binPath, version: 'installed', hasCookies };
+  }
+}
+
+export function formatMuseCliPrompt(
+  mode: 'image' | 'video',
+  prompt: string,
+  aspectRatio: '9:16' | '16:9',
+  hasRefs: boolean,
+  durationSec?: number,
+): string {
+  if (mode === 'image') {
+    if (hasRefs) {
+      return `Using the attached reference image(s), strictly preserve the exact same character face, hairstyle, outfit/clothing, accessories, colors, and art style (do NOT change the character's clothes or uniform), create a high-quality ${aspectRatio} image (no text, no watermarks): ${prompt}`;
+    }
+    return `Create a high-quality ${aspectRatio} image (no text, no watermarks): ${prompt}`;
+  }
+
+  if (hasRefs) {
+    return `Animate the attached reference image as the exact starting frame into a ${aspectRatio} video${durationSec ? ` (${durationSec}s)` : ''} (strictly preserve the exact character, pose, background, colors, and art style from the attached image; no text, no watermarks): ${prompt}`;
+  }
+  return `I want to create a ${aspectRatio} video${durationSec ? ` (${durationSec}s)` : ''} (no text, no watermarks): ${prompt}`;
+}
+
+export async function resolveMuseCliPythonPath(museCliBinPath: string): Promise<string | null> {
+  const isWin = process.platform === 'win32';
+  try {
+    let resolved = museCliBinPath;
+    try {
+      resolved = fsSync.realpathSync(museCliBinPath);
+    } catch {
+      // keep original
+    }
+
+    const dir = path.dirname(resolved);
+    const siblingNames = isWin ? ['python.exe', 'python3.exe'] : ['python', 'python3'];
+    for (const name of siblingNames) {
+      const p = path.join(dir, name);
+      if (fsSync.existsSync(p)) return p;
+    }
+
+    // Try reading shebang
+    const fd = await fs.open(resolved, 'r');
+    try {
+      const buf = Buffer.alloc(512);
+      const { bytesRead } = await fd.read(buf, 0, 512, 0);
+      const text = buf.subarray(0, bytesRead).toString('utf8');
+      if (text.startsWith('#!')) {
+        const firstLine = text.split(/\r?\n/)[0].slice(2).trim();
+        const parts = firstLine.split(/\s+/);
+        let cand = parts[0];
+        if (cand.endsWith('/env') && parts.length > 1) {
+          cand = parts[1];
+        }
+        if (cand && fsSync.existsSync(cand)) {
+          return cand;
+        }
+      }
+    } finally {
+      await fd.close();
+    }
+  } catch {
+    // ignore
+  }
+
+  return null;
+}
+
+export function parseMuseCliJsonOutput<T = unknown>(stdout: string): T | null {
+  const trimmed = stdout.trim();
+  if (!trimmed) return null;
+  try {
+    return JSON.parse(trimmed) as T;
+  } catch {
+    // Fallback: try parsing from the last JSON object/array start
+  }
+
+  const lines = trimmed.split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const candidate = lines.slice(i).join('\n').trim();
+    if (!candidate.startsWith('{') && !candidate.startsWith('[')) continue;
+    try {
+      return JSON.parse(candidate) as T;
+    } catch {
+      // keep scanning
+    }
+  }
+  return null;
+}
+
+export function selectBestDownloadedMedia(
+  files: string[],
+  mode: 'image' | 'video',
+): string | null {
+  const allowed = mode === 'video' ? VIDEO_EXTS : IMAGE_EXTS;
+  const matched = files.filter((f) => allowed.has(path.extname(f).toLowerCase()));
+  if (matched.length > 0) {
+    return matched[matched.length - 1];
+  }
+  return null;
+}
+
+async function listFilesRecursive(dir: string): Promise<string[]> {
+  const results: string[] = [];
+  const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...(await listFilesRecursive(full)));
+    } else if (entry.isFile()) {
+      results.push(full);
+    }
+  }
+  return results;
+}
+
+export function formatMuseAuthExportError(rawOutput: string): string {
+  const normalized = (rawOutput || '').trim();
+  if (/no muse\.ai login|could not read a muse\.ai login|hatch_sess/i.test(normalized)) {
+    return 'Chrome·Brave·Firefox에 muse.ai 로그인 기록이 없습니다. 해당 브라우저에서 muse.ai에 로그인 후 다시 시도하거나, 아래 입력칸에 Ego 브라우저의 hatch_sess 쿠키 값을 붙여넣어 저장해주세요.';
+  }
+  const firstMeaningful = normalized
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find((l) => l.length > 0 && !l.startsWith('Command failed:'));
+  return firstMeaningful
+    ? `브라우저 쿠키 가져오기 실패: ${firstMeaningful}`
+    : '브라우저 쿠키를 가져오지 못했습니다. 지원 브라우저 로그인 또는 hatch_sess 직접 입력을 이용해주세요.';
+}
+
+export async function exportMuseCliCookiesFromBrowser(customPath?: string): Promise<{
+  ok: boolean;
+  message: string;
+}> {
+  const initialStatus = await checkMuseCliStatus(customPath);
+  if (!initialStatus.found || !initialStatus.path) {
+    return {
+      ok: false,
+      message: 'muse-cli 실행 파일을 찾을 수 없습니다. 설치 후 경로를 확인해주세요.',
+    };
+  }
+  const binPath = initialStatus.path;
+  try {
+    const { stdout, stderr } = await execFileAsync(binPath, ['auth', 'export', '--browser', 'auto'], {
+      timeout: 60_000,
+      env: { ...process.env, MUSE_NO_UPDATE_CHECK: '1' },
+    });
+    const combined = `${stdout}\n${stderr}`.trim();
+    const status = await checkMuseCliStatus(customPath);
+    if (status.hasCookies) {
+      return {
+        ok: true,
+        message: '브라우저에서 Muse AI 로그인 쿠키를 가져왔습니다.',
+      };
+    }
+    return {
+      ok: false,
+      message: formatMuseAuthExportError(combined),
+    };
+  } catch (err) {
+    const status = await checkMuseCliStatus(customPath);
+    if (status.hasCookies) {
+      return {
+        ok: true,
+        message: '브라우저에서 Muse AI 로그인 쿠키를 가져왔습니다.',
+      };
+    }
+    const errObj = err as { stdout?: string; stderr?: string; message?: string };
+    const combined = [errObj?.stderr, errObj?.stdout, errObj?.message].filter(Boolean).join('\n');
+    return {
+      ok: false,
+      message: formatMuseAuthExportError(combined),
+    };
+  }
+}
+
+export async function saveMuseCliCookiesManual(cookieInput: string): Promise<{
+  ok: boolean;
+  message: string;
+}> {
+  const trimmed = (cookieInput || '').trim();
+  if (!trimmed) {
+    return { ok: false, message: '쿠키 값 또는 hatch_sess 값을 입력해주세요.' };
+  }
+  const normalized = trimmed.includes('=') ? trimmed : `hatch_sess=${trimmed}`;
+  if (!/hatch_sess\s*=\s*[^;\s]+/i.test(normalized)) {
+    return { ok: false, message: '유효한 hatch_sess 쿠키 값이 필요합니다.' };
+  }
+  const cookiesPath = getMuseCliCookiesPath();
+  await fs.mkdir(path.dirname(cookiesPath), { recursive: true, mode: 0o700 });
+  await fs.writeFile(cookiesPath, `${normalized}\n`, { encoding: 'utf8', mode: 0o600 });
+  await fs.chmod(cookiesPath, 0o600).catch(() => {});
+  return { ok: true, message: 'Muse CLI 쿠키를 저장했습니다.' };
+}
+
+export class MuseCliService {
+  private activeChild: ReturnType<typeof spawn> | null = null;
+  private cancelled = false;
+
+  cancel(): void {
+    this.cancelled = true;
+    if (this.activeChild) {
+      this.activeChild.kill('SIGTERM');
+      this.activeChild = null;
+    }
+  }
+
+  private runCli(
+    binPath: string,
+    args: string[],
+    options: { timeoutMs?: number; onLog?: (line: string) => void } = {},
+  ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+    return new Promise((resolve, reject) => {
+      const child = spawn(binPath, args, {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env, MUSE_NO_UPDATE_CHECK: '1' },
+      });
+      this.activeChild = child;
+
+      let stdout = '';
+      let stderr = '';
+      let settled = false;
+
+      const timer = options.timeoutMs
+        ? setTimeout(() => {
+            if (!settled) {
+              settled = true;
+              child.kill('SIGTERM');
+              reject(new Error(`muse-cli 실행 시간이 ${options.timeoutMs}ms를 초과했습니다.`));
+            }
+          }, options.timeoutMs)
+        : null;
+
+      child.stdout?.on('data', (chunk: Buffer) => {
+        const s = chunk.toString('utf8');
+        stdout += s;
+        for (const line of s.split(/\r?\n/)) {
+          const t = line.trim();
+          if (t) options.onLog?.(t);
+        }
+      });
+
+      child.stderr?.on('data', (chunk: Buffer) => {
+        const s = chunk.toString('utf8');
+        stderr += s;
+        for (const line of s.split(/\r?\n/)) {
+          const t = line.trim();
+          if (t) options.onLog?.(`[muse-cli] ${t}`);
+        }
+      });
+
+      child.on('error', (err) => {
+        if (timer) clearTimeout(timer);
+        this.activeChild = null;
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+      });
+
+      child.on('close', (code) => {
+        if (timer) clearTimeout(timer);
+        this.activeChild = null;
+        if (!settled) {
+          settled = true;
+          resolve({ exitCode: code ?? 0, stdout, stderr });
+        }
+      });
+    });
+  }
+
+  async ensureThread(options: {
+    projectName: string;
+    existingThreadId?: string;
+    customPath?: string;
+    onLog?: (line: string) => void;
+  }): Promise<string> {
+    if (options.existingThreadId?.trim()) {
+      return options.existingThreadId.trim();
+    }
+    const binPath = await resolveMuseCliPath(options.customPath);
+    if (!binPath) {
+      throw new Error('muse-cli 실행 파일을 찾을 수 없습니다. 설정에서 Muse CLI를 확인해주세요.');
+    }
+    const title = options.projectName || 'Iyagi Saem Studio';
+    options.onLog?.(`$ muse-cli session-start --title "${title}"`);
+    const res = await this.runCli(
+      binPath,
+      ['session-start', '--title', title],
+      { timeoutMs: 45_000, onLog: options.onLog },
+    );
+    if (res.exitCode !== 0) {
+      throw new Error(res.stderr.trim() || res.stdout.trim() || 'Muse CLI 새 채팅 생성 실패');
+    }
+    const parsed = parseMuseCliJsonOutput<{ session_id?: string; id?: string }>(res.stdout);
+    const sid = parsed?.session_id || parsed?.id;
+    if (!sid) {
+      throw new Error('Muse CLI 새 채팅 ID를 받지 못했습니다.');
+    }
+    options.onLog?.(`✓ 스레드 생성됨: ${sid}`);
+    return sid;
+  }
+
+  async generateMedia(options: {
+    mode: 'image' | 'video';
+    prompt: string;
+    aspectRatio: '9:16' | '16:9';
+    durationSec?: number;
+    outputPath: string;
+    threadId?: string;
+    projectName: string;
+    customPath?: string;
+    referenceFiles?: string[];
+    onLog?: (line: string) => void;
+  }): Promise<{ savedPath: string; threadId: string; replyText?: string }> {
+    this.cancelled = false;
+    const binPath = await resolveMuseCliPath(options.customPath);
+    if (!binPath) {
+      throw new Error('muse-cli 실행 파일을 찾을 수 없습니다. 설정에서 Muse CLI를 확인해주세요.');
+    }
+
+    const threadId = await this.ensureThread({
+      projectName: options.projectName,
+      existingThreadId: options.threadId,
+      customPath: options.customPath,
+      onLog: options.onLog,
+    });
+    if (this.cancelled) {
+      throw new Error('사용자에 의해 취소되었습니다.');
+    }
+
+    // Filter reference files to those existing on disk
+    const rawRefs = (options.referenceFiles || []).filter(
+      (p) => typeof p === 'string' && p.trim().length > 0 && fsSync.existsSync(p),
+    );
+    // For video generation, use the starting scene image as the single reference frame
+    const existingRefs = options.mode === 'video' ? rawRefs.slice(0, 1) : rawRefs;
+
+    const formattedPrompt = formatMuseCliPrompt(
+      options.mode,
+      options.prompt,
+      options.aspectRatio,
+      existingRefs.length > 0,
+      options.durationSec,
+    );
+
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'flowcut-muse-cli-'));
+    try {
+      const waitSec = options.mode === 'video' ? 360 : 240;
+      const shortPrompt =
+        formattedPrompt.length > 72 ? `${formattedPrompt.slice(0, 72)}...` : formattedPrompt;
+
+      let res: { exitCode: number; stdout: string; stderr: string };
+
+      if (existingRefs.length > 0) {
+        const pythonPath = await resolveMuseCliPythonPath(binPath);
+        if (!pythonPath) {
+          throw new Error('muse-cli 파이썬 런타임을 찾을 수 없어 레퍼런스 이미지를 업로드할 수 없습니다.');
+        }
+
+        options.onLog?.(
+          `📎 레퍼런스 이미지 ${existingRefs.length}장 첨부 준비 중 (${existingRefs.map((f) => path.basename(f)).join(', ')})`,
+        );
+
+        const configPath = path.join(tmpDir, 'runner_config.json');
+        const scriptPath = path.join(tmpDir, 'send_with_refs.py');
+
+        await fs.writeFile(
+          configPath,
+          JSON.stringify({
+            thread_id: threadId,
+            prompt: formattedPrompt,
+            wait_sec: waitSec,
+            download_dir: tmpDir,
+            reference_files: existingRefs,
+          }),
+          'utf8',
+        );
+
+        // Self-contained runner using muse_cli package
+        const pyScript = `import base64
+import hashlib
+import json
+import mimetypes
+import os
+import sys
+import time
+from pathlib import Path
+
+from muse_cli.cli import (
+    POLL,
+    SETTLE,
+    AuthError,
+    connect,
+    event_resources,
+    fmt_event,
+    is_reply,
+    load_config,
+    save_resources,
+)
+from muse_cli.gateway import GatewayError
+
+CHUNK_SIZE = 36_000  # 36,000 raw bytes -> 48,000 base64 chars (under 65,535 Noise frame limit)
+
+def guess_mime(path):
+    mime, _ = mimetypes.guess_type(path)
+    return mime or "image/png"
+
+def upload_file_chunked(gw, vm_path, data):
+    total = len(data)
+    if total == 0:
+        gw.call_json(
+            "fs.write",
+            body={
+                "path": vm_path,
+                "overwrite": True,
+                "append": False,
+                "create_parent": True,
+                "data_base64": "",
+            },
+            timeout=60,
+        )
+        return
+    for offset in range(0, total, CHUNK_SIZE):
+        chunk = data[offset : offset + CHUNK_SIZE]
+        gw.call_json(
+            "fs.write",
+            body={
+                "path": vm_path,
+                "overwrite": offset == 0,
+                "append": offset > 0,
+                "create_parent": offset == 0,
+                "data_base64": base64.b64encode(chunk).decode("ascii"),
+            },
+            timeout=60,
+        )
+
+def main():
+    if len(sys.argv) < 2:
+        print(json.dumps({"error": "missing config path"}))
+        sys.exit(1)
+
+    with open(sys.argv[1], "r", encoding="utf-8") as f:
+        cfg = json.load(f)
+
+    thread_id = cfg["thread_id"]
+    prompt = cfg["prompt"]
+    wait_sec = int(cfg.get("wait_sec", 240))
+    download_dir = cfg["download_dir"]
+    ref_files = cfg.get("reference_files", [])
+
+    cli_cfg = load_config()
+    gw = connect(cli_cfg)
+
+    try:
+        uploaded_items = []
+        ts = int(time.time() * 1000)
+        for idx, fpath in enumerate(ref_files):
+            p = Path(fpath)
+            if not p.is_file():
+                continue
+            data = p.read_bytes()
+            safe_name = "".join(c if c.isalnum() or c in "._-" else "_" for c in p.name)
+            vm_path = f"workspace/user/media_library/image/{ts}_{idx}_{safe_name}"
+
+            sys.stderr.write(f"[muse-cli] Uploading reference: {p.name} ({len(data)} bytes)\\n")
+            sys.stderr.flush()
+
+            upload_file_chunked(gw, vm_path, data)
+
+            uploaded_items.append({
+                "type": "file_ref",
+                "path": vm_path,
+                "filename": p.name,
+                "mime_type": guess_mime(p.name),
+                "bytes_len": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+            })
+
+        scope = {"session_id": thread_id} if thread_id else {}
+        h = gw.call_json("chat.history", body={"limit": 1, **scope}, timeout=30)
+        baseline = max((e.get("seq") or 0 for e in h.get("chat_events", [])), default=0)
+
+        items = list(uploaded_items)
+        items.append({"type": "text", "text": prompt})
+
+        sys.stderr.write(f"[muse-cli] Sending turn with {len(uploaded_items)} attached reference(s)...\\n")
+        sys.stderr.flush()
+
+        params = {
+            "items": items,
+            "node_id": cli_cfg["node_id"],
+            "capabilities": {},
+        }
+        if thread_id:
+            params["session_id"] = thread_id
+
+        stream_sid = gw._open("chat.stream", body=params)
+
+        # Poll history for assistant reply (matching muse_cli.cli.cmd_send)
+        reply = None
+        deadline = time.time() + wait_sec
+        while time.time() < deadline and reply is None:
+            try:
+                h = gw.call_json("chat.history", body={"limit": 10, **scope}, timeout=30)
+            except (GatewayError, TimeoutError, OSError):
+                time.sleep(POLL)
+                continue
+            evs = sorted(h.get("chat_events", []), key=lambda e: e.get("seq", 0))
+            for ev in evs:
+                if is_reply(ev, baseline):
+                    reply = fmt_event(ev)
+                    break
+            if reply is None:
+                time.sleep(POLL)
+
+        result = {"sent": True, "stream": stream_sid}
+        if reply:
+            last_seq = reply.get("seq") or 0
+            quiet_since = time.time()
+            while time.time() < deadline:
+                if time.time() - quiet_since >= SETTLE:
+                    break
+                time.sleep(POLL)
+                try:
+                    h = gw.call_json("chat.history", body={"limit": 20, **scope}, timeout=30)
+                except (GatewayError, TimeoutError, OSError):
+                    continue
+                except AuthError:
+                    break
+                seq = max([e.get("seq") or 0 for e in h.get("chat_events", [])] or [0])
+                if seq > last_seq:
+                    last_seq = seq
+                    quiet_since = time.time()
+
+            try:
+                h = gw.call_json("chat.history", body={"limit": 20, **scope}, timeout=30)
+                res = []
+                seen_paths = set()
+                for ev in h.get("chat_events", []):
+                    if (ev.get("seq") or 0) <= baseline:
+                        continue
+                    ename = ev.get("event_name", "")
+                    payload = ev.get("payload", {}) if isinstance(ev.get("payload"), dict) else {}
+                    if ename == "message.user" or payload.get("role") == "user":
+                        continue
+                    for r in event_resources(ev):
+                        rpath = r.get("path")
+                        if rpath and rpath not in seen_paths:
+                            seen_paths.add(rpath)
+                            res.append(r)
+                result["downloads"] = save_resources(gw, res, download_dir, overwrite=False)
+            except (AuthError, GatewayError, TimeoutError, OSError) as e:
+                result["download_error"] = str(e)
+            result["reply"] = reply
+        else:
+            result["note"] = f"no assistant reply within {wait_sec}s"
+
+        print(json.dumps(result))
+    finally:
+        gw.close()
+
+if __name__ == "__main__":
+    main()
+`;
+        await fs.writeFile(scriptPath, pyScript, 'utf8');
+
+        options.onLog?.(
+          `$ muse-cli send "${shortPrompt}" (+${existingRefs.length} refs) --thread ${threadId} --wait ${waitSec}`,
+        );
+        options.onLog?.(
+          `⏳ Muse AI ${options.mode === 'video' ? '영상' : '이미지'} 생성 및 다운로드 대기 중 (레퍼런스 반영)...`,
+        );
+
+        res = await this.runCli(
+          pythonPath,
+          [scriptPath, configPath],
+          { timeoutMs: (waitSec + 60) * 1000, onLog: options.onLog },
+        );
+      } else {
+        options.onLog?.(
+          `$ muse-cli send "${shortPrompt}" --thread ${threadId} --wait ${waitSec} --download ...`,
+        );
+        options.onLog?.(
+          `⏳ Muse AI ${options.mode === 'video' ? '영상' : '이미지'} 생성 및 다운로드 대기 중...`,
+        );
+        res = await this.runCli(
+          binPath,
+          [
+            'send',
+            formattedPrompt,
+            '--thread',
+            threadId,
+            '--wait',
+            String(waitSec),
+            '--download',
+            tmpDir,
+          ],
+          { timeoutMs: (waitSec + 30) * 1000, onLog: options.onLog },
+        );
+      }
+
+      if (res.exitCode !== 0) {
+        throw new Error(
+          res.stderr.trim() || res.stdout.trim() || `muse-cli 종료 코드 ${res.exitCode}`,
+        );
+      }
+
+      const parsed = parseMuseCliJsonOutput<{
+        downloads?: Array<{ path?: string; saved_to?: string; file?: string }>;
+        download_error?: string;
+        reply?: { text?: string };
+        note?: string;
+      }>(res.stdout);
+
+      if (parsed?.download_error) {
+        throw new Error(`Muse CLI 다운로드 오류: ${parsed.download_error}`);
+      }
+
+      const diskFiles = await listFilesRecursive(tmpDir);
+      const fromJson = (parsed?.downloads || [])
+        .map((d) => d.saved_to || d.file || d.path || '')
+        .filter((p) => p && fsSync.existsSync(p));
+      const allCandidates = [...new Set([...fromJson, ...diskFiles])];
+      const chosen = selectBestDownloadedMedia(allCandidates, options.mode);
+
+      if (!chosen) {
+        throw new Error(
+          parsed?.note ||
+            `Muse CLI 응답에서 ${options.mode === 'video' ? '영상' : '이미지'} 파일을 찾지 못했습니다.`,
+        );
+      }
+
+      const st = await fs.stat(chosen);
+      if (st.size <= 1024) {
+        throw new Error('Muse CLI에서 내려받은 파일 크기가 비정상적으로 작습니다.');
+      }
+
+      await fs.mkdir(path.dirname(options.outputPath), { recursive: true });
+      await fs.copyFile(chosen, options.outputPath);
+      options.onLog?.(
+        `✓ 저장 완료: ${path.basename(options.outputPath)} (${Math.round(st.size / 1024)} KB)`,
+      );
+      return {
+        savedPath: options.outputPath,
+        threadId,
+        replyText: parsed?.reply?.text,
+      };
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+}

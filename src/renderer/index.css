@@ -101,6 +101,21 @@ html.light {
   --color-zinc-100: #09090b;
 }
 
+html.light .theme-keep-dark {
+  color-scheme: dark;
+  --color-white: #f4f4f6;
+  --color-zinc-950: #09090b;
+  --color-zinc-900: #18181b;
+  --color-zinc-800: #27272a;
+  --color-zinc-700: #3f3f46;
+  --color-zinc-600: #52525b;
+  --color-zinc-500: #808392;
+  --color-zinc-400: #9da0ae;
+  --color-zinc-300: #bec0cc;
+  --color-zinc-200: #dadbe2;
+  --color-zinc-100: #ececf0;
+}
+
 html.light .text-white:not([class~="bg-indigo-600"]):not([class~="bg-indigo-500"]):not([class~="bg-red-600"]):not([class~="bg-red-500"]):not([class~="bg-emerald-600"]):not([class~="bg-emerald-500"]):not([class~="bg-sky-600"]):not([class~="bg-amber-600"]):not([class~="bg-fuchsia-600"]):not([class~="bg-violet-600"]):not([class*="bg-gradient-to-"]):not([class*="bg-black"]):not(.aurora-btn-generating):not(.theme-keep-dark):not(.theme-keep-dark *) {
   color: #09090b;
 }
@@ -145,6 +160,24 @@ html.light [data-timeline-item-kind="subtitle"] {
   background-color: rgba(245, 158, 11, 0.22);
   border-color: #d97706;
   color: #78350f;
+}
+
+html.light [data-timeline-item-kind="ai-disclosure"] {
+  background-color: rgba(16, 185, 129, 0.2);
+  border-color: #059669;
+  color: #064e3b;
+}
+
+html.light [data-timeline-item-kind="ai-disclosure"][class*="ring-"] {
+  background-color: rgba(16, 185, 129, 0.32);
+  border-color: #047857;
+  color: #064e3b;
+}
+
+html.light [data-timeline-item-kind="ai-disclosure-placeholder"] {
+  background-color: rgba(16, 185, 129, 0.12);
+  border-color: #059669;
+  color: #065f46;
 }
 
 html.light [data-timeline-item-kind="video"] {

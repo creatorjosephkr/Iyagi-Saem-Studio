@@ -341,6 +341,11 @@ export const PlannerView: React.FC = () => {
       setToast('먼저 만들고 싶은 영상 주제를 입력해주세요.');
       return;
     }
+    if (!trimmedArtStyle) {
+      setArtStyleListExpanded(true);
+      setToast('화풍을 선택하거나 직접 입력해주세요.');
+      return;
+    }
     const targetProvider = providerOverride ?? activePlanProvider;
     if (providerOverride && providerOverride !== activePlanProvider) {
       await updateSettings({ planProvider: providerOverride });
@@ -1093,14 +1098,20 @@ export const PlannerView: React.FC = () => {
             </div>
             <button
               onClick={() => void handleGeneratePlan()}
-              disabled={generating}
-              className="w-full flex-1 py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-sm font-bold text-white flex items-center justify-center gap-2 shadow-lg shadow-indigo-500/20 whitespace-nowrap cursor-pointer transition"
+              disabled={generating || !trimmedArtStyle}
+              title={!trimmedArtStyle ? '화풍을 선택하거나 직접 입력해주세요.' : undefined}
+              className="w-full flex-1 py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-sm font-bold text-white flex items-center justify-center gap-2 shadow-lg shadow-indigo-500/20 whitespace-nowrap cursor-pointer transition"
             >
               <Wand2 className="w-4 h-4" />
               {generating ? '기획 중...' : 'AI 기획 생성'}
             </button>
           </div>
         </div>
+        {!trimmedArtStyle && (
+          <p className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2">
+            화풍을 선택하거나 직접 입력해야 AI 기획을 생성할 수 있습니다.
+          </p>
+        )}
 
         <div>
           <label className="block text-sm font-medium text-zinc-300 mb-1">
