@@ -9,6 +9,7 @@ import {
   nativeTheme,
   protocol,
   screen,
+  session,
   shell,
 } from 'electron';
 import fs from 'node:fs';
@@ -37,6 +38,7 @@ import {
   checkMuseCliStatus,
   exportMuseCliCookiesFromBrowser,
   installMuseCli,
+  saveMuseCliCookiesFromJar,
   saveMuseCliCookiesManual,
 } from './services/museCliService';
 import {
@@ -1720,9 +1722,173 @@ function registerIpcHandlers(): void {
     },
   );
 
+let activeMuseAuthWindow: BrowserWindow | null = null;
+
+function buildCleanChromeUserAgent(rawUa: string): string {
+  return rawUa
+    .replace(/\s*Electron\/\S+/gi, '')
+    .replace(/\s*iyagi-saem-studio\/\S+/gi, '')
+    .replace(/\s*IyagiSaemStudio\/\S+/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+async function captureMuseCookiesViaLoginWindow(): Promise<{ ok: boolean; message: string }> {
+  if (activeMuseAuthWindow && !activeMuseAuthWindow.isDestroyed()) {
+    activeMuseAuthWindow.focus();
+    return {
+      ok: false,
+      message: '이미 Muse AI 로그인 창이 열려 있습니다. 로그인을 완료해주세요.',
+    };
+  }
+
+  const ses = session.fromPartition('persist:muse-auth');
+  const cleanUa = buildCleanChromeUserAgent(ses.getUserAgent());
+  ses.setUserAgent(cleanUa);
+
+  const win = new BrowserWindow({
+    width: 1080,
+    height: 760,
+    parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
+    title: 'Muse AI 로그인 (로그인 완료 시 자동 저장)',
+    autoHideMenuBar: true,
+    backgroundColor: '#09090b',
+    webPreferences: {
+      partition: 'persist:muse-auth',
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  activeMuseAuthWindow = win;
+
+  win.webContents.setUserAgent(cleanUa);
+  win.webContents.setWindowOpenHandler(() => ({
+    action: 'allow',
+    overrideBrowserWindowOptions: {
+      width: 560,
+      height: 700,
+      autoHideMenuBar: true,
+      webPreferences: {
+        partition: 'persist:muse-auth',
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    },
+  }));
+  win.webContents.on('did-create-window', (childWin) => {
+    childWin.webContents.setUserAgent(cleanUa);
+  });
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let captureTimer: ReturnType<typeof setTimeout> | null = null;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+    let pageLoaded = false;
+
+    const cleanup = () => {
+      if (captureTimer) {
+        clearTimeout(captureTimer);
+        captureTimer = null;
+      }
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      ses.cookies.removeListener('changed', onCookieChanged);
+      if (activeMuseAuthWindow === win) {
+        activeMuseAuthWindow = null;
+      }
+    };
+
+    const finish = (result: { ok: boolean; message: string }) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (!win.isDestroyed()) {
+        win.close();
+      }
+      resolve(result);
+    };
+
+    const tryExtractCookies = async () => {
+      if (settled) return;
+      try {
+        const all = await ses.cookies.get({ domain: 'muse.ai' });
+        const nowSec = Math.floor(Date.now() / 1000);
+        const validSess = all.find(
+          (c) =>
+            c.name === 'hatch_sess' &&
+            c.value.trim().length > 0 &&
+            (!c.expirationDate || c.expirationDate > nowSec),
+        );
+        if (!validSess) return;
+
+        // Wait briefly so companion cookies finish settling after login
+        if (!captureTimer) {
+          captureTimer = setTimeout(async () => {
+            captureTimer = null;
+            if (settled) return;
+            try {
+              const latest = await ses.cookies.get({ domain: 'muse.ai' });
+              const saved = await saveMuseCliCookiesFromJar(latest);
+              if (saved.ok) {
+                finish(saved);
+              }
+            } catch {
+              // keep waiting
+            }
+          }, 900);
+        }
+      } catch {
+        // ignore transient errors
+      }
+    };
+
+    const onCookieChanged = (_event: Electron.Event, cookie: Electron.Cookie, _cause: string, removed: boolean) => {
+      if (removed) return;
+      if (cookie.name === 'hatch_sess' && cookie.value.trim().length > 0) {
+        void tryExtractCookies();
+      }
+    };
+
+    ses.cookies.on('changed', onCookieChanged);
+
+    win.webContents.on('did-finish-load', () => {
+      pageLoaded = true;
+      void tryExtractCookies();
+    });
+
+    pollTimer = setInterval(() => {
+      if (pageLoaded) {
+        void tryExtractCookies();
+      }
+    }, 1500);
+
+    win.on('closed', () => {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        resolve({
+          ok: false,
+          message:
+            'Muse AI 로그인 창이 닫혔습니다. 로그인을 완료하면 쿠키가 자동으로 저장됩니다.',
+        });
+      }
+    });
+
+    void win.loadURL('https://muse.ai');
+  });
+}
+
   ipcMain.handle('museCli:syncCookies', async () => {
     const settings = await settingsStore.getPublicSettings();
-    return exportMuseCliCookiesFromBrowser(settings.customMuseCliPath);
+    const directRes = await exportMuseCliCookiesFromBrowser(settings.customMuseCliPath);
+    if (directRes.ok) {
+      return directRes;
+    }
+    return captureMuseCookiesViaLoginWindow();
   });
 
   ipcMain.handle('museCli:saveCookies', async (_e, cookieInput: string) => {

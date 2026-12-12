@@ -283,6 +283,55 @@ export async function saveMuseCliCookiesManual(cookieInput: string): Promise<{
   return { ok: true, message: 'Muse CLI 쿠키를 저장했습니다.' };
 }
 
+export async function saveMuseCliCookiesFromJar(
+  cookies: Array<{
+    domain?: string;
+    name: string;
+    value: string;
+    path?: string;
+    secure?: boolean;
+    httpOnly?: boolean;
+    expirationDate?: number;
+  }>,
+): Promise<{ ok: boolean; message: string }> {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const museCookies = cookies.filter((c) => {
+    const d = (c.domain || '').toLowerCase();
+    const isMuse = d === 'muse.ai' || d === '.muse.ai' || d.endsWith('.muse.ai');
+    const notExpired = !c.expirationDate || c.expirationDate > nowSec;
+    return isMuse && c.name && c.value && notExpired;
+  });
+
+  const hasSession = museCookies.some((c) => c.name === 'hatch_sess' && c.value.trim().length > 0);
+  if (!hasSession) {
+    return {
+      ok: false,
+      message: '유효한 Muse AI 로그인 쿠키(hatch_sess)를 찾지 못했습니다.',
+    };
+  }
+
+  const lines = ['# Netscape HTTP Cookie File'];
+  for (const c of museCookies) {
+    const rawDomain = (c.domain || '.muse.ai').toLowerCase();
+    const domain = rawDomain.startsWith('.') ? rawDomain : rawDomain;
+    const includeSubdomains = domain.startsWith('.') ? 'TRUE' : 'FALSE';
+    const cookiePath = c.path || '/';
+    const secure = c.secure ? 'TRUE' : 'FALSE';
+    const expiry = c.expirationDate ? String(Math.floor(c.expirationDate)) : '0';
+    const prefix = c.httpOnly ? '#HttpOnly_' : '';
+    lines.push(`${prefix}${domain}\t${includeSubdomains}\t${cookiePath}\t${secure}\t${expiry}\t${c.name}\t${c.value}`);
+  }
+
+  const cookiesPath = getMuseCliCookiesPath();
+  await fs.mkdir(path.dirname(cookiesPath), { recursive: true, mode: 0o700 });
+  await fs.writeFile(cookiesPath, `${lines.join('\n')}\n`, { encoding: 'utf8', mode: 0o600 });
+  await fs.chmod(cookiesPath, 0o600).catch(() => {});
+  return {
+    ok: true,
+    message: `Muse AI 로그인 쿠키 ${museCookies.length}개를 가져와 저장했습니다.`,
+  };
+}
+
 function buildEnrichedEnv(): NodeJS.ProcessEnv {
   const isWin = process.platform === 'win32';
   const sep = isWin ? ';' : ':';

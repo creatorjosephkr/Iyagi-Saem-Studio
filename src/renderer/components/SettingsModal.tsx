@@ -798,14 +798,15 @@ export const SettingsModal: React.FC = () => {
             <div className="rounded-lg bg-zinc-900/70 border border-zinc-800/80 px-3 py-2.5 text-sm leading-relaxed text-zinc-300 space-y-1">
               <div className="font-semibold text-zinc-100">Muse CLI 로그인 쿠키 설정 안내</div>
               <div>
-                <span className="font-medium text-indigo-300">방법 1 (자동 가져오기):</span>{' '}
-                크롬 브라우저에서 <span className="text-zinc-100">muse.ai</span>에 로그인해 놓은 상태에서 위{' '}
-                <span className="font-bold text-zinc-100">[브라우저에서 로그인 가져오기]</span>를 누르세요.
+                <span className="font-medium text-indigo-300">방법 1 (자동 연동 · 추천):</span>{' '}
+                위 <span className="font-bold text-zinc-100">[브라우저에서 로그인 가져오기]</span>를 누르세요.
+                macOS에서는 크롬·파이어폭스에서 자동으로 가져오며,{' '}
+                <span className="text-zinc-100">Windows에서는 크롬 보안 암호화 정책상 전용 Muse.ai 로그인 창이 자동으로 열립니다</span>
+                (창에서 로그인을 마치면 쿠키가 자동 저장되고 창이 닫힙니다).
               </div>
               <div>
-                <span className="font-medium text-amber-300">방법 2 (Ego 브라우저 사용 시):</span>{' '}
-                Ego 브라우저는 보안상 자동 쿠키 읽기가 차단되어 있으므로, Ego 브라우저의{' '}
-                <span className="text-zinc-100">muse.ai</span> 탭에서 개발자도구(Mac{' '}
+                <span className="font-medium text-amber-300">방법 2 (직접 쿠키 입력):</span>{' '}
+                브라우저의 <span className="text-zinc-100">muse.ai</span> 탭에서 개발자도구(Mac{' '}
                 <span className="text-zinc-100">Cmd+Option+I</span> / Windows{' '}
                 <span className="text-zinc-100">F12</span>) → <span className="text-zinc-100">Application</span> →{' '}
                 <span className="text-zinc-100">Cookies</span> → <span className="text-zinc-100">https://muse.ai</span>에서{' '}
