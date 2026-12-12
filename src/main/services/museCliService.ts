@@ -3,6 +3,7 @@ import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { promisify } from 'node:util';
 import type { MuseCliInstallProgressEvent } from '../../shared/types';
 
@@ -84,7 +85,7 @@ export async function checkMuseCliStatus(customPath?: string): Promise<{
   try {
     const { stdout } = await execFileAsync(binPath, ['--version'], {
       timeout: 5000,
-      env: { ...process.env, MUSE_NO_UPDATE_CHECK: '1' },
+      env: buildEnrichedEnv(),
     });
     return { found: true, path: binPath, version: stdout.trim() || 'installed', hasCookies };
   } catch {
@@ -112,6 +113,19 @@ export function formatMuseCliPrompt(
   return `I want to create a ${aspectRatio} video${durationSec ? ` (${durationSec}s)` : ''} (no text, no watermarks): ${prompt}`;
 }
 
+export function extractEmbeddedPythonPathFromBinary(buf: Buffer): string | null {
+  const text = buf.toString('latin1');
+  // Windows uv/pip/distlib .exe launchers embed `#!C:\...\python.exe` or `#!"C:\...\python.exe"`
+  const re = /#!(?:"([^"\r\n]+python[^"\r\n]*\.exe)"|([^\r\n\0]+python[^\r\n\0]*\.exe))/gi;
+  let match: RegExpExecArray | null;
+  let lastMatch: string | null = null;
+  while ((match = re.exec(text)) !== null) {
+    const candidate = (match[1] || match[2] || '').trim();
+    if (candidate) lastMatch = candidate;
+  }
+  return lastMatch;
+}
+
 export async function resolveMuseCliPythonPath(museCliBinPath: string): Promise<string | null> {
   const isWin = process.platform === 'win32';
   try {
@@ -129,11 +143,13 @@ export async function resolveMuseCliPythonPath(museCliBinPath: string): Promise<
       if (fsSync.existsSync(p)) return p;
     }
 
-    // Try reading shebang
+    // Try reading shebang (POSIX scripts)
     const fd = await fs.open(resolved, 'r');
     try {
-      const buf = Buffer.alloc(512);
-      const { bytesRead } = await fd.read(buf, 0, 512, 0);
+      const stat = await fd.stat();
+      const headLen = Math.min(512, stat.size);
+      const buf = Buffer.alloc(headLen);
+      const { bytesRead } = await fd.read(buf, 0, headLen, 0);
       const text = buf.subarray(0, bytesRead).toString('utf8');
       if (text.startsWith('#!')) {
         const firstLine = text.split(/\r?\n/)[0].slice(2).trim();
@@ -146,8 +162,82 @@ export async function resolveMuseCliPythonPath(museCliBinPath: string): Promise<
           return cand;
         }
       }
+
+      // Windows PE launcher (.exe) embeds `#!C:\...\Scripts\python.exe` near the end of the binary
+      if (isWin && stat.size > 0) {
+        const tailLen = Math.min(65536, stat.size);
+        const tailBuf = Buffer.alloc(tailLen);
+        await fd.read(tailBuf, 0, tailLen, stat.size - tailLen);
+        const embedded = extractEmbeddedPythonPathFromBinary(tailBuf);
+        if (embedded && fsSync.existsSync(embedded)) {
+          return embedded;
+        }
+      }
     } finally {
       await fd.close();
+    }
+
+    // Check standard uv / pipx tool venv paths
+    const venvCandidates = isWin
+      ? [
+          path.join(
+            process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'),
+            'uv',
+            'tools',
+            'muse-cli',
+            'Scripts',
+            'python.exe',
+          ),
+          path.join(
+            process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'),
+            'uv',
+            'tools',
+            'muse-cli',
+            'Scripts',
+            'python.exe',
+          ),
+          path.join(os.homedir(), '.local', 'share', 'uv', 'tools', 'muse-cli', 'Scripts', 'python.exe'),
+          path.join(os.homedir(), 'pipx', 'venvs', 'muse-cli', 'Scripts', 'python.exe'),
+          path.join(
+            process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'),
+            'pipx',
+            'venvs',
+            'muse-cli',
+            'Scripts',
+            'python.exe',
+          ),
+        ]
+      : [
+          path.join(os.homedir(), '.local', 'share', 'uv', 'tools', 'muse-cli', 'bin', 'python'),
+          path.join(os.homedir(), '.local', 'share', 'uv', 'tools', 'muse-cli', 'bin', 'python3'),
+          path.join(os.homedir(), '.local', 'pipx', 'venvs', 'muse-cli', 'bin', 'python'),
+        ];
+
+    for (const cand of venvCandidates) {
+      if (fsSync.existsSync(cand)) return cand;
+    }
+
+    // Fallback: ask `uv tool dir` for custom UV_TOOL_DIR installations
+    const uvPath = await resolveUvPath();
+    if (uvPath) {
+      try {
+        const { stdout } = await execFileAsync(uvPath, ['tool', 'dir'], {
+          timeout: 5000,
+          env: buildEnrichedEnv(),
+        });
+        const toolDir = stdout.trim();
+        if (toolDir) {
+          const cand = path.join(
+            toolDir,
+            'muse-cli',
+            isWin ? 'Scripts' : 'bin',
+            isWin ? 'python.exe' : 'python',
+          );
+          if (fsSync.existsSync(cand)) return cand;
+        }
+      } catch {
+        // ignore
+      }
     }
   } catch {
     // ignore
@@ -233,7 +323,7 @@ export async function exportMuseCliCookiesFromBrowser(customPath?: string): Prom
   try {
     const { stdout, stderr } = await execFileAsync(binPath, ['auth', 'export', '--browser', 'auto'], {
       timeout: 60_000,
-      env: { ...process.env, MUSE_NO_UPDATE_CHECK: '1' },
+      env: buildEnrichedEnv(),
     });
     const combined = `${stdout}\n${stderr}`.trim();
     const status = await checkMuseCliStatus(customPath);
@@ -354,6 +444,8 @@ function buildEnrichedEnv(): NodeJS.ProcessEnv {
     ...process.env,
     PATH: unique.join(sep),
     MUSE_NO_UPDATE_CHECK: '1',
+    PYTHONUTF8: '1',
+    PYTHONIOENCODING: 'utf-8',
   };
 }
 
@@ -662,13 +754,46 @@ export class MuseCliService {
     return new Promise((resolve, reject) => {
       const child = spawn(binPath, args, {
         stdio: ['ignore', 'pipe', 'pipe'],
-        env: { ...process.env, MUSE_NO_UPDATE_CHECK: '1' },
+        env: buildEnrichedEnv(),
+        windowsHide: true,
       });
       this.activeChild = child;
 
       let stdout = '';
       let stderr = '';
+      let stdoutBuf = '';
+      let stderrBuf = '';
+      const stdoutDecoder = new StringDecoder('utf8');
+      const stderrDecoder = new StringDecoder('utf8');
       let settled = false;
+
+      const emitBufferedLines = (buf: string, prefix: string): string => {
+        const lines = buf.split(/\r?\n/);
+        const remainder = lines.pop() ?? '';
+        for (const line of lines) {
+          const t = line.trim();
+          if (t) options.onLog?.(prefix ? `${prefix}${t}` : t);
+        }
+        return remainder;
+      };
+
+      const flushRemainders = () => {
+        const outEnd = stdoutDecoder.end();
+        if (outEnd) stdout += outEnd;
+        const outTail = (stdoutBuf + outEnd).trim();
+        if (outTail) {
+          options.onLog?.(outTail);
+        }
+        stdoutBuf = '';
+
+        const errEnd = stderrDecoder.end();
+        if (errEnd) stderr += errEnd;
+        const errTail = (stderrBuf + errEnd).trim();
+        if (errTail) {
+          options.onLog?.(`[muse-cli] ${errTail}`);
+        }
+        stderrBuf = '';
+      };
 
       const timer = options.timeoutMs
         ? setTimeout(() => {
@@ -681,21 +806,15 @@ export class MuseCliService {
         : null;
 
       child.stdout?.on('data', (chunk: Buffer) => {
-        const s = chunk.toString('utf8');
+        const s = stdoutDecoder.write(chunk);
         stdout += s;
-        for (const line of s.split(/\r?\n/)) {
-          const t = line.trim();
-          if (t) options.onLog?.(t);
-        }
+        stdoutBuf = emitBufferedLines(stdoutBuf + s, '');
       });
 
       child.stderr?.on('data', (chunk: Buffer) => {
-        const s = chunk.toString('utf8');
+        const s = stderrDecoder.write(chunk);
         stderr += s;
-        for (const line of s.split(/\r?\n/)) {
-          const t = line.trim();
-          if (t) options.onLog?.(`[muse-cli] ${t}`);
-        }
+        stderrBuf = emitBufferedLines(stderrBuf + s, '[muse-cli] ');
       });
 
       child.on('error', (err) => {
@@ -710,6 +829,7 @@ export class MuseCliService {
       child.on('close', (code) => {
         if (timer) clearTimeout(timer);
         this.activeChild = null;
+        flushRemainders();
         if (!settled) {
           settled = true;
           resolve({ exitCode: code ?? 0, stdout, stderr });
