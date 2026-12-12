@@ -455,7 +455,7 @@ const downloadAssetToPath = async (mediaUrl, outputPath, allowDownloadButtonClic
 
       for (const candidateUrl of urlCandidates) {
         try {
-          const fetchRes = await page.fetch(candidateUrl, { saveAs: outputPath, timeout: 60000 }).catch(() => null);
+          const fetchRes = await page.fetch(candidateUrl, { saveAs: outputPath, timeout: 15000 }).catch(() => null);
           if (fetchRes && fetchRes.ok !== false && (await isValidSavedAsset(outputPath))) {
             downloaded = true;
             break;
@@ -464,7 +464,7 @@ const downloadAssetToPath = async (mediaUrl, outputPath, allowDownloadButtonClic
 
         // Fallback: Node fetch for public/signed CDN URLs blocked by page CORS
         try {
-          const resp = await fetch(candidateUrl);
+          const resp = await fetch(candidateUrl, { signal: AbortSignal.timeout(10000) });
           if (resp.ok) {
             const arr = await resp.arrayBuffer();
             await fs.writeFile(outputPath, Buffer.from(arr));
@@ -482,8 +482,18 @@ const downloadAssetToPath = async (mediaUrl, outputPath, allowDownloadButtonClic
           let dlPage = null;
           try {
             dlPage = await task.newPage();
-            await dlPage.goto(candidateUrl, { timeout: 30000 }).catch(() => null);
-            const fRes = await dlPage.fetch(candidateUrl, { saveAs: outputPath, timeout: 30000 }).catch(() => null);
+            const navDlPromise = dlPage.waitForEvent("download", { timeout: 12000 }).catch(() => null);
+            await dlPage.goto(candidateUrl, { timeout: 20000 }).catch(() => null);
+            const navDl = await navDlPromise;
+            if (navDl) {
+              await navDl.saveAs(outputPath);
+              if (await isValidSavedAsset(outputPath)) {
+                downloaded = true;
+                break;
+              }
+            }
+            const finalUrl = await dlPage.evaluate(() => location.href).catch(() => candidateUrl);
+            const fRes = await dlPage.fetch(finalUrl, { saveAs: outputPath, timeout: 15000 }).catch(() => null);
             if (fRes && fRes.ok !== false && (await isValidSavedAsset(outputPath))) {
               downloaded = true;
               break;
@@ -501,9 +511,29 @@ const downloadAssetToPath = async (mediaUrl, outputPath, allowDownloadButtonClic
                 binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
               }
               return btoa(binary);
-            }, candidateUrl).catch(() => "");
+            }, finalUrl).catch(() => "");
             if (b64) {
               await fs.writeFile(outputPath, Buffer.from(b64, "base64"));
+              if (await isValidSavedAsset(outputPath)) {
+                downloaded = true;
+                break;
+              }
+            }
+            const canvasB64 = await dlPage.evaluate(() => {
+              const img = document.querySelector("img");
+              if (!img || !img.complete || img.naturalWidth < 100 || img.naturalHeight < 100) return "";
+              const c = document.createElement("canvas");
+              c.width = img.naturalWidth;
+              c.height = img.naturalHeight;
+              const ctx = c.getContext("2d");
+              if (!ctx) return "";
+              ctx.drawImage(img, 0, 0);
+              const dataUrl = c.toDataURL("image/png");
+              const idx = dataUrl.indexOf(",");
+              return idx === -1 ? "" : dataUrl.slice(idx + 1);
+            }).catch(() => "");
+            if (canvasB64) {
+              await fs.writeFile(outputPath, Buffer.from(canvasB64, "base64"));
               if (await isValidSavedAsset(outputPath)) {
                 downloaded = true;
                 break;
@@ -521,73 +551,233 @@ const downloadAssetToPath = async (mediaUrl, outputPath, allowDownloadButtonClic
     }
   }
 
-  // Step 2: Hover generated image (to reveal overlay download buttons) and click download button
+  // Step 2: UI download flow (direct button -> card three-dots menu -> click image lightbox -> lightbox download / three-dots menu)
   if (!downloaded && allowDownloadButtonClick) {
     try {
-      if (mediaUrl) {
-        const hoverSel = await page.evaluate((targetSrc) => {
-          document.querySelectorAll("[data-flowcut-hover-img]").forEach((el) => el.removeAttribute("data-flowcut-hover-img"));
-          const imgs = [...document.querySelectorAll("img")].filter((el) => {
+      const clickAndSaveDownload = async (sel, actionLabel) => {
+        if (!sel) return false;
+        const downloadPromise = page.waitForEvent("download", { timeout: 30000 }).catch(() => null);
+        const clickedDl = await page.click(sel, { label: actionLabel, timeout: 6000 }).then(() => true).catch(() => false);
+        if (!clickedDl) return false;
+        const dl = await downloadPromise;
+        if (!dl) return false;
+        await dl.saveAs(outputPath);
+        return await isValidSavedAsset(outputPath);
+      };
+
+      const findDownloadBtnSel = async (preferMenu, preferLightbox) => {
+        return await page.evaluate(({ configuredList, preferMenu, preferLightbox }) => {
+          document.querySelectorAll("[data-flowcut-dl-btn]").forEach((el) => el.removeAttribute("data-flowcut-dl-btn"));
+          const isVis = (el) => {
+            const st = getComputedStyle(el);
+            if (st.display === "none" || st.visibility === "hidden" || st.opacity === "0") return false;
             const r = el.getBoundingClientRect();
-            return r.width >= 64 && r.height >= 64;
+            return r.width >= 8 && r.height >= 8;
+          };
+          const getMetaText = (el) => {
+            const iconText = [...el.querySelectorAll("mat-icon, .google-symbols, .material-icons, .material-symbols-outlined")]
+              .map((m) => (m.textContent || "").trim())
+              .join(" ");
+            return [
+              el.innerText || "",
+              el.getAttribute("aria-label") || "",
+              el.getAttribute("title") || "",
+              el.getAttribute("mattooltip") || "",
+              el.getAttribute("data-tooltip") || "",
+              iconText,
+            ].join(" ").trim();
+          };
+          const matchesDownload = (el) => {
+            const testId = el.getAttribute("data-test-id") || "";
+            const label = getMetaText(el);
+            const iconText = [...el.querySelectorAll("mat-icon, .google-symbols, .material-icons, .material-symbols-outlined")]
+              .map((m) => (m.textContent || "").trim())
+              .join(" ");
+            return (
+              el.hasAttribute("download") ||
+              testId === "download-generated-image-button" ||
+              /download/i.test(testId) ||
+              /원본\\s*크기\\s*다운로드|이미지\\s*다운로드|다운로드|Download/i.test(label) ||
+              /\\b(download|file_download|save_alt)\\b/i.test(iconText)
+            );
+          };
+
+          const els = [...document.querySelectorAll('a[download], button, a, [role="menuitem"], [role="option"]')].filter(isVis);
+          const matches = els.filter(matchesDownload);
+          let chosen = null;
+          if (preferMenu) {
+            chosen =
+              matches.find((el) => Boolean(el.closest('[role="menu"], .mat-mdc-menu-panel, .cdk-overlay-pane'))) ||
+              matches[matches.length - 1] ||
+              null;
+          } else if (preferLightbox) {
+            chosen =
+              matches.find((el) => Boolean(el.closest('[role="dialog"], .cdk-overlay-pane'))) ||
+              matches.find((el) => {
+                const r = el.getBoundingClientRect();
+                return r.top <= window.innerHeight * 0.35 && r.right >= window.innerWidth * 0.5;
+              }) ||
+              matches[matches.length - 1] ||
+              null;
+          } else {
+            chosen = matches[matches.length - 1] || null;
+          }
+
+          if (chosen) {
+            chosen.setAttribute("data-flowcut-dl-btn", "1");
+            return '[data-flowcut-dl-btn="1"]';
+          }
+          for (const sel of configuredList.split(",").map((s) => s.trim()).filter(Boolean)) {
+            try {
+              const match = [...document.querySelectorAll(sel)].find(isVis);
+              if (match) {
+                match.setAttribute("data-flowcut-dl-btn", "1");
+                return '[data-flowcut-dl-btn="1"]';
+              }
+            } catch {}
+          }
+          return "";
+        }, { configuredList: ${JSON.stringify(downloadButtonSelectors)}, preferMenu, preferLightbox }).catch(() => "");
+      };
+
+      const findMoreMenuBtnSel = async (imgRect, inLightbox) => {
+        return await page.evaluate(({ imgRect, inLightbox }) => {
+          document.querySelectorAll("[data-flowcut-more-btn]").forEach((el) => el.removeAttribute("data-flowcut-more-btn"));
+          const isVis = (el) => {
+            const st = getComputedStyle(el);
+            if (st.display === "none" || st.visibility === "hidden" || st.opacity === "0") return false;
+            const r = el.getBoundingClientRect();
+            return r.width >= 8 && r.height >= 8;
+          };
+          const excludeRe = /계정|Account|프로필|Profile|Main menu|주 메뉴|탐색|Sidebar|삭제|Delete/i;
+          const moreRe = /more_vert|more_horiz|옵션\\s*더보기|추가\\s*옵션|더보기|More\\s*options|More\\s*actions|\\bMore\\b/i;
+          const btns = [...document.querySelectorAll('button, [role="button"]')].filter((el) => {
+            if (!isVis(el)) return false;
+            const iconText = [...el.querySelectorAll("mat-icon, .google-symbols, .material-icons, .material-symbols-outlined")]
+              .map((m) => (m.textContent || "").trim())
+              .join(" ");
+            const meta = [
+              el.getAttribute("aria-label") || "",
+              el.getAttribute("title") || "",
+              el.getAttribute("mattooltip") || "",
+              el.getAttribute("data-test-id") || "",
+              iconText,
+            ].join(" ").trim();
+            if (!meta || excludeRe.test(meta)) return false;
+            return moreRe.test(meta);
           });
-          const match =
-            imgs.find((el) => (el.currentSrc || el.getAttribute("src") || "") === targetSrc) ||
-            imgs[imgs.length - 1];
-          if (!match) return "";
-          match.scrollIntoView({ block: "center", inline: "center" });
-          match.setAttribute("data-flowcut-hover-img", "1");
-          return '[data-flowcut-hover-img="1"]';
-        }, mediaUrl).catch(() => "");
-        if (hoverSel) {
-          await page.hover(hoverSel).catch(() => {});
-          await new Promise((r) => setTimeout(r, 300));
+          if (btns.length === 0) return "";
+
+          let chosen = null;
+          if (inLightbox) {
+            chosen =
+              btns.find((el) => Boolean(el.closest('[role="dialog"], .cdk-overlay-pane'))) ||
+              btns.find((el) => {
+                const r = el.getBoundingClientRect();
+                return r.top <= window.innerHeight * 0.35 && r.right >= window.innerWidth * 0.5;
+              }) ||
+              btns[btns.length - 1];
+          } else if (imgRect) {
+            const near = btns.filter((el) => {
+              const r = el.getBoundingClientRect();
+              return (
+                r.right >= imgRect.left - 90 &&
+                r.left <= imgRect.right + 90 &&
+                r.bottom >= imgRect.top - 90 &&
+                r.top <= imgRect.bottom + 90
+              );
+            });
+            const topRight = near.filter((el) => {
+              const r = el.getBoundingClientRect();
+              const cx = (r.left + r.right) / 2;
+              const cy = (r.top + r.bottom) / 2;
+              return cx >= (imgRect.left + imgRect.right) / 2 && cy <= (imgRect.top + imgRect.bottom) / 2;
+            });
+            chosen = topRight[topRight.length - 1] || near[near.length - 1] || null;
+          }
+          if (!chosen) return "";
+          chosen.setAttribute("data-flowcut-more-btn", "1");
+          return '[data-flowcut-more-btn="1"]';
+        }, { imgRect, inLightbox }).catch(() => "");
+      };
+
+      const targetInfo = await page.evaluate((targetSrc) => {
+        document.querySelectorAll("[data-flowcut-hover-img]").forEach((el) => el.removeAttribute("data-flowcut-hover-img"));
+        const imgs = [...document.querySelectorAll("img")].filter((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width >= 64 && r.height >= 64;
+        });
+        const match =
+          (targetSrc ? imgs.find((el) => (el.currentSrc || el.getAttribute("src") || "") === targetSrc) : null) ||
+          imgs[imgs.length - 1];
+        if (!match) return { sel: "", rect: null };
+        match.scrollIntoView({ block: "center", inline: "center" });
+        match.setAttribute("data-flowcut-hover-img", "1");
+        const r = match.getBoundingClientRect();
+        return {
+          sel: '[data-flowcut-hover-img="1"]',
+          rect: { left: r.left, top: r.top, right: r.right, bottom: r.bottom },
+        };
+      }, mediaUrl).catch(() => ({ sel: "", rect: null }));
+
+      const hoverSel = targetInfo?.sel || "";
+      const imgRect = targetInfo?.rect || null;
+
+      // Step 2a: Hover image and click direct download button if visible
+      if (hoverSel) {
+        await page.hover(hoverSel).catch(() => {});
+        await new Promise((r) => setTimeout(r, 500));
+      }
+      const directDlSel = await findDownloadBtnSel(false, false);
+      if (directDlSel) {
+        downloaded = await clickAndSaveDownload(directDlSel, "download generated asset");
+      }
+
+      // Step 2b: Open card top-right three-dots menu and click Download
+      if (!downloaded && hoverSel) {
+        await page.hover(hoverSel).catch(() => {});
+        await new Promise((r) => setTimeout(r, 400));
+        const cardMoreSel = await findMoreMenuBtnSel(imgRect, false);
+        if (cardMoreSel) {
+          const clickedMore = await page.click(cardMoreSel, { label: "open image options menu", timeout: 6000 }).then(() => true).catch(() => false);
+          if (clickedMore) {
+            await new Promise((r) => setTimeout(r, 700));
+            const menuDlSel = await findDownloadBtnSel(true, false);
+            if (menuDlSel) {
+              downloaded = await clickAndSaveDownload(menuDlSel, "download image from menu");
+            }
+            if (!downloaded) {
+              await page.keyboard.press("Escape").catch(() => {});
+              await new Promise((r) => setTimeout(r, 300));
+            }
+          }
         }
       }
 
-      const dlSel = await page.evaluate((configuredList) => {
-        document.querySelectorAll("[data-flowcut-dl-btn]").forEach((el) => el.removeAttribute("data-flowcut-dl-btn"));
-        const isVis = (el) => {
-          const st = getComputedStyle(el);
-          if (st.display === "none" || st.visibility === "hidden" || st.opacity === "0") return false;
-          const r = el.getBoundingClientRect();
-          return r.width >= 8 && r.height >= 8;
-        };
-        const els = [...document.querySelectorAll('a[download], button, a')].filter(isVis);
-        for (let i = els.length - 1; i >= 0; i--) {
-          const el = els[i];
-          const testId = el.getAttribute("data-test-id") || "";
-          const label = ((el.innerText || "") + " " + (el.getAttribute("aria-label") || "") + " " + (el.getAttribute("title") || "")).trim();
-          if (
-            el.hasAttribute("download") ||
-            testId === "download-generated-image-button" ||
-            /Download|다운로드/i.test(label)
-          ) {
-            el.setAttribute("data-flowcut-dl-btn", "1");
-            return '[data-flowcut-dl-btn="1"]';
+      // Step 2c: Click image to open enlarged preview/lightbox, then click Download or top-right three-dots -> Download
+      if (!downloaded && hoverSel) {
+        const openedLightbox = await page.click(hoverSel, { label: "open generated image fullscreen", timeout: 6000 }).then(() => true).catch(() => false);
+        if (openedLightbox) {
+          await new Promise((r) => setTimeout(r, 1000));
+          const lbDlSel = await findDownloadBtnSel(false, true);
+          if (lbDlSel) {
+            downloaded = await clickAndSaveDownload(lbDlSel, "download enlarged image");
           }
-        }
-        for (const sel of configuredList.split(",").map((s) => s.trim()).filter(Boolean)) {
-          try {
-            const match = [...document.querySelectorAll(sel)].find(isVis);
-            if (match) {
-              match.setAttribute("data-flowcut-dl-btn", "1");
-              return '[data-flowcut-dl-btn="1"]';
+          if (!downloaded) {
+            const lbMoreSel = await findMoreMenuBtnSel(null, true);
+            if (lbMoreSel) {
+              const clickedLbMore = await page.click(lbMoreSel, { label: "open lightbox options menu", timeout: 6000 }).then(() => true).catch(() => false);
+              if (clickedLbMore) {
+                await new Promise((r) => setTimeout(r, 700));
+                const lbMenuDlSel = await findDownloadBtnSel(true, false);
+                if (lbMenuDlSel) {
+                  downloaded = await clickAndSaveDownload(lbMenuDlSel, "download from lightbox menu");
+                }
+              }
             }
-          } catch {}
-        }
-        return "";
-      }, ${JSON.stringify(downloadButtonSelectors)});
-
-      if (dlSel) {
-        const downloadPromise = page.waitForEvent("download", { timeout: 12000 }).catch(() => null);
-        const clickedDl = await page.click(dlSel, { label: "download generated asset", timeout: 3000 }).then(() => true).catch(() => false);
-        if (clickedDl) {
-          const dl = await downloadPromise;
-          if (dl) {
-            await dl.saveAs(outputPath);
-            downloaded = await isValidSavedAsset(outputPath);
           }
+          await page.keyboard.press("Escape").catch(() => {});
+          await new Promise((r) => setTimeout(r, 300));
         }
       }
     } catch {
@@ -2923,7 +3113,7 @@ if (!clickedSend) {
 await captureLivePreview();
 
 // Wait for new generated image or video
-const timeoutMs = ${mode === 'video' ? 240_000 : 150_000};
+const timeoutMs = ${mode === 'video' ? 300_000 : 240_000};
 const startTime = Date.now();
 sawInlineError = false;
 
@@ -2944,6 +3134,15 @@ while (Date.now() - startTime < timeoutMs) {
   if (added.length > 0) {
     newMediaUrl = added[added.length - 1].src;
     await sleep(1500);
+    if (!${isFlow ? 'true' : 'false'}) {
+      for (let w = 0; w < 10; w++) {
+        const stillBusy = await page
+          .evaluate((stopSel) => Boolean(document.querySelector(stopSel)), ${JSON.stringify(stopSelector)})
+          .catch(() => false);
+        if (!stillBusy) break;
+        await sleep(600);
+      }
+    }
     break;
   }
 
@@ -3121,7 +3320,7 @@ emitResult({
     try {
       result = await this.runner.runScript<BrowserStepOutput>(script, {
         customPath: customEgoPath,
-        timeoutMs: mode === 'video' ? 360_000 : 340_000,
+        timeoutMs: mode === 'video' ? 480_000 : 420_000,
         onLog: (line) => {
           if (line.startsWith('[stderr] ')) return;
           onEvent({
@@ -3394,7 +3593,7 @@ emitResult({
 
     const result = await this.runner.runScript<BrowserStepOutput>(script, {
       customPath: customEgoPath,
-      timeoutMs: 70_000,
+      timeoutMs: 120_000,
       onLog: (line) =>
         onEvent({
           projectId,

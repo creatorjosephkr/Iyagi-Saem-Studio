@@ -260,6 +260,47 @@ describe('Google Flow media generation script', () => {
     expect(captured).toContain('aria-label*="길이"');
     expect(captured).toContain('confirm Flow output count');
   });
+
+  it('supports Gemini Web three-dots menu and lightbox download with extended timeouts for style-preview', async () => {
+    const service = new WebAiBrowserService();
+    let captured = '';
+    let capturedTimeoutMs: number | undefined;
+    (
+      service as unknown as {
+        runner: { runScript: (s: string, opts?: { timeoutMs?: number }) => Promise<unknown> };
+      }
+    ).runner = {
+      runScript: async (script: string, opts?: { timeoutMs?: number }) => {
+        captured = script;
+        capturedTimeoutMs = opts?.timeoutMs;
+        return { exitCode: 0, stdout: '', stderr: '', data: { status: 'ok', taskSpaceId: 1, message: 'ok' } };
+      },
+    };
+    await service.generateMediaViaBrowser({
+      projectId: 'style-preview',
+      provider: 'gemini-web',
+      stage: 'style-preview',
+      itemId: 'style-1',
+      mode: 'image',
+      prompt: 'watercolor storybook',
+      aspectRatio: '16:9',
+      referenceFiles: [],
+      outputPath: path.join(os.tmpdir(), 'flowcut-style-preview.png'),
+      spaceId: null,
+      flowSelectors: DEFAULT_FLOW_SELECTORS,
+      onEvent: () => {},
+    });
+
+    const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+    expect(() => new AsyncFunction(wrapEgoScript(captured))).not.toThrow();
+    expect(capturedTimeoutMs).toBe(420_000);
+    expect(captured).toContain('const timeoutMs = 240000;');
+    expect(captured).toContain('timeout: 30000');
+    expect(captured).toContain('more_vert');
+    expect(captured).toContain('more_horiz');
+    expect(captured).toContain('더보기');
+    expect(captured).toContain('open generated image fullscreen');
+  });
 });
 
 describe('Windows ego-browser focus script', () => {
