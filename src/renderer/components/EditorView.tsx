@@ -163,9 +163,9 @@ export const EditorView: React.FC = () => {
   if (!project) return null;
 
   return (
-    <div className="h-full flex flex-col p-3 gap-3 overflow-hidden">
+    <div className="h-full flex flex-col p-2 gap-2 overflow-hidden">
       {/* Middle: Preview + Inspector */}
-      <div className="flex-1 min-h-0 grid grid-cols-12 gap-3">
+      <div className="flex-1 min-h-0 grid grid-cols-12 gap-2">
         <div className="col-span-12 lg:col-span-7 min-h-0">
           <PreviewPlayer />
         </div>
@@ -175,7 +175,7 @@ export const EditorView: React.FC = () => {
       </div>
 
       {/* Bottom: Timeline */}
-      <div className="h-[376px] shrink-0">
+      <div className="h-[260px] shrink-0">
         <Timeline onOpenShortcuts={() => setShortcutsOpen(true)} />
       </div>
 

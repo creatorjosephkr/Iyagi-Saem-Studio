@@ -773,7 +773,7 @@ export const PreviewPlayer: React.FC = () => {
   return (
     <div className="flex flex-col h-full bg-zinc-950 rounded-2xl border border-zinc-800 overflow-hidden">
       {/* Stage */}
-      <div className="flex-1 min-h-0 flex items-center justify-center p-3 bg-[radial-gradient(#27272a_1px,transparent_1px)] [background-size:16px_16px]">
+      <div className="flex-1 min-h-0 flex items-center justify-center p-1.5 bg-[radial-gradient(#27272a_1px,transparent_1px)] [background-size:16px_16px]">
         <div
           className="relative bg-black rounded-xl overflow-hidden shadow-2xl border border-zinc-800"
           style={{
@@ -842,7 +842,7 @@ export const PreviewPlayer: React.FC = () => {
       </div>
 
       {/* Transport Bar */}
-      <div className="h-12 px-4 border-t border-zinc-800 bg-zinc-900/90 flex items-center justify-between">
+      <div className="h-10 px-3 border-t border-zinc-800 bg-zinc-900/90 flex items-center justify-between shrink-0">
         <div className="flex items-center gap-2">
           <button
             onClick={() => {

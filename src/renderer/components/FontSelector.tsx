@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Check, ChevronDown } from 'lucide-react';
 import {
   THUMBNAIL_FONT_PRESETS,
@@ -116,7 +117,44 @@ export interface FontSelectorProps {
 export const FontSelector: React.FC<FontSelectorProps> = ({ value, onChange, className = '' }) => {
   const [open, setOpen] = useState(false);
   const [fontsVersion, setFontsVersion] = useState(0);
+  const [menuStyle, setMenuStyle] = useState<React.CSSProperties | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  const updateMenuPosition = useCallback(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const viewportH = window.innerHeight;
+    const viewportW = window.innerWidth;
+    const margin = 10;
+    const gap = 4;
+    const preferredMaxH = 340;
+    const spaceBelow = viewportH - rect.bottom - margin;
+    const spaceAbove = rect.top - margin;
+    const width = Math.min(rect.width, viewportW - margin * 2);
+    const left = Math.max(margin, Math.min(rect.left, viewportW - width - margin));
+
+    if (spaceBelow >= 200 || spaceBelow >= spaceAbove) {
+      setMenuStyle({
+        position: 'fixed',
+        left,
+        top: rect.bottom + gap,
+        width,
+        maxHeight: Math.max(160, Math.min(preferredMaxH, spaceBelow)),
+        zIndex: 9999,
+      });
+    } else {
+      setMenuStyle({
+        position: 'fixed',
+        left,
+        bottom: viewportH - rect.top + gap,
+        width,
+        maxHeight: Math.max(160, Math.min(preferredMaxH, spaceAbove)),
+        zIndex: 9999,
+      });
+    }
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -130,10 +168,23 @@ export const FontSelector: React.FC<FontSelectorProps> = ({ value, onChange, cla
     };
   }, []);
 
+  useLayoutEffect(() => {
+    if (!open) {
+      setMenuStyle(null);
+      return;
+    }
+    updateMenuPosition();
+  }, [open, updateMenuPosition]);
+
   useEffect(() => {
     if (!open) return;
     const handleMouseDown = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(target) &&
+        (!menuRef.current || !menuRef.current.contains(target))
+      ) {
         setOpen(false);
       }
     };
@@ -142,13 +193,23 @@ export const FontSelector: React.FC<FontSelectorProps> = ({ value, onChange, cla
         setOpen(false);
       }
     };
+    const handleScroll = (e: Event) => {
+      if (menuRef.current && e.target instanceof Node && menuRef.current.contains(e.target)) {
+        return;
+      }
+      updateMenuPosition();
+    };
     document.addEventListener('mousedown', handleMouseDown);
     document.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('resize', updateMenuPosition);
+    window.addEventListener('scroll', handleScroll, true);
     return () => {
       document.removeEventListener('mousedown', handleMouseDown);
       document.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('resize', updateMenuPosition);
+      window.removeEventListener('scroll', handleScroll, true);
     };
-  }, [open]);
+  }, [open, updateMenuPosition]);
 
   const currentFontPreset = resolveThumbnailFontPreset(value);
   const selectedFontFamily = currentFontPreset.fontFamily;
@@ -198,59 +259,64 @@ export const FontSelector: React.FC<FontSelectorProps> = ({ value, onChange, cla
         />
       </button>
 
-      {open && (
-        <div
-          role="listbox"
-          className="absolute left-0 right-0 top-full mt-1 z-50 max-h-80 overflow-y-auto rounded-lg bg-zinc-950 border border-zinc-700 shadow-2xl py-1"
-        >
-          {groupedFonts.map((group) => (
-            <div key={group.category}>
-              <div className="px-2.5 py-1 text-[11px] font-semibold text-indigo-300 bg-zinc-900/95 border-y border-zinc-800/80 sticky top-0 z-10">
-                {group.category}
-              </div>
-              {group.items.map((f) => {
-                const active = f.fontFamily === selectedFontFamily;
-                return (
-                  <button
-                    key={f.id}
-                    type="button"
-                    role="option"
-                    aria-selected={active}
-                    onClick={() => {
-                      onChange(f.fontFamily);
-                      setOpen(false);
-                    }}
-                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 text-left text-xs cursor-pointer transition ${
-                      active
-                        ? 'bg-indigo-600/25 text-white'
-                        : 'text-zinc-300 hover:bg-zinc-800/80'
-                    }`}
-                  >
-                    <div className="grid grid-cols-2 items-center gap-3 min-w-0 flex-1 text-left">
-                      <span className="truncate text-zinc-300 text-left">{f.label}</span>
-                      <span
-                        className="truncate text-sm text-white text-left pl-3 border-l border-zinc-800"
-                        style={{
-                          fontFamily: f.fontFamily,
-                          fontWeight: f.fontWeight ?? 700,
-                        }}
-                      >
-                        {FONT_PREVIEW_SAMPLE}
+      {open &&
+        menuStyle &&
+        createPortal(
+          <div
+            ref={menuRef}
+            role="listbox"
+            style={menuStyle}
+            className="overflow-y-auto rounded-lg bg-zinc-950 border border-zinc-700 shadow-2xl py-1"
+          >
+            {groupedFonts.map((group) => (
+              <div key={group.category}>
+                <div className="px-2.5 py-1 text-[11px] font-semibold text-indigo-300 bg-zinc-900/95 border-y border-zinc-800/80 sticky top-0 z-10">
+                  {group.category}
+                </div>
+                {group.items.map((f) => {
+                  const active = f.fontFamily === selectedFontFamily;
+                  return (
+                    <button
+                      key={f.id}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      onClick={() => {
+                        onChange(f.fontFamily);
+                        setOpen(false);
+                      }}
+                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 text-left text-xs cursor-pointer transition ${
+                        active
+                          ? 'bg-indigo-600/25 text-white'
+                          : 'text-zinc-300 hover:bg-zinc-800/80'
+                      }`}
+                    >
+                      <div className="grid grid-cols-2 items-center gap-3 min-w-0 flex-1 text-left">
+                        <span className="truncate text-zinc-300 text-left">{f.label}</span>
+                        <span
+                          className="truncate text-sm text-white text-left pl-3 border-l border-zinc-800"
+                          style={{
+                            fontFamily: f.fontFamily,
+                            fontWeight: f.fontWeight ?? 700,
+                          }}
+                        >
+                          {FONT_PREVIEW_SAMPLE}
+                        </span>
+                      </div>
+                      <span className="w-4 shrink-0 flex items-center justify-center">
+                        {active && <Check className="w-3.5 h-3.5 text-indigo-400" />}
                       </span>
-                    </div>
-                    <span className="w-4 shrink-0 flex items-center justify-center">
-                      {active && <Check className="w-3.5 h-3.5 text-indigo-400" />}
-                    </span>
-                  </button>
-                );
-              })}
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
+            <div className="px-2.5 py-1.5 mt-1 border-t border-zinc-800 text-[11px] text-zinc-500">
+              {currentFontPreset.license} · 시스템 폰트 미사용
             </div>
-          ))}
-          <div className="px-2.5 py-1.5 mt-1 border-t border-zinc-800 text-[11px] text-zinc-500">
-            {currentFontPreset.license} · 시스템 폰트 미사용
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body,
+        )}
     </div>
   );
 };

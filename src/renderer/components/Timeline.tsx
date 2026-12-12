@@ -147,7 +147,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
     a1: number;
     a2: number;
     a3: number;
-  }>({ a1: 56, a2: 48, a3: 52 });
+  }>({ a1: 32, a2: 30, a3: 30 });
   const [marqueeBox, setMarqueeBox] = useState<{
     left: number;
     top: number;
@@ -664,7 +664,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
     const startY = e.clientY;
     const origH = audioTrackHeights[trackKey];
     const onMove = (mv: MouseEvent) => {
-      const nextH = Math.max(40, Math.min(180, Math.round(origH + (mv.clientY - startY))));
+      const nextH = Math.max(26, Math.min(180, Math.round(origH + (mv.clientY - startY))));
       setAudioTrackHeights((prev) =>
         prev[trackKey] === nextH ? prev : { ...prev, [trackKey]: nextH },
       );
@@ -678,10 +678,10 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
   };
 
   const toggleAudioTrackExpand = (trackKey: 'a1' | 'a2' | 'a3') => {
-    const defaultH = trackKey === 'a1' ? 56 : trackKey === 'a2' ? 48 : 52;
+    const defaultH = trackKey === 'a1' ? 32 : 30;
     setAudioTrackHeights((prev) => ({
       ...prev,
-      [trackKey]: prev[trackKey] > 80 ? defaultH : 120,
+      [trackKey]: prev[trackKey] > 64 ? defaultH : 108,
     }));
   };
 
@@ -1543,7 +1543,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
       className="flex flex-col h-full bg-zinc-900/90 border border-zinc-800 rounded-2xl overflow-hidden select-none outline-none"
     >
       {/* Toolbar */}
-      <div className="h-11 px-2.5 border-b border-zinc-800 flex flex-nowrap items-center justify-between gap-1.5 bg-zinc-950/60 overflow-x-auto shrink-0">
+      <div className="h-9 px-2 border-b border-zinc-800 flex flex-nowrap items-center justify-between gap-1.5 bg-zinc-950/60 overflow-x-auto shrink-0">
         <div className="flex items-center gap-1 shrink-0">
           {onOpenShortcuts && (
             <button
@@ -1786,9 +1786,9 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
             <div
               onMouseDown={startPlayheadDrag}
               title="드래그하여 재생헤드 이동"
-              className="w-5 h-7 -ml-[9px] flex items-start justify-center pointer-events-auto cursor-ew-resize group"
+              className="w-5 h-5 -ml-[9px] flex items-start justify-center pointer-events-auto cursor-ew-resize group"
             >
-              <div className="w-3 h-3 bg-rose-500 group-hover:bg-rose-400 rotate-45 -mt-1 shadow" />
+              <div className="w-2.5 h-2.5 bg-rose-500 group-hover:bg-rose-400 rotate-45 -mt-0.5 shadow" />
             </div>
           </div>
 
@@ -1801,10 +1801,10 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
           )}
 
           {/* Ruler */}
-          <div className="h-7 flex border-b border-zinc-800 bg-zinc-950 sticky top-0 z-30">
+          <div className="h-5 flex border-b border-zinc-800 bg-zinc-950 sticky top-0 z-30">
             <div
               onMouseDown={(e) => e.stopPropagation()}
-              className="w-[204px] shrink-0 border-r border-zinc-800 px-2.5 flex items-center text-xs font-semibold text-zinc-500 bg-zinc-950 sticky left-0 z-50"
+              className="w-[204px] shrink-0 border-r border-zinc-800 px-2.5 flex items-center text-[11px] font-semibold text-zinc-500 bg-zinc-950 sticky left-0 z-50"
             >
               타임라인
             </div>
@@ -1816,7 +1816,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                 <div
                   key={sec}
                   style={{ left: `${sec * timelineZoom}px` }}
-                  className="absolute top-0 bottom-0 border-l border-zinc-800 pl-1 text-xs font-mono text-zinc-500 flex items-center"
+                  className="absolute top-0 bottom-0 border-l border-zinc-800 pl-1 text-[11px] font-mono text-zinc-500 flex items-center"
                 >
                   {formatTimecode(sec).slice(0, 5)}
                 </div>
@@ -1825,7 +1825,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
           </div>
 
           {/* AI 표시제 Dedicated Track */}
-          <div className="h-11 flex border-b border-zinc-800/70">
+          <div className="h-7 flex border-b border-zinc-800/70">
             <div
               onMouseDown={(e) => e.stopPropagation()}
               onClick={() => selectAiDisclosure(true)}
@@ -1953,7 +1953,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
           </div>
 
           {/* T2: Free Text Overlays */}
-          <div className="h-10 flex border-b border-zinc-800/70">
+          <div className="h-7 flex border-b border-zinc-800/70">
             <div
               onMouseDown={(e) => e.stopPropagation()}
               className="w-[204px] shrink-0 border-r border-zinc-800 px-2.5 flex items-center text-xs font-medium text-fuchsia-300 bg-zinc-900 sticky left-0 z-40"
@@ -2066,7 +2066,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
           </div>
 
           {/* T1: Subtitles */}
-          <div className="h-10 flex border-b border-zinc-800/70">
+          <div className="h-7 flex border-b border-zinc-800/70">
             <div
               onMouseDown={(e) => e.stopPropagation()}
               className="w-[204px] shrink-0 border-r border-zinc-800 px-2.5 flex items-center text-xs font-medium text-amber-300 bg-zinc-900 sticky left-0 z-40"
@@ -2182,7 +2182,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
           </div>
 
           {/* V1: Main Video Clips */}
-          <div className="h-16 flex border-b border-zinc-800/70">
+          <div className="h-11 flex border-b border-zinc-800/70">
             <div
               onMouseDown={(e) => e.stopPropagation()}
               className="w-[204px] shrink-0 border-r border-zinc-800 px-2.5 flex items-center justify-between gap-1 text-xs font-semibold text-sky-300 bg-zinc-900 sticky left-0 z-40"
@@ -2253,7 +2253,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                       }}
                       onContextMenu={(e) => openItemContextMenu(e, 'video', win.clip.id, win.clip.name)}
                       style={{ left: `${leftPx}px`, width: `${widthPx}px` }}
-                      className={`absolute top-1.5 bottom-1.5 rounded-lg border overflow-hidden cursor-pointer flex items-center gap-2 pl-2 pr-2.5 group ${
+                      className={`absolute top-1 bottom-1 rounded-md border overflow-hidden cursor-pointer flex items-center gap-1.5 pl-1.5 pr-2 group ${
                         isSelected
                           ? selectedClipIds.length >= 2 && selectionOrder !== -1
                             ? 'bg-indigo-600/45 border-indigo-300 ring-2 ring-indigo-400/70 text-white'
@@ -2311,7 +2311,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                       />
                       {widthPx >= 56 && (
                         <div
-                          className={`${thumbWidthClass} h-11 shrink-0 rounded overflow-hidden border border-white/15 bg-black/60`}
+                          className={`${thumbWidthClass} h-8 shrink-0 rounded overflow-hidden border border-white/15 bg-black/60`}
                         >
                           <ClipThumbnail
                             filePath={win.clip.filePath}
@@ -2321,9 +2321,9 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                           />
                         </div>
                       )}
-                      <div className="min-w-0 flex-1">
-                        <div className="text-xs font-semibold truncate">{win.clip.name}</div>
-                        <div className="text-xs text-sky-200/70">
+                      <div className="min-w-0 flex-1 leading-tight">
+                        <div className="text-[11px] font-semibold truncate">{win.clip.name}</div>
+                        <div className="text-[10px] text-sky-200/70">
                           {win.effectiveDurationSec.toFixed(1)}s • {win.clip.speed}x
                         </div>
                       </div>
@@ -2413,9 +2413,9 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                   aria-label="영상 클립 추가"
                   className={`${
                     sceneClipPickerPos ? 'opacity-100' : 'opacity-0 group-hover/v1-add:opacity-100 focus:opacity-100'
-                  } transition-opacity w-9 h-9 rounded-lg border border-dashed border-sky-400/60 bg-sky-500/15 hover:bg-sky-500/30 hover:border-sky-300 text-sky-200 flex items-center justify-center cursor-pointer shadow-sm`}
+                  } transition-opacity w-7 h-7 rounded-md border border-dashed border-sky-400/60 bg-sky-500/15 hover:bg-sky-500/30 hover:border-sky-300 text-sky-200 flex items-center justify-center cursor-pointer shadow-sm`}
                 >
-                  <Plus className="w-4 h-4" />
+                  <Plus className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
@@ -2438,7 +2438,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                   className="px-1.5 py-0.5 rounded bg-sky-500/15 hover:bg-sky-500/30 border border-sky-500/30 text-[11px] text-sky-200 cursor-pointer shrink-0"
                   title="오디오 트랙 높이 확장/축소 (아래 경계선 드래그로도 조절 가능)"
                 >
-                  {audioTrackHeights.a1 > 80 ? '축소' : '확장'}
+                  {audioTrackHeights.a1 > 64 ? '축소' : '확장'}
                 </button>
               </div>
               <div className="relative flex-1 bg-zinc-950/35">
@@ -2505,7 +2505,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                   className="px-1 py-0.5 rounded bg-violet-500/15 hover:bg-violet-500/30 border border-violet-500/30 text-[11px] text-violet-200 cursor-pointer"
                   title="TTS 트랙 높이 확장/축소 (아래 경계선 드래그로도 조절 가능)"
                 >
-                  {audioTrackHeights.a2 > 80 ? '축소' : '확장'}
+                  {audioTrackHeights.a2 > 64 ? '축소' : '확장'}
                 </button>
                 <button
                   type="button"
@@ -2582,7 +2582,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                   className="px-1 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/30 border border-emerald-500/30 text-[11px] text-emerald-200 cursor-pointer"
                   title="배경음악 트랙 높이 확장/축소 (아래 경계선 드래그로도 조절 가능)"
                 >
-                  {audioTrackHeights.a3 > 80 ? '축소' : '확장'}
+                  {audioTrackHeights.a3 > 64 ? '축소' : '확장'}
                 </button>
                 <button
                   type="button"
