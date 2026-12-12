@@ -8,7 +8,7 @@ import {
   Redo2,
   ZoomIn,
   ZoomOut,
-  Maximize2,
+  MoveHorizontal,
   Plus,
   Music,
   Sparkles,
@@ -17,7 +17,6 @@ import {
   ShieldAlert,
   Play,
   Magnet,
-  Camera,
   Loader2,
   Timer,
   Volume2,
@@ -112,8 +111,6 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
     updateProject,
     undoTimeline,
     redoTimeline,
-    capturingThumbnailFrame,
-    capturePlayheadAsThumbnailBg,
     syncGeneratedClipsToTimeline,
     matchVideoClipsToTtsDurations,
     timelineZoomNeedsAutoFit,
@@ -477,6 +474,8 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
   if (!project) return null;
 
   const { timeline } = project;
+  const fitZoom = computeFitToViewZoom(timeline, viewportTrackWidth, 0.85);
+  const zoomPercent = Math.max(1, Math.round((timelineZoom / Math.max(1, fitZoom)) * 100));
   const aiDisclosure = resolveAiDisclosure(timeline);
   const windows = computeClipWindows(timeline.videoClips, timeline.transitions);
   const totalDur = trackLayout.rulerDurationSec;
@@ -1543,57 +1542,63 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
       className="flex flex-col h-full bg-zinc-900/90 border border-zinc-800 rounded-2xl overflow-hidden select-none outline-none"
     >
       {/* Toolbar */}
-      <div className="h-9 px-2 border-b border-zinc-800 flex flex-nowrap items-center justify-between gap-1.5 bg-zinc-950/60 overflow-x-auto shrink-0">
-        <div className="flex items-center gap-1 shrink-0">
+      <div className="h-7 px-2 border-b border-zinc-800 flex flex-nowrap items-center justify-between gap-2 bg-zinc-950/60 overflow-x-auto shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           {onOpenShortcuts && (
-            <button
-              type="button"
-              onClick={onOpenShortcuts}
-              className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 cursor-pointer whitespace-nowrap shrink-0"
-              title="단축키 안내"
-            >
-              <Keyboard className="w-3.5 h-3.5 text-indigo-400" />
-              <span>단축키 안내</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={onOpenShortcuts}
+                className="flex items-center gap-1 px-0.5 py-0 text-xs font-medium text-zinc-200 hover:text-zinc-100 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+                title="단축키 안내"
+              >
+                <Keyboard className="w-3.5 h-3.5 text-indigo-400" />
+                <span>단축키 안내</span>
+              </button>
+              <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
+            </>
           )}
           <button
             onClick={undoTimeline}
             disabled={pastTimelines.length === 0}
-            className="p-1.5 rounded-lg hover:bg-zinc-800 disabled:opacity-30 text-zinc-300 cursor-pointer shrink-0"
+            className="p-0.5 disabled:opacity-30 text-zinc-300 hover:text-zinc-100 cursor-pointer shrink-0 transition-colors"
             title="실행 취소 (Ctrl/Cmd+Z)"
           >
             <Undo2 className="w-3.5 h-3.5" />
           </button>
+          <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
           <button
             onClick={redoTimeline}
             disabled={futureTimelines.length === 0}
-            className="p-1.5 rounded-lg hover:bg-zinc-800 disabled:opacity-30 text-zinc-300 cursor-pointer shrink-0"
+            className="p-0.5 disabled:opacity-30 text-zinc-300 hover:text-zinc-100 cursor-pointer shrink-0 transition-colors"
             title="다시 실행 (Ctrl/Cmd+Shift+Z)"
           >
             <Redo2 className="w-3.5 h-3.5" />
           </button>
-          <div className="h-4 w-px bg-zinc-800 mx-0.5 shrink-0" />
+          <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
           <button
             onClick={splitSelectedClipAtPlayhead}
-            className="p-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer shrink-0"
+            className="p-0.5 text-zinc-200 hover:text-amber-300 cursor-pointer shrink-0 transition-colors"
             title="클립 분할 (Ctrl/Cmd+B)"
             aria-label="분할"
           >
             <Scissors className="w-3.5 h-3.5 text-amber-400" />
           </button>
+          <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
           <button
             onClick={duplicateSelectedClip}
             disabled={!selectedClipId}
-            className="p-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-zinc-200 cursor-pointer shrink-0"
+            className="p-0.5 disabled:opacity-40 text-zinc-200 hover:text-zinc-100 cursor-pointer shrink-0 transition-colors"
             title="클립 복제"
             aria-label="복제"
           >
             <Copy className="w-3.5 h-3.5" />
           </button>
+          <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
           <button
             onClick={deleteSelectedTimelineItems}
             disabled={deletableSelectedCount === 0}
-            className="p-1.5 rounded-lg bg-zinc-800 hover:bg-red-500/25 disabled:opacity-40 text-zinc-200 hover:text-red-300 cursor-pointer shrink-0 flex items-center gap-1"
+            className="p-0.5 disabled:opacity-40 text-zinc-200 hover:text-red-300 cursor-pointer shrink-0 flex items-center gap-1 transition-colors"
             title={
               deletableSelectedCount > 1
                 ? `선택한 ${deletableSelectedCount}개 삭제 (Delete)`
@@ -1608,23 +1613,27 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
           </button>
 
           {totalSelectedCount >= 2 && (
-            <button
-              type="button"
-              onClick={clearSelection}
-              title="클릭하여 선택 해제"
-              className="px-1.5 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-xs font-medium text-sky-200 cursor-pointer whitespace-nowrap shrink-0"
-            >
-              {totalSelectedCount}개 선택됨
-            </button>
+            <>
+              <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
+              <button
+                type="button"
+                onClick={clearSelection}
+                title="클릭하여 선택 해제"
+                className="px-0.5 py-0 text-xs font-semibold text-sky-300 hover:text-sky-200 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+              >
+                {totalSelectedCount}개 선택됨
+              </button>
+            </>
           )}
 
+          <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
           <button
             onClick={() => void handleSmoothConnectSelected()}
             disabled={selectedClipIds.length !== 2 || smoothConnecting}
-            className={`flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition whitespace-nowrap shrink-0 ${
+            className={`flex items-center gap-1 px-0.5 py-0 text-xs font-medium cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
               selectedClipIds.length === 2
-                ? 'bg-indigo-600 hover:bg-indigo-500 text-white shadow'
-                : 'bg-zinc-800 text-zinc-400 opacity-50'
+                ? 'text-indigo-300 hover:text-indigo-200 font-semibold'
+                : 'text-zinc-400 opacity-50'
             }`}
             title="Shift 또는 Cmd/Ctrl+클릭으로 클립 2개를 선택한 뒤 누르면 정지/중복 프레임을 정리하고 부드럽게 연결합니다"
           >
@@ -1636,22 +1645,24 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                 : '자연스럽게 연결하기'}
           </button>
 
+          <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
           <button
             onClick={matchVideoClipsToTtsDurations}
             disabled={!canMatchNarrationDuration}
-            className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-zinc-800 hover:bg-violet-500/20 border border-transparent hover:border-violet-400/40 disabled:opacity-40 text-xs text-zinc-200 hover:text-violet-200 cursor-pointer whitespace-nowrap shrink-0"
+            className="flex items-center gap-1 px-0.5 py-0 disabled:opacity-40 text-xs text-zinc-200 hover:text-violet-200 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
             title="각 장면 영상 클립의 길이·배속을 해당 장면 내레이션(TTS) 길이에 자동으로 맞춥니다"
           >
             <Timer className="w-3.5 h-3.5 text-violet-300" />
             내레이션 길이 맞춤
           </button>
+          <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
           <button
             type="button"
             onClick={() => void updateSettings({ autoFitVideoToTts: !autoFitVideoToTts })}
-            className={`flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium border cursor-pointer transition whitespace-nowrap shrink-0 ${
+            className={`flex items-center gap-1 px-0.5 py-0 text-xs font-medium cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
               autoFitVideoToTts
-                ? 'bg-violet-500/20 border-violet-400/50 text-violet-200'
-                : 'bg-zinc-800 border-zinc-700 text-zinc-400 hover:text-zinc-200'
+                ? 'text-violet-300 hover:text-violet-200 font-semibold'
+                : 'text-zinc-400 hover:text-zinc-200'
             }`}
             title="생성된 TTS 길이에 맞춰 영상 클립 길이를 자동으로 조절합니다 (기본: 꺼짐)"
           >
@@ -1662,68 +1673,64 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             onClick={() => void handleImportClip()}
-            className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 cursor-pointer whitespace-nowrap shrink-0"
+            className="flex items-center gap-1 px-0.5 py-0 text-xs text-zinc-200 hover:text-zinc-100 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
           >
             <Plus className="w-3.5 h-3.5 text-sky-400" />
             클립 추가
           </button>
+          <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
           <button
             onClick={() => void handleImportBgm()}
-            className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 cursor-pointer whitespace-nowrap shrink-0"
+            className="flex items-center gap-1 px-0.5 py-0 text-xs text-zinc-200 hover:text-zinc-100 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
           >
             <Music className="w-3.5 h-3.5 text-emerald-400" />
             BGM 추가
           </button>
+          <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
           <button
             onClick={() => setBgmModalOpen(true)}
-            className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/40 text-xs font-medium text-emerald-200 cursor-pointer whitespace-nowrap shrink-0"
+            className="flex items-center gap-1 px-0.5 py-0 text-xs font-medium text-emerald-300 hover:text-emerald-200 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
             title="SA3 또는 Gemini Lyria 3.5로 영상에 맞는 배경음악을 AI로 생성합니다"
           >
             <Sparkles className="w-3.5 h-3.5 text-emerald-300" />
             AI BGM 생성
           </button>
-          <button
-            onClick={() => void capturePlayheadAsThumbnailBg()}
-            disabled={timeline.videoClips.length === 0 || capturingThumbnailFrame}
-            className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-zinc-800 hover:bg-amber-500/20 border border-transparent hover:border-amber-400/40 disabled:opacity-40 text-xs text-zinc-200 hover:text-amber-200 cursor-pointer whitespace-nowrap shrink-0"
-            title="현재 재생헤드 위치의 프레임을 썸네일 배경 이미지로 지정"
-          >
-            <Camera className={`w-3.5 h-3.5 text-amber-400 ${capturingThumbnailFrame ? 'animate-pulse' : ''}`} />
-            {capturingThumbnailFrame ? '캡처 중...' : '썸네일 배경 지정'}
-          </button>
 
-          <div className="flex items-center gap-1 ml-1 shrink-0">
-            <button
-              onClick={() => setAudioScrubEnabled(!audioScrubEnabled)}
-              className={`flex items-center gap-1 px-2 py-1 rounded text-xs font-medium border cursor-pointer mr-0.5 transition whitespace-nowrap ${
-                audioScrubEnabled
-                  ? 'bg-sky-500/20 border-sky-400/50 text-sky-200'
-                  : 'bg-zinc-800 border-zinc-700 text-zinc-400 hover:text-zinc-200'
-              }`}
-              title="재생헤드 드래그 시 오디오 미리듣기 켜기/끄기"
-            >
-              {audioScrubEnabled ? (
-                <Volume2 className="w-3.5 h-3.5" />
-              ) : (
-                <VolumeX className="w-3.5 h-3.5" />
-              )}
-              스크럽
-            </button>
-            <button
-              onClick={() => setSnapEnabled((v) => !v)}
-              className={`flex items-center gap-1 px-2 py-1 rounded text-xs font-medium border cursor-pointer mr-0.5 transition whitespace-nowrap ${
-                snapEnabled
-                  ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
-                  : 'bg-zinc-800 border-zinc-700 text-zinc-400 hover:text-zinc-200'
-              }`}
-              title="드래그 시 재생헤드 및 클립 경계에 자석처럼 맞춤"
-            >
-              <Magnet className="w-3.5 h-3.5" />
-              스냅
-            </button>
+          <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
+          <button
+            onClick={() => setAudioScrubEnabled(!audioScrubEnabled)}
+            className={`flex items-center gap-1 px-0.5 py-0 text-xs font-medium cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+              audioScrubEnabled
+                ? 'text-sky-300 hover:text-sky-200 font-semibold'
+                : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+            title="재생헤드 드래그 시 오디오 미리듣기 켜기/끄기"
+          >
+            {audioScrubEnabled ? (
+              <Volume2 className="w-3.5 h-3.5" />
+            ) : (
+              <VolumeX className="w-3.5 h-3.5" />
+            )}
+            스크럽
+          </button>
+          <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
+          <button
+            onClick={() => setSnapEnabled((v) => !v)}
+            className={`p-0.5 cursor-pointer transition-colors shrink-0 ${
+              snapEnabled
+                ? 'text-amber-300 hover:text-amber-200'
+                : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+            title="스냅: 드래그 시 재생헤드 및 클립 경계에 자석처럼 맞춤"
+            aria-label="스냅"
+          >
+            <Magnet className="w-3.5 h-3.5" />
+          </button>
+          <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
+          <div className="flex items-center gap-1 shrink-0">
             <button
               onClick={handleZoomOut}
-              className="p-1 rounded hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 cursor-pointer"
+              className="p-0.5 text-zinc-400 hover:text-zinc-100 cursor-pointer transition-colors"
               title="축소 (-)"
             >
               <ZoomOut className="w-3.5 h-3.5" />
@@ -1739,20 +1746,22 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
             />
             <button
               onClick={handleZoomIn}
-              className="p-1 rounded hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 cursor-pointer"
+              className="p-0.5 text-zinc-400 hover:text-zinc-100 cursor-pointer transition-colors"
               title="확대 (=)"
             >
               <ZoomIn className="w-3.5 h-3.5" />
             </button>
-            <button
-              onClick={handleFitToView}
-              className="ml-0.5 flex items-center gap-1 px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 cursor-pointer whitespace-nowrap"
-              title="전체보기 (화면 너비 85% 배율, \)"
-            >
-              <Maximize2 className="w-3.5 h-3.5" />
-              전체보기
-            </button>
           </div>
+          <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
+          <button
+            onClick={handleFitToView}
+            className="flex items-center gap-1 px-0.5 py-0 text-xs tabular-nums text-zinc-200 hover:text-zinc-100 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+            title="전체보기 (화면 너비 85% 배율, \)"
+            aria-label="전체보기"
+          >
+            <MoveHorizontal className="w-3.5 h-3.5" />
+            <span>{zoomPercent}%</span>
+          </button>
         </div>
       </div>
 
@@ -1801,10 +1810,10 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
           )}
 
           {/* Ruler */}
-          <div className="h-5 flex border-b border-zinc-800 bg-zinc-950 sticky top-0 z-30">
+          <div className="h-5 flex border-b border-zinc-700 bg-zinc-800 sticky top-0 z-30">
             <div
               onMouseDown={(e) => e.stopPropagation()}
-              className="w-[204px] shrink-0 border-r border-zinc-800 px-2.5 flex items-center text-[11px] font-semibold text-zinc-500 bg-zinc-950 sticky left-0 z-50"
+              className="w-[204px] shrink-0 border-r border-zinc-700 px-2.5 flex items-center text-[11px] font-semibold text-zinc-400 bg-zinc-800 sticky left-0 z-50"
             >
               타임라인
             </div>
@@ -1816,7 +1825,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                 <div
                   key={sec}
                   style={{ left: `${sec * timelineZoom}px` }}
-                  className="absolute top-0 bottom-0 border-l border-zinc-800 pl-1 text-[11px] font-mono text-zinc-500 flex items-center"
+                  className="absolute top-0 bottom-0 border-l border-zinc-700 pl-1 text-[11px] font-mono text-zinc-400 flex items-center"
                 >
                   {formatTimecode(sec).slice(0, 5)}
                 </div>

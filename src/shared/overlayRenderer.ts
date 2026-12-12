@@ -465,13 +465,10 @@ function drawSafeZoneOverlay(
   ctx.strokeRect(left, top, right - left, bottom - top);
 
   ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
-  // Right icons zone & label for Shorts only (keep 16:9 guide line clean without text)
+  // Right/bottom UI zones for Shorts only (keep guide clean without text label)
   if (format === 'shorts') {
     ctx.fillRect(right, height * 0.45, width - right, height * 0.35);
     ctx.fillRect(0, bottom, width, height - bottom);
-    ctx.font = `600 ${Math.round(24 * (width / 1080))}px ${KOREAN_FONT_FAMILY}`;
-    ctx.fillStyle = 'rgba(56, 189, 248, 0.9)';
-    ctx.fillText('YouTube Shorts Safe Zone', left + 12, top + 32);
   }
   ctx.restore();
 }
@@ -576,6 +573,12 @@ export function renderOverlayFrame(
   options: OverlayRenderOptions = {},
 ): void {
   ctx.clearRect(0, 0, width, height);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  if ('textRendering' in ctx) {
+    (ctx as CanvasRenderingContext2D & { textRendering?: string }).textRendering =
+      'geometricPrecision';
+  }
   const format = options.format ?? (height > width ? 'shorts' : 'longform');
 
   if (options.showSafeZone) {

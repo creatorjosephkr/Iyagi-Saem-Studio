@@ -175,7 +175,7 @@ export const EditorView: React.FC = () => {
       </div>
 
       {/* Bottom: Timeline */}
-      <div className="h-[260px] shrink-0">
+      <div className="h-[252px] shrink-0">
         <Timeline onOpenShortcuts={() => setShortcutsOpen(true)} />
       </div>
 

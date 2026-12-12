@@ -56,6 +56,9 @@ export const PreviewPlayer: React.FC = () => {
   const [slotReady, setSlotReady] = useState<[string, string]>(['', '']);
   const lastDisplaySlotRef = useRef<number>(0);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [canvasPixelSize, setCanvasPixelSize] = useState<{ width: number; height: number } | null>(
+    null,
+  );
   const [fontsReadyVersion, setFontsReadyVersion] = useState(0);
   const [centerSnapGuides, setCenterSnapGuides] = useState<{ x: boolean; y: boolean }>({
     x: false,
@@ -603,6 +606,31 @@ export const PreviewPlayer: React.FC = () => {
     };
   }, []);
 
+  const projectIdForCanvas = project?.id;
+  const projectFormatForCanvas = project?.format;
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !projectIdForCanvas) return;
+    const syncSize = () => {
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+      const width = Math.max(1, Math.round(rect.width * dpr));
+      const height = Math.max(1, Math.round(rect.height * dpr));
+      setCanvasPixelSize((prev) =>
+        prev && prev.width === width && prev.height === height ? prev : { width, height },
+      );
+    };
+    syncSize();
+    const ro = new ResizeObserver(syncSize);
+    ro.observe(canvas);
+    window.addEventListener('resize', syncSize);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', syncSize);
+    };
+  }, [projectIdForCanvas, projectFormatForCanvas]);
+
   // Draw live WYSIWYG overlay canvas
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -610,12 +638,22 @@ export const PreviewPlayer: React.FC = () => {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    renderOverlayFrame(ctx, spec.width, spec.height, project.timeline, currentTimeSec, {
-      showSafeZone,
-      selectedTextId,
-      selectedAiDisclosure,
-      format: project.format,
-    });
+    const drawOverlay = () => {
+      const backingW = canvas.width || spec.width;
+      const backingH = canvas.height || spec.height;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, backingW, backingH);
+      ctx.setTransform(backingW / spec.width, 0, 0, backingH / spec.height, 0, 0);
+      renderOverlayFrame(ctx, spec.width, spec.height, project.timeline, currentTimeSec, {
+        showSafeZone,
+        selectedTextId,
+        selectedAiDisclosure,
+        format: project.format,
+      });
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+    };
+
+    drawOverlay();
 
     const activeSubs = project.timeline.subtitles.filter(
       (s) => currentTimeSec >= s.startSec && currentTimeSec <= s.endSec,
@@ -658,12 +696,7 @@ export const PreviewPlayer: React.FC = () => {
     let cancelled = false;
     void ensureFontsLoadedForText(usedFonts, combinedText).then(() => {
       if (cancelled) return;
-      renderOverlayFrame(ctx, spec.width, spec.height, project.timeline, currentTimeSec, {
-        showSafeZone,
-        selectedTextId,
-        selectedAiDisclosure,
-        format: project.format,
-      });
+      drawOverlay();
     });
     return () => {
       cancelled = true;
@@ -676,6 +709,7 @@ export const PreviewPlayer: React.FC = () => {
     selectedAiDisclosure,
     spec.width,
     spec.height,
+    canvasPixelSize,
     fontsReadyVersion,
   ]);
 
@@ -773,7 +807,7 @@ export const PreviewPlayer: React.FC = () => {
   return (
     <div className="flex flex-col h-full bg-zinc-950 rounded-2xl border border-zinc-800 overflow-hidden">
       {/* Stage */}
-      <div className="flex-1 min-h-0 flex items-center justify-center p-1.5 bg-[radial-gradient(#27272a_1px,transparent_1px)] [background-size:16px_16px]">
+      <div className="flex-1 min-h-0 flex items-center justify-center p-1 bg-[radial-gradient(#27272a_1px,transparent_1px)] [background-size:16px_16px]">
         <div
           className="relative bg-black rounded-xl overflow-hidden shadow-2xl border border-zinc-800"
           style={{
@@ -817,8 +851,8 @@ export const PreviewPlayer: React.FC = () => {
 
           <canvas
             ref={canvasRef}
-            width={spec.width}
-            height={spec.height}
+            width={canvasPixelSize?.width ?? spec.width}
+            height={canvasPixelSize?.height ?? spec.height}
             onPointerDown={handleCanvasPointerDown}
             onPointerMove={handleCanvasPointerMove}
             onPointerUp={handleCanvasPointerUp}
@@ -842,52 +876,58 @@ export const PreviewPlayer: React.FC = () => {
       </div>
 
       {/* Transport Bar */}
-      <div className="h-10 px-3 border-t border-zinc-800 bg-zinc-900/90 flex items-center justify-between shrink-0">
+      <div className="h-7 px-2.5 border-t border-zinc-800 bg-zinc-900/90 flex items-center justify-between shrink-0">
         <div className="flex items-center gap-2">
           <button
             onClick={() => {
               setIsPlaying(false);
               setCurrentTime(0);
             }}
-            className="p-1.5 rounded-lg hover:bg-zinc-800 text-zinc-300 cursor-pointer"
+            className="p-0.5 text-zinc-300 hover:text-zinc-100 cursor-pointer transition-colors"
             title="처음으로"
           >
             <SkipBack className="w-4 h-4" />
           </button>
           <button
             onClick={() => setIsPlaying(!isPlaying)}
-            className="w-8 h-8 rounded-full bg-indigo-600 hover:bg-indigo-500 text-white flex items-center justify-center cursor-pointer"
+            className={`p-0.5 flex items-center justify-center cursor-pointer transition-colors ${
+              isPlaying
+                ? 'text-rose-400 hover:text-rose-300'
+                : 'text-zinc-200 hover:text-zinc-100'
+            }`}
             title="재생/일시정지 (Space)"
           >
-            {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
+            {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
           </button>
-          <div className="text-sm font-mono text-zinc-300 ml-2">
+          <div className="text-xs font-mono text-zinc-300 ml-1">
             {formatTimecode(currentTimeSec)} <span className="text-zinc-600">/</span>{' '}
             <span className="text-zinc-400">{formatTimecode(totalDur)}</span>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           <button
             onClick={() => void capturePlayheadAsThumbnailBg()}
             disabled={!activeWindow || capturingThumbnailFrame}
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border bg-zinc-800 hover:bg-amber-500/20 border-zinc-700 hover:border-amber-400/40 text-zinc-200 hover:text-amber-200 disabled:opacity-40 cursor-pointer"
+            className="flex items-center gap-1 px-0.5 py-0 text-xs font-medium text-zinc-200 hover:text-amber-200 disabled:opacity-40 cursor-pointer transition-colors whitespace-nowrap"
             title="현재 재생헤드 위치의 프레임을 썸네일 배경으로 지정"
           >
             <Camera className={`w-3.5 h-3.5 text-amber-400 ${capturingThumbnailFrame ? 'animate-pulse' : ''}`} />
             {capturingThumbnailFrame ? '지정 중...' : '썸네일 배경'}
           </button>
+          <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
           <button
             onClick={() => setShowSafeZone(!showSafeZone)}
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border cursor-pointer ${
+            className={`flex items-center gap-1 px-0.5 py-0 text-xs font-medium cursor-pointer transition-colors whitespace-nowrap ${
               showSafeZone
-                ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
-                : 'bg-zinc-800 border-zinc-700 text-zinc-400'
+                ? 'text-sky-300 hover:text-sky-200 font-semibold'
+                : 'text-zinc-400 hover:text-zinc-200'
             }`}
           >
             <ShieldCheck className="w-3.5 h-3.5" />
             {project.format === 'shorts' ? '쇼츠 세이프존' : '세이프존'}
           </button>
+          <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
           <span className="text-xs text-zinc-500">
             {spec.width}×{spec.height}
           </span>

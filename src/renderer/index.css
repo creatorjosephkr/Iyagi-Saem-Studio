@@ -116,7 +116,8 @@ html.light .theme-keep-dark {
   --color-zinc-100: #ececf0;
 }
 
-html.light .text-white:not([class~="bg-indigo-600"]):not([class~="bg-indigo-500"]):not([class~="bg-red-600"]):not([class~="bg-red-500"]):not([class~="bg-emerald-600"]):not([class~="bg-emerald-500"]):not([class~="bg-sky-600"]):not([class~="bg-amber-600"]):not([class~="bg-fuchsia-600"]):not([class~="bg-violet-600"]):not([class*="bg-gradient-to-"]):not([class*="bg-black"]):not(.aurora-btn-generating):not(.theme-keep-dark):not(.theme-keep-dark *) {
+html.light .text-white:not([class~="bg-indigo-600"]):not([class~="bg-indigo-500"]):not([class~="bg-red-600"]):not([class~="bg-red-500"]):not([class~="bg-emerald-600"]):not([class~="bg-emerald-500"]):not([class~="bg-sky-600"]):not([class~="bg-amber-600"]):not([class~="bg-fuchsia-600"]):not([class~="bg-violet-600"]):not([class*="bg-gradient-to-"]):not([class*="bg-black"]):not(.aurora-btn-generating):not(.theme-keep-dark):not(.theme-keep-dark *),
+html.light .hover\:text-white:hover:not([class~="bg-indigo-600"]):not([class~="bg-indigo-500"]):not([class~="bg-red-600"]):not([class~="bg-red-500"]):not([class~="bg-emerald-600"]):not([class~="bg-emerald-500"]):not([class~="bg-sky-600"]):not([class~="bg-amber-600"]):not([class~="bg-fuchsia-600"]):not([class~="bg-violet-600"]):not([class*="bg-gradient-to-"]):not([class*="bg-black"]):not(.aurora-btn-generating):not(.theme-keep-dark):not(.theme-keep-dark *) {
   color: #09090b;
 }
 
@@ -137,6 +138,24 @@ html.light :is(.text-pink-100, .text-pink-200, .text-pink-300, .text-pink-400):n
 html.light :is(.text-fuchsia-100, .text-fuchsia-200, .text-fuchsia-300, .text-fuchsia-400):not(.theme-keep-dark):not(.theme-keep-dark *) { color: #86198f; }
 html.light :is(.text-purple-100, .text-purple-200, .text-purple-300, .text-purple-400):not(.theme-keep-dark):not(.theme-keep-dark *) { color: #6b21a8; }
 html.light :is(.text-violet-100, .text-violet-200, .text-violet-300, .text-violet-400):not(.theme-keep-dark):not(.theme-keep-dark *) { color: #5b21b6; }
+
+/* Ensure readable hover accent text on light backgrounds across all hues */
+html.light :is(.hover\:text-indigo-100, .hover\:text-indigo-200, .hover\:text-indigo-300, .hover\:text-indigo-400):hover:not(.theme-keep-dark):not(.theme-keep-dark *) { color: #312e81; }
+html.light :is(.hover\:text-sky-100, .hover\:text-sky-200, .hover\:text-sky-300, .hover\:text-sky-400):hover:not(.theme-keep-dark):not(.theme-keep-dark *) { color: #0c4a6e; }
+html.light :is(.hover\:text-blue-100, .hover\:text-blue-200, .hover\:text-blue-300, .hover\:text-blue-400):hover:not(.theme-keep-dark):not(.theme-keep-dark *) { color: #1e3a8a; }
+html.light :is(.hover\:text-cyan-100, .hover\:text-cyan-200, .hover\:text-cyan-300, .hover\:text-cyan-400):hover:not(.theme-keep-dark):not(.theme-keep-dark *) { color: #164e63; }
+html.light :is(.hover\:text-teal-100, .hover\:text-teal-200, .hover\:text-teal-300, .hover\:text-teal-400):hover:not(.theme-keep-dark):not(.theme-keep-dark *) { color: #134e4a; }
+html.light :is(.hover\:text-emerald-100, .hover\:text-emerald-200, .hover\:text-emerald-300, .hover\:text-emerald-400):hover:not(.theme-keep-dark):not(.theme-keep-dark *) { color: #064e3b; }
+html.light :is(.hover\:text-green-100, .hover\:text-green-200, .hover\:text-green-300, .hover\:text-green-400):hover:not(.theme-keep-dark):not(.theme-keep-dark *) { color: #14532d; }
+html.light :is(.hover\:text-amber-100, .hover\:text-amber-200, .hover\:text-amber-300, .hover\:text-amber-400):hover:not(.theme-keep-dark):not(.theme-keep-dark *) { color: #78350f; }
+html.light :is(.hover\:text-yellow-100, .hover\:text-yellow-200, .hover\:text-yellow-300, .hover\:text-yellow-400):hover:not(.theme-keep-dark):not(.theme-keep-dark *) { color: #713f12; }
+html.light :is(.hover\:text-orange-100, .hover\:text-orange-200, .hover\:text-orange-300, .hover\:text-orange-400):hover:not(.theme-keep-dark):not(.theme-keep-dark *) { color: #7c2d12; }
+html.light :is(.hover\:text-red-100, .hover\:text-red-200, .hover\:text-red-300, .hover\:text-red-400):hover:not(.theme-keep-dark):not(.theme-keep-dark *) { color: #991b1b; }
+html.light :is(.hover\:text-rose-100, .hover\:text-rose-200, .hover\:text-rose-300, .hover\:text-rose-400):hover:not(.theme-keep-dark):not(.theme-keep-dark *) { color: #881337; }
+html.light :is(.hover\:text-pink-100, .hover\:text-pink-200, .hover\:text-pink-300, .hover\:text-pink-400):hover:not(.theme-keep-dark):not(.theme-keep-dark *) { color: #831843; }
+html.light :is(.hover\:text-fuchsia-100, .hover\:text-fuchsia-200, .hover\:text-fuchsia-300, .hover\:text-fuchsia-400):hover:not(.theme-keep-dark):not(.theme-keep-dark *) { color: #701a75; }
+html.light :is(.hover\:text-purple-100, .hover\:text-purple-200, .hover\:text-purple-300, .hover\:text-purple-400):hover:not(.theme-keep-dark):not(.theme-keep-dark *) { color: #581c87; }
+html.light :is(.hover\:text-violet-100, .hover\:text-violet-200, .hover\:text-violet-300, .hover\:text-violet-400):hover:not(.theme-keep-dark):not(.theme-keep-dark *) { color: #4c1d95; }
 
 /* Keep solid colored buttons readable in light mode */
 html.light :is([class~="bg-red-600"], [class~="bg-red-500"], [class~="bg-emerald-600"], [class~="bg-emerald-500"], [class~="bg-sky-600"], [class~="bg-amber-600"], [class~="bg-fuchsia-600"], [class~="bg-violet-600"]) {

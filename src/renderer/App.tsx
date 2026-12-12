@@ -245,14 +245,14 @@ export const App: React.FC = () => {
 
       <main className="flex-1 min-w-0 flex flex-col">
         {/* Top Workflow Header */}
-        <header className="min-h-14 py-2 px-5 border-b border-zinc-800 bg-zinc-900/50 flex items-center justify-between gap-4 shrink-0 app-drag">
+        <header className="min-h-11 py-1.5 px-4 border-b border-zinc-800 bg-zinc-900/50 flex items-center justify-between gap-4 shrink-0 app-drag">
           <div className="flex items-center gap-1.5 overflow-x-auto app-no-drag">
             <button
               type="button"
               onClick={() => setShowHome(true)}
               title="홈 (사용 가이드)"
               aria-label="홈"
-              className={`flex items-center justify-center p-2 rounded-xl transition cursor-pointer shrink-0 ${
+              className={`flex items-center justify-center p-1.5 rounded-md transition cursor-pointer shrink-0 ${
                 !project || showHome
                   ? 'bg-indigo-600 text-white shadow shadow-indigo-500/20'
                   : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200'
@@ -268,7 +268,7 @@ export const App: React.FC = () => {
                   key={st.id}
                   disabled={!project}
                   onClick={() => setStep(st.id)}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-sm font-semibold transition whitespace-nowrap cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-sm font-semibold transition whitespace-nowrap cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                     active
                       ? 'bg-indigo-600 text-white shadow shadow-indigo-500/20'
                       : 'text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200'
@@ -287,15 +287,16 @@ export const App: React.FC = () => {
               onClick={() => setPrivacyOpen(true)}
               title="개인정보처리방침"
               aria-label="개인정보처리방침"
-              className="app-no-drag flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 cursor-pointer whitespace-nowrap"
+              className="app-no-drag flex items-center gap-1 px-0.5 py-0 text-xs font-medium text-zinc-200 hover:text-zinc-100 cursor-pointer whitespace-nowrap transition-colors"
             >
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
               개인정보처리방침
             </button>
+            <span aria-hidden="true" className="h-3.5 w-px bg-zinc-700/80 shrink-0" />
             <div
               role="group"
               aria-label="색상 테마 선택"
-              className="app-no-drag inline-flex items-center rounded-lg bg-zinc-950 border border-zinc-800 p-0.5 gap-0.5"
+              className="app-no-drag inline-flex items-center gap-1.5"
             >
               <button
                 type="button"
@@ -303,9 +304,9 @@ export const App: React.FC = () => {
                 title="라이트 테마"
                 aria-label="라이트 테마"
                 aria-pressed={theme === 'light'}
-                className={`p-1.5 rounded-md transition cursor-pointer ${
+                className={`p-0.5 transition-colors cursor-pointer ${
                   theme === 'light'
-                    ? 'bg-indigo-600 text-white shadow'
+                    ? 'text-amber-400'
                     : 'text-zinc-400 hover:text-zinc-200'
                 }`}
               >
@@ -317,15 +318,16 @@ export const App: React.FC = () => {
                 title="다크 테마"
                 aria-label="다크 테마"
                 aria-pressed={theme === 'dark'}
-                className={`p-1.5 rounded-md transition cursor-pointer ${
+                className={`p-0.5 transition-colors cursor-pointer ${
                   theme === 'dark'
-                    ? 'bg-indigo-600 text-white shadow'
+                    ? 'text-indigo-400'
                     : 'text-zinc-400 hover:text-zinc-200'
                 }`}
               >
                 <Moon className="w-3.5 h-3.5" />
               </button>
             </div>
+            <span aria-hidden="true" className="h-3.5 w-px bg-zinc-700/80 shrink-0" />
             <button
               disabled={!project}
               onClick={async () => {
@@ -334,32 +336,37 @@ export const App: React.FC = () => {
                 setToast('프로젝트가 저장되었습니다.');
               }}
               title="프로젝트 저장 (⌘S / Ctrl+S)"
-              className="app-no-drag flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-sm text-zinc-200 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              className="app-no-drag flex items-center gap-1 px-0.5 py-0 text-sm text-zinc-200 hover:text-zinc-100 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
             >
               <Save className="w-3.5 h-3.5" />
               저장
             </button>
             {!showHome && project?.currentStep === 'editor' && (
-              <button
-                type="button"
-                disabled={computeTotalTimelineDuration(project.timeline) <= 0}
-                onClick={() => setExportModalOpen(true)}
-                title="MP4 인코딩 (내보내기)"
-                className="app-no-drag flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed text-sm font-bold text-white cursor-pointer shadow"
-              >
-                <Download className="w-3.5 h-3.5" />
-                내보내기
-              </button>
+              <>
+                <span aria-hidden="true" className="h-3.5 w-px bg-zinc-700/80 shrink-0" />
+                <button
+                  type="button"
+                  disabled={computeTotalTimelineDuration(project.timeline) <= 0}
+                  onClick={() => setExportModalOpen(true)}
+                  title="MP4 인코딩 (내보내기)"
+                  className="app-no-drag flex items-center gap-1 px-0.5 py-0 disabled:opacity-40 disabled:cursor-not-allowed text-sm font-bold text-indigo-400 hover:text-indigo-300 cursor-pointer transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  내보내기
+                </button>
+              </>
             )}
+            <span aria-hidden="true" className="h-3.5 w-px bg-zinc-700/80 shrink-0" />
             <button
               type="button"
               onClick={() => setSponsorOpen(true)}
               title="개발자 후원하기"
               aria-label="개발자 후원하기"
-              className="app-no-drag flex items-center justify-center p-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
+              className="app-no-drag flex items-center justify-center p-0.5 text-zinc-200 hover:text-zinc-100 cursor-pointer transition-colors"
             >
               <SponsorIcon className="w-4 h-4" />
             </button>
+            <span aria-hidden="true" className="h-3.5 w-px bg-zinc-700/80 shrink-0" />
             <button
               type="button"
               onClick={async () => {
@@ -369,7 +376,7 @@ export const App: React.FC = () => {
                 await window.flowcut.quitApp();
               }}
               title="앱 종료"
-              className="app-no-drag flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-red-600/20 hover:text-red-400 text-sm text-zinc-200 cursor-pointer"
+              className="app-no-drag flex items-center gap-1 px-0.5 py-0 hover:text-red-400 text-sm text-zinc-200 cursor-pointer transition-colors"
             >
               <Power className="w-3.5 h-3.5" />
               종료
