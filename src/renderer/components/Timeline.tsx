@@ -2624,7 +2624,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                         width: `${Math.max(36, visDur * timelineZoom)}px`,
                       }}
                       title="드래그하여 배경음악 시작 위치 이동 (앞/뒤 끝 드래그로 길이 조절)"
-                      className={`group absolute top-1.5 bottom-1.5 rounded overflow-hidden cursor-grab active:cursor-grabbing border ${
+                      className={`group absolute top-1 bottom-1 rounded overflow-hidden cursor-grab active:cursor-grabbing border ${
                         selectedAudioIds.includes(ac.id) || selectedAudioId === ac.id
                           ? 'bg-emerald-950/75 border-emerald-300 ring-1 ring-emerald-400/60 text-white'
                           : 'bg-emerald-950/45 border-emerald-500/40 text-emerald-200'
