@@ -50,6 +50,8 @@ export type UndoEntry =
   | { kind: 'project'; project: ProjectData }
   | { kind: 'settings'; settings: AppSettings };
 
+export type SettingsTabId = 'general' | 'ai' | 'gemini' | 'youtube' | 'tools';
+
 interface AppState {
   initialized: boolean;
   projects: ProjectSummary[];
@@ -57,6 +59,7 @@ interface AppState {
   settings: AppSettings | null;
   diagnostics: EnvironmentDiagnostics | null;
   settingsOpen: boolean;
+  settingsInitialTab: SettingsTabId;
   setupGuideOpen: boolean;
   exportModalOpen: boolean;
   showHome: boolean;
@@ -143,7 +146,7 @@ interface AppState {
   updateProject: (updater: (prev: ProjectData) => ProjectData, recordTimelineUndo?: boolean) => void;
   setStep: (step: WorkflowStep) => void;
   setShowHome: (show: boolean) => void;
-  setSettingsOpen: (open: boolean) => void;
+  setSettingsOpen: (open: boolean, tab?: SettingsTabId) => void;
   setSetupGuideOpen: (open: boolean) => void;
   setExportModalOpen: (open: boolean) => void;
   updateSettings: (patch: Record<string, unknown>) => Promise<void>;
@@ -274,6 +277,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   settings: null,
   diagnostics: null,
   settingsOpen: false,
+  settingsInitialTab: 'general',
   setupGuideOpen: false,
   exportModalOpen: false,
   showHome: false,
@@ -733,7 +737,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
   setShowHome: (show) => set({ showHome: show }),
 
-  setSettingsOpen: (open) => set({ settingsOpen: open }),
+  setSettingsOpen: (open, tab) =>
+    set((state) => ({
+      settingsOpen: open,
+      settingsInitialTab: open ? (tab ?? 'general') : state.settingsInitialTab,
+    })),
   setSetupGuideOpen: (open) => set({ setupGuideOpen: open }),
   setExportModalOpen: (open) => set({ exportModalOpen: open }),
 

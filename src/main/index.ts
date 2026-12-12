@@ -48,6 +48,7 @@ import {
   detectHardwareEncoder,
   extractAudioForStt,
   extractAudioWaveformPeaks,
+  inspectMediaMetadata,
   installFfmpegBinaries,
   probeMedia,
   resolveBinaryPath,
@@ -476,6 +477,11 @@ function registerIpcHandlers(): void {
   });
   ipcMain.handle('system:showInFolder', (_e, filePath: string) => {
     shell.showItemInFolder(filePath);
+  });
+
+  ipcMain.handle('system:inspectMedia', async (_e, filePath: string) => {
+    const settings = await settingsStore.getPublicSettings();
+    return inspectMediaMetadata(filePath, settings.customFfmpegPath);
   });
 
   ipcMain.handle('dialog:pickFile', async (_e, options) => {

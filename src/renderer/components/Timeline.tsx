@@ -354,15 +354,16 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
 
     if (!settings?.hasGeminiApiKey) {
       setToast('Gemini TTS 사용을 위해 설정에서 API 키를 입력해주세요.');
-      setSettingsOpen(true);
+      setSettingsOpen(true, 'gemini');
       return;
     }
 
     setTtsGenerating(true);
     let generatedCount = 0;
     try {
-      const voice = settings.ttsVoice || 'Kore';
+      const defaultVoice = settings.ttsVoice || 'Kore';
       for (const sc of missingScenes) {
+        const voice = sc.ttsVoice?.trim() || defaultVoice;
         const res = await window.flowcut.generateTts({
           projectId: p.id,
           text: sc.narration.trim(),

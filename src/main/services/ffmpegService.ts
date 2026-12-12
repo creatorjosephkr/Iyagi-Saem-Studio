@@ -14,7 +14,13 @@ import {
   getClipEffectiveDuration,
   getEffectiveTransitionDuration,
 } from '../../shared/timelineUtils';
-import type { FfmpegInstallProgressEvent, ProjectData, VideoFormat } from '../../shared/types';
+import { extractGenerationModelFromPath } from '../../shared/projectUtils';
+import type {
+  FfmpegInstallProgressEvent,
+  MediaFileMetadata,
+  ProjectData,
+  VideoFormat,
+} from '../../shared/types';
 
 const execFileAsync = promisify(execFile);
 
@@ -217,6 +223,156 @@ export async function probeMedia(
     height: videoStream?.height ?? 0,
     hasAudio: Boolean(audioStream),
     fps,
+  };
+}
+
+const VIDEO_FILE_EXTS = new Set(['.mp4', '.webm', '.mov', '.mkv', '.avi', '.m4v']);
+
+function formatCodecLabel(codecName?: string): string | undefined {
+  if (!codecName) return undefined;
+  const c = codecName.toLowerCase();
+  if (c === 'h264' || c === 'avc1') return 'H.264';
+  if (c === 'hevc' || c === 'h265' || c === 'hvc1' || c === 'hev1') return 'HEVC (H.265)';
+  if (c === 'vp9') return 'VP9';
+  if (c === 'vp8') return 'VP8';
+  if (c === 'av1') return 'AV1';
+  if (c === 'prores') return 'ProRes';
+  if (c === 'mjpeg') return 'MJPEG';
+  return codecName.toUpperCase();
+}
+
+function formatContainerLabel(ext: string, codecName?: string, formatName?: string): string {
+  const cleanExt = ext.replace(/^\./, '').toUpperCase();
+  if (cleanExt === 'JPG') return 'JPEG';
+  if (cleanExt) return cleanExt;
+  if (codecName) {
+    const c = codecName.toLowerCase();
+    if (c === 'mjpeg') return 'JPEG';
+    if (c === 'png') return 'PNG';
+    if (c === 'webp') return 'WEBP';
+  }
+  if (formatName) {
+    const first = formatName.split(',')[0].toUpperCase();
+    if (first === 'MOV') return 'MP4 / MOV';
+    return first;
+  }
+  return 'UNKNOWN';
+}
+
+function parseFrameRate(raw?: string): number | undefined {
+  if (!raw || raw === '0/0') return undefined;
+  if (raw.includes('/')) {
+    const [n, d] = raw.split('/').map(Number);
+    if (n > 0 && d > 0) {
+      const val = n / d;
+      return Math.abs(val - Math.round(val)) < 0.01 ? Math.round(val) : Number(val.toFixed(2));
+    }
+    return undefined;
+  }
+  const num = Number(raw);
+  return Number.isFinite(num) && num > 0 ? Number(num.toFixed(2)) : undefined;
+}
+
+export async function inspectMediaMetadata(
+  filePath: string,
+  customFfmpegPath?: string,
+): Promise<MediaFileMetadata> {
+  const stat = await fsp.stat(filePath);
+  const ext = path.extname(filePath).toLowerCase();
+  const kind: 'image' | 'video' = VIDEO_FILE_EXTS.has(ext) ? 'video' : 'image';
+  const fileName = path.basename(filePath);
+  let generationModel = extractGenerationModelFromPath(filePath) ?? undefined;
+
+  let width = 0;
+  let height = 0;
+  let durationSec: number | undefined;
+  let fps: number | undefined;
+  let bitrateBps: number | undefined;
+  let codec: string | undefined;
+  let format = formatContainerLabel(ext);
+
+  const ffprobePath = await resolveBinaryPath('ffprobe', customFfmpegPath);
+  if (ffprobePath) {
+    try {
+      const { stdout } = await execFileAsync(
+        ffprobePath,
+        [
+          '-v',
+          'error',
+          '-show_entries',
+          'format=duration,bit_rate,format_name:format_tags:stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,bit_rate',
+          '-of',
+          'json',
+          filePath,
+        ],
+        { timeout: 15000 },
+      );
+
+      const parsed = JSON.parse(stdout) as {
+        format?: {
+          duration?: string;
+          bit_rate?: string;
+          format_name?: string;
+          tags?: Record<string, string>;
+        };
+        streams?: Array<{
+          codec_type?: string;
+          codec_name?: string;
+          width?: number;
+          height?: number;
+          avg_frame_rate?: string;
+          r_frame_rate?: string;
+          bit_rate?: string;
+        }>;
+      };
+
+      const videoStream = parsed.streams?.find((s) => s.codec_type === 'video');
+      width = videoStream?.width ?? 0;
+      height = videoStream?.height ?? 0;
+      format = formatContainerLabel(ext, videoStream?.codec_name, parsed.format?.format_name);
+
+      if (kind === 'video') {
+        const dur = Number(parsed.format?.duration || 0);
+        if (Number.isFinite(dur) && dur > 0) durationSec = dur;
+        fps = parseFrameRate(videoStream?.avg_frame_rate) ?? parseFrameRate(videoStream?.r_frame_rate);
+        const br = Number(parsed.format?.bit_rate || videoStream?.bit_rate || 0);
+        if (Number.isFinite(br) && br > 0) bitrateBps = br;
+        codec = formatCodecLabel(videoStream?.codec_name);
+      }
+
+      if (!generationModel && parsed.format?.tags) {
+        const tags = parsed.format.tags;
+        const rawTag =
+          tags.model ||
+          tags.MODEL ||
+          tags.comment ||
+          tags.COMMENT ||
+          tags.software ||
+          tags.SOFTWARE ||
+          tags.description ||
+          tags.DESCRIPTION;
+        if (rawTag && rawTag.trim().length > 0 && rawTag.trim().length <= 80) {
+          generationModel = rawTag.trim();
+        }
+      }
+    } catch {
+      // Fallback to fs stat + extension info
+    }
+  }
+
+  return {
+    kind,
+    filePath,
+    fileName,
+    fileSizeBytes: stat.size,
+    width,
+    height,
+    format,
+    durationSec,
+    fps,
+    bitrateBps,
+    codec,
+    generationModel,
   };
 }
 

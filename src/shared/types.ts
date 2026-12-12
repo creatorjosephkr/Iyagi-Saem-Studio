@@ -70,6 +70,7 @@ export interface ScenePlan {
   bgmMood: string;
   imagePath?: string;
   clipPath?: string;
+  ttsVoice?: string;
   ttsAudioPath?: string;
   ttsDurationSec?: number;
   imageStatus: AssetStatus;
@@ -458,6 +459,21 @@ export interface MuseCliInstallProgressEvent {
   phase: 'checking' | 'installing_uv' | 'installing_cli' | 'completed' | 'failed' | 'cancelled';
   percent: number;
   message: string;
+}
+
+export interface MediaFileMetadata {
+  kind: 'image' | 'video';
+  filePath: string;
+  fileName: string;
+  fileSizeBytes: number;
+  width: number;
+  height: number;
+  format: string;
+  durationSec?: number;
+  fps?: number;
+  bitrateBps?: number;
+  codec?: string;
+  generationModel?: string;
 }
 
 export interface FlowJobEvent {

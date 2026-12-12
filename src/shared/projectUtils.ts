@@ -177,12 +177,68 @@ export function sanitizeFilenameSegment(raw: string, maxLen = 20): string {
  * Build a descriptive filename including purpose, zero-padded number, and label
  * so generated/imported assets are easy to distinguish in Flow and project folders.
  */
+const MODEL_TAG_LABELS: Record<string, string> = {
+  'flow-nano-banana-3': 'Google Flow (Nano Banana 3)',
+  'flow-nano-banana-2.1': 'Google Flow (Nano Banana 2.1)',
+  'flow-nano-banana-pro': 'Google Flow (Nano Banana Pro)',
+  'flow-nano-banana-2-lite': 'Google Flow (Nano Banana 2 Lite)',
+  'flow-omni-1.2-flash': 'Google Flow (Omni 1.2 Flash)',
+  'flow-veo-3.1-lite': 'Google Flow (Veo 3.1 - Lite)',
+  'flow-web': 'Google Flow',
+  'muse-ai': 'Muse AI (브라우저)',
+  'muse-cli': 'Muse CLI',
+  'gemini-imagen': 'Gemini API (Imagen)',
+  'gemini-veo': 'Gemini API (Veo)',
+  'local-ken-burns': '모션그래픽 (로컬)',
+};
+
+export function buildGenerationModelTag(
+  mode: 'image' | 'video',
+  provider: string,
+  flowModel?: string,
+): string {
+  const normFlow = flowModel
+    ? flowModel
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9.]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+    : '';
+  if (mode === 'image') {
+    if (provider === 'browser-flow') {
+      return normFlow ? `flow-${normFlow}` : 'flow-nano-banana-2.1';
+    }
+    if (provider === 'browser-muse') return 'muse-ai';
+    if (provider === 'cli-muse') return 'muse-cli';
+    if (provider === 'gemini-api') return 'gemini-imagen';
+    return provider;
+  }
+  if (provider === 'browser-flow') {
+    return normFlow ? `flow-${normFlow}` : 'flow-omni-1.2-flash';
+  }
+  if (provider === 'browser-muse') return 'muse-ai';
+  if (provider === 'cli-muse') return 'muse-cli';
+  if (provider === 'ken-burns-local') return 'local-ken-burns';
+  if (provider === 'gemini-api') return 'gemini-veo';
+  return provider;
+}
+
+export function extractGenerationModelFromPath(filePath: string): string | null {
+  const base = filePath.split(/[\\/]/).pop() || filePath;
+  const noExt = base.replace(/\.[^.]+$/, '');
+  const match = noExt.match(/__m-([a-z0-9._-]+)$/i);
+  if (!match) return null;
+  const tag = match[1].toLowerCase();
+  return MODEL_TAG_LABELS[tag] ?? match[1];
+}
+
 export function buildAssetFilename(params: {
   kind: 'character' | 'scene_image' | 'scene_video' | 'bridge_video' | 'thumbnail';
   index?: number;
   label?: string;
   ext: 'png' | 'mp4';
   timestamp?: number;
+  modelTag?: string;
 }): string {
   const ts = params.timestamp ?? Date.now();
   const pad2 =
@@ -190,17 +246,25 @@ export function buildAssetFilename(params: {
       ? String(Math.floor(params.index)).padStart(2, '0')
       : '';
   const slug = params.label ? sanitizeFilenameSegment(params.label) : '';
+  const safeModelTag = params.modelTag
+    ? params.modelTag
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9._-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+    : '';
+  const modelSuffix = safeModelTag ? `__m-${safeModelTag}` : '';
 
   switch (params.kind) {
     case 'character':
-      return ['char', pad2, slug, String(ts)].filter(Boolean).join('_') + `.${params.ext}`;
+      return ['char', pad2, slug, String(ts)].filter(Boolean).join('_') + `${modelSuffix}.${params.ext}`;
     case 'scene_image':
-      return ['scene', pad2, 'img', slug, String(ts)].filter(Boolean).join('_') + `.${params.ext}`;
+      return ['scene', pad2, 'img', slug, String(ts)].filter(Boolean).join('_') + `${modelSuffix}.${params.ext}`;
     case 'scene_video':
-      return ['scene', pad2, 'vid', slug, String(ts)].filter(Boolean).join('_') + `.${params.ext}`;
+      return ['scene', pad2, 'vid', slug, String(ts)].filter(Boolean).join('_') + `${modelSuffix}.${params.ext}`;
     case 'bridge_video':
-      return ['bridge', pad2, slug, String(ts)].filter(Boolean).join('_') + `.${params.ext}`;
+      return ['bridge', pad2, slug, String(ts)].filter(Boolean).join('_') + `${modelSuffix}.${params.ext}`;
     case 'thumbnail':
-      return ['thumb', slug, String(ts)].filter(Boolean).join('_') + `.${params.ext}`;
+      return ['thumb', slug, String(ts)].filter(Boolean).join('_') + `${modelSuffix}.${params.ext}`;
   }
 }

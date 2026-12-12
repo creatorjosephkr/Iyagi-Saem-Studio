@@ -538,7 +538,7 @@ export const InspectorPanel: React.FC = () => {
     if (!ttsText.trim()) return;
     if (!settings?.hasGeminiApiKey) {
       setToast('TTS 생성을 위해 Gemini API 키를 설정해주세요.');
-      setSettingsOpen(true);
+      setSettingsOpen(true, 'gemini');
       return;
     }
     setTtsLoading(true);

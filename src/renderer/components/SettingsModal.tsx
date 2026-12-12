@@ -23,11 +23,9 @@ import type {
   ThemeMode,
   VideoGenerationProvider,
 } from '../../shared/types';
-import { useAppStore } from '../store/useAppStore';
+import { useAppStore, type SettingsTabId } from '../store/useAppStore';
 import { toMediaUrl } from '../utils/mediaUrl';
 import { useDraggableModal } from '../utils/useDraggableModal';
-
-type SettingsTabId = 'general' | 'ai' | 'gemini' | 'youtube' | 'tools';
 
 const SETTINGS_TABS: Array<{ id: SettingsTabId; label: string }> = [
   { id: 'general', label: '기본 · 환경 진단' },
@@ -41,6 +39,7 @@ export const SettingsModal: React.FC = () => {
   const {
     project,
     settingsOpen,
+    settingsInitialTab,
     setSettingsOpen,
     settings,
     diagnostics,
@@ -96,6 +95,12 @@ export const SettingsModal: React.FC = () => {
   const [playingTts, setPlayingTts] = useState(false);
   const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
   const { dragProps, isDragging } = useDraggableModal(settingsOpen);
+
+  useEffect(() => {
+    if (settingsOpen) {
+      setActiveTab(settingsInitialTab);
+    }
+  }, [settingsOpen, settingsInitialTab]);
 
   useEffect(() => {
     if (settings && settingsOpen) {

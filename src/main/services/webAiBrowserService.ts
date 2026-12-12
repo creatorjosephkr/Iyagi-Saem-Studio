@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { WEB_AI_PROVIDERS } from '../../shared/presets';
-import { buildAssetFilename } from '../../shared/projectUtils';
+import { buildAssetFilename, buildGenerationModelTag } from '../../shared/projectUtils';
 import type {
   ContentPlan,
   FlowGenerationConfig,
@@ -4316,6 +4316,7 @@ emitResult({
               index: charIndex > 0 ? charIndex : undefined,
               label: char.name,
               ext: 'png',
+              modelTag: buildGenerationModelTag('image', imageProvider, flowGenConfig?.imageModel),
             }),
           );
 
@@ -4509,6 +4510,7 @@ emitResult({
             index: scene.index,
             label: scene.title,
             ext: 'png',
+            modelTag: buildGenerationModelTag('image', imageProvider, flowGenConfig?.imageModel),
           }),
         );
 
@@ -4703,6 +4705,7 @@ emitResult({
           index: scene.index,
           label: scene.title,
           ext: 'mp4',
+          modelTag: buildGenerationModelTag('video', videoProvider, flowGenConfig?.videoModel),
         }),
       );
 

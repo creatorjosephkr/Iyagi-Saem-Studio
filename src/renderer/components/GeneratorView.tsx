@@ -24,6 +24,7 @@ import type {
   FlowVideoModel,
   FlowVideoResolution,
   ImageGenerationProvider,
+  MediaFileMetadata,
   VideoGenerationProvider,
   WebAiProvider,
 } from '../../shared/types';
@@ -33,7 +34,7 @@ import {
   FLOW_VIDEO_MODELS,
   FLOW_VIDEO_RESOLUTIONS,
 } from '../../shared/presets';
-import { buildAssetFilename } from '../../shared/projectUtils';
+import { buildAssetFilename, buildGenerationModelTag } from '../../shared/projectUtils';
 import { useAppStore } from '../store/useAppStore';
 import { toMediaUrl } from '../utils/mediaUrl';
 import { useDraggableModal } from '../utils/useDraggableModal';
@@ -44,6 +45,29 @@ function toWebProviderFromImage(p: ImageGenerationProvider): WebAiProvider {
 
 function toWebProviderFromVideo(p: VideoGenerationProvider): WebAiProvider {
   return p === 'browser-muse' ? 'muse-ai' : 'google-flow';
+}
+
+function formatFileSize(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '-';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function formatBitrate(bps?: number): string {
+  if (!bps || bps <= 0) return '-';
+  if (bps >= 1_000_000) return `${(bps / 1_000_000).toFixed(2)} Mbps`;
+  if (bps >= 1_000) return `${Math.round(bps / 1_000)} kbps`;
+  return `${bps} bps`;
+}
+
+function formatRuntime(sec?: number): string {
+  if (!sec || !Number.isFinite(sec) || sec <= 0) return '-';
+  if (sec < 60) return `${sec.toFixed(2)}초`;
+  const m = Math.floor(sec / 60);
+  const s = (sec % 60).toFixed(1).padStart(4, '0');
+  return `${m}분 ${s}초`;
 }
 
 export const GeneratorView: React.FC = () => {
@@ -81,10 +105,14 @@ export const GeneratorView: React.FC = () => {
   const [previewMedia, setPreviewMedia] = useState<{
     kind: 'image' | 'video';
     src: string;
+    filePath?: string;
     title: string;
     subtitle?: string;
     liveTarget?: { stage: 'characters' | 'scenes' | 'videos'; itemId: string };
   } | null>(null);
+  const [previewMetadata, setPreviewMetadata] = useState<MediaFileMetadata | null>(null);
+  const [previewMetaLoading, setPreviewMetaLoading] = useState(false);
+  const [fallbackDims, setFallbackDims] = useState<{ width: number; height: number } | null>(null);
   const { dragProps, isDragging, handleBackdropClick } = useDraggableModal(Boolean(previewMedia));
 
   useEffect(() => {
@@ -97,6 +125,32 @@ export const GeneratorView: React.FC = () => {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [previewMedia]);
+
+  useEffect(() => {
+    setPreviewMetadata(null);
+    setFallbackDims(null);
+    const fp = previewMedia?.filePath;
+    if (!fp || previewMedia?.liveTarget) {
+      setPreviewMetaLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setPreviewMetaLoading(true);
+    window.flowcut
+      .inspectMedia(fp)
+      .then((meta) => {
+        if (!cancelled) setPreviewMetadata(meta);
+      })
+      .catch(() => {
+        if (!cancelled) setPreviewMetadata(null);
+      })
+      .finally(() => {
+        if (!cancelled) setPreviewMetaLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [previewMedia?.filePath, previewMedia?.liveTarget]);
 
   if (!project) return null;
 
@@ -363,6 +417,7 @@ export const GeneratorView: React.FC = () => {
         index: idx >= 0 ? idx + 1 : undefined,
         label: c?.name,
         ext: 'png',
+        modelTag: buildGenerationModelTag('image', imageProvider, settings?.flowImageModel),
       });
     }
     const sc = project.plan.scenes.find((x) => x.id === itemId);
@@ -371,6 +426,10 @@ export const GeneratorView: React.FC = () => {
       index: sc?.index,
       label: sc?.title,
       ext: kind === 'video' ? 'mp4' : 'png',
+      modelTag:
+        kind === 'video'
+          ? buildGenerationModelTag('video', videoProvider, settings?.flowVideoModel)
+          : buildGenerationModelTag('image', imageProvider, settings?.flowImageModel),
     });
   };
 
@@ -1116,6 +1175,7 @@ export const GeneratorView: React.FC = () => {
                       setPreviewMedia({
                         kind: 'image',
                         src: toMediaUrl(c.assetPath!),
+                        filePath: c.assetPath!,
                         title: c.name,
                         subtitle: c.description,
                       })
@@ -1281,6 +1341,7 @@ export const GeneratorView: React.FC = () => {
                         setPreviewMedia({
                           kind: 'image',
                           src: toMediaUrl(sc.imagePath!),
+                          filePath: sc.imagePath!,
                           title: `씬 ${sc.index}. ${sc.title}`,
                           subtitle: sc.narration,
                         })
@@ -1380,6 +1441,7 @@ export const GeneratorView: React.FC = () => {
                         setPreviewMedia({
                           kind: 'video',
                           src: toMediaUrl(sc.clipPath!),
+                          filePath: sc.clipPath!,
                           title: `씬 ${sc.index}. ${sc.title} (영상)`,
                           subtitle: sc.narration,
                         })
@@ -1505,33 +1567,106 @@ export const GeneratorView: React.FC = () => {
                 <X className="w-4 h-4" /> 닫기
               </button>
             </div>
-            <div className="flex-1 min-h-0 bg-black/80 flex items-center justify-center p-4">
-              {activeModalMedia.kind === 'image' ? (
-                isLiveModalActive ? (
-                  <div className="relative rounded-lg overflow-hidden ego-holo-box flex items-center justify-center">
+            <div className="flex-1 min-h-0 bg-black/80 flex flex-col sm:flex-row overflow-hidden">
+              <div className="flex-1 min-w-0 min-h-0 flex items-center justify-center p-4">
+                {activeModalMedia.kind === 'image' ? (
+                  isLiveModalActive ? (
+                    <div className="relative rounded-lg overflow-hidden ego-holo-box flex items-center justify-center">
+                      <img
+                        src={activeModalMedia.src}
+                        alt={previewMedia.title}
+                        className="max-h-[78vh] max-w-full object-contain rounded-lg"
+                      />
+                      <span className="ego-holo-aura" aria-hidden="true" />
+                      <span className="ego-holo-sheen" aria-hidden="true" />
+                    </div>
+                  ) : (
                     <img
                       src={activeModalMedia.src}
                       alt={previewMedia.title}
+                      onLoad={(e) => {
+                        const el = e.currentTarget;
+                        if (el.naturalWidth > 0 && el.naturalHeight > 0) {
+                          setFallbackDims({ width: el.naturalWidth, height: el.naturalHeight });
+                        }
+                      }}
                       className="max-h-[78vh] max-w-full object-contain rounded-lg"
                     />
-                    <span className="ego-holo-aura" aria-hidden="true" />
-                    <span className="ego-holo-sheen" aria-hidden="true" />
-                  </div>
+                  )
                 ) : (
-                  <img
+                  <video
                     src={activeModalMedia.src}
-                    alt={previewMedia.title}
-                    className="max-h-[78vh] max-w-full object-contain rounded-lg"
+                    controls
+                    autoPlay
+                    playsInline
+                    onLoadedMetadata={(e) => {
+                      const el = e.currentTarget;
+                      if (el.videoWidth > 0 && el.videoHeight > 0) {
+                        setFallbackDims({ width: el.videoWidth, height: el.videoHeight });
+                      }
+                    }}
+                    className="max-h-[78vh] max-w-full object-contain rounded-lg bg-black"
                   />
-                )
-              ) : (
-                <video
-                  src={activeModalMedia.src}
-                  controls
-                  autoPlay
-                  playsInline
-                  className="max-h-[78vh] max-w-full object-contain rounded-lg bg-black"
-                />
+                )}
+              </div>
+
+              {!isLiveModalActive && previewMedia.filePath && (
+                <aside className="w-full sm:w-56 shrink-0 border-t sm:border-t-0 sm:border-l border-zinc-800/80 bg-zinc-950/90 px-3.5 py-3 overflow-y-auto text-[11px] leading-relaxed text-zinc-300">
+                  <div className="text-[11px] font-semibold text-zinc-400 uppercase tracking-wider pb-2 mb-2 border-b border-zinc-800/80">
+                    {activeModalMedia.kind === 'video' ? '영상 정보' : '이미지 정보'}
+                  </div>
+                  {previewMetaLoading && !previewMetadata ? (
+                    <div className="flex items-center gap-1.5 text-zinc-500 py-2">
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                      정보 읽는 중...
+                    </div>
+                  ) : (
+                    (() => {
+                      const w = previewMetadata?.width || fallbackDims?.width || 0;
+                      const h = previewMetadata?.height || fallbackDims?.height || 0;
+                      const dimsText = w > 0 && h > 0 ? `${w} × ${h} px` : '-';
+                      const rows: Array<{ label: string; value: string }> =
+                        activeModalMedia.kind === 'video'
+                          ? [
+                              { label: '해상도', value: dimsText },
+                              { label: '러닝타임', value: formatRuntime(previewMetadata?.durationSec) },
+                              {
+                                label: '프레임레이트',
+                                value: previewMetadata?.fps ? `${previewMetadata.fps} fps` : '-',
+                              },
+                              { label: '비트레이트', value: formatBitrate(previewMetadata?.bitrateBps) },
+                              { label: '코덱', value: previewMetadata?.codec || '-' },
+                              { label: '용량', value: formatFileSize(previewMetadata?.fileSizeBytes) },
+                              { label: '파일 형식', value: previewMetadata?.format || '-' },
+                              {
+                                label: '영상 생성 모델',
+                                value: previewMetadata?.generationModel || '정보 없음',
+                              },
+                            ]
+                          : [
+                              { label: '해상도', value: dimsText },
+                              { label: '이미지 형식', value: previewMetadata?.format || '-' },
+                              { label: '용량', value: formatFileSize(previewMetadata?.fileSizeBytes) },
+                              {
+                                label: '이미지 생성 모델',
+                                value: previewMetadata?.generationModel || '정보 없음',
+                              },
+                            ];
+                      return (
+                        <dl className="space-y-2">
+                          {rows.map((row) => (
+                            <div key={row.label} className="space-y-0.5">
+                              <dt className="text-[10px] text-zinc-500">{row.label}</dt>
+                              <dd className="text-[11px] font-medium text-zinc-200 break-words">
+                                {row.value}
+                              </dd>
+                            </div>
+                          ))}
+                        </dl>
+                      );
+                    })()
+                  )}
+                </aside>
               )}
             </div>
           </div>

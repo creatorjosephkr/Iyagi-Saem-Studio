@@ -8,6 +8,7 @@ import type {
   FfmpegInstallProgressEvent,
   FlowJobEvent,
   ImageGenerationProvider,
+  MediaFileMetadata,
   MuseCliInstallProgressEvent,
   PlanProvider,
   ProjectData,
@@ -37,6 +38,7 @@ export interface FlowCutApi {
   checkForUpdate: () => Promise<UpdateInfo | null>;
   copyText: (text: string) => Promise<void>;
   showItemInFolder: (filePath: string) => Promise<void>;
+  inspectMedia: (filePath: string) => Promise<MediaFileMetadata>;
   pickFile: (options: {
     title: string;
     filters?: Array<{ name: string; extensions: string[] }>;
@@ -318,6 +320,7 @@ const api: FlowCutApi = {
   checkForUpdate: () => ipcRenderer.invoke('system:checkForUpdate'),
   copyText: (text) => ipcRenderer.invoke('system:copyText', text),
   showItemInFolder: (filePath) => ipcRenderer.invoke('system:showInFolder', filePath),
+  inspectMedia: (filePath) => ipcRenderer.invoke('system:inspectMedia', filePath),
   pickFile: (options) => ipcRenderer.invoke('dialog:pickFile', options),
   pickDirectory: (options) => ipcRenderer.invoke('dialog:pickDirectory', options),
   pickSaveFile: (options) => ipcRenderer.invoke('dialog:pickSaveFile', options),

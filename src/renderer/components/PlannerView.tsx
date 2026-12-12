@@ -521,19 +521,25 @@ export const PlannerView: React.FC = () => {
     }
   };
 
-  const handleGenerateSceneTts = async (sceneId: string, text: string, idx: number) => {
+  const handleGenerateSceneTts = async (
+    sceneId: string,
+    text: string,
+    idx: number,
+    sceneVoice?: string,
+  ) => {
     if (!text.trim()) return;
     if (!settings?.hasGeminiApiKey) {
       setToast('Gemini TTS 사용을 위해 설정에서 API 키를 입력해주세요.');
-      setSettingsOpen(true);
+      setSettingsOpen(true, 'gemini');
       return;
     }
+    const voice = sceneVoice?.trim() || selectedVoice || settings.ttsVoice || 'Kore';
     setTtsLoadingSceneId(sceneId);
     try {
       const res = await window.flowcut.generateTts({
         projectId: project.id,
         text,
-        voice: selectedVoice,
+        voice,
         filename: `scene_${idx}_${Date.now()}.wav`,
       });
       updateProject((p) => ({
@@ -556,7 +562,7 @@ export const PlannerView: React.FC = () => {
         },
       }));
       syncGeneratedClipsToTimeline();
-      setToast(`씬 ${idx} TTS 내레이션이 생성되어 타임라인에 반영되었습니다.`);
+      setToast(`씬 ${idx} TTS 내레이션(${voice})이 생성되어 타임라인에 반영되었습니다.`);
     } catch (err) {
       setToast(`TTS 생성 실패: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -1683,7 +1689,7 @@ export const PlannerView: React.FC = () => {
           </div>
 
           <div className="p-4 rounded-2xl bg-zinc-900/70 border border-zinc-800 space-y-2.5">
-            <div className="text-sm font-semibold text-zinc-300">자체 TTS 보이스 (선택)</div>
+            <div className="text-sm font-semibold text-zinc-300">기본 TTS 보이스 (선택)</div>
             <select
               value={selectedVoice}
               onChange={(e) => setSelectedVoice(e.target.value)}
@@ -1696,7 +1702,7 @@ export const PlannerView: React.FC = () => {
               ))}
             </select>
             <p className="text-xs text-zinc-500 leading-relaxed">
-              기본은 Google Flow 영상 내레이션 오디오를 사용하며, 필요 시 아래 각 씬에서 버튼 하나로 한국어 AI TTS를 미리 생성해둘 수 있습니다.
+              전체 씬의 기본 TTS 음성이며, 아래 각 씬에서 씬별로 다른 보이스를 개별 지정해 생성할 수도 있습니다.
             </p>
           </div>
         </div>
@@ -1972,12 +1978,45 @@ export const PlannerView: React.FC = () => {
                 </div>
 
                 <div className="flex items-center gap-2">
+                  <select
+                    value={scene.ttsVoice || ''}
+                    onChange={(e) => {
+                      const nextVoice = e.target.value || undefined;
+                      updateProject((p) => ({
+                        ...p,
+                        plan: {
+                          ...p.plan,
+                          scenes: p.plan.scenes.map((sc) =>
+                            sc.id === scene.id ? { ...sc, ttsVoice: nextVoice } : sc,
+                          ),
+                        },
+                      }));
+                    }}
+                    title="씬별 TTS 보이스 선택"
+                    className={`max-w-[175px] px-2 py-1 rounded-lg bg-zinc-900 border text-xs cursor-pointer truncate ${
+                      scene.ttsVoice
+                        ? 'border-indigo-500/60 text-indigo-200'
+                        : 'border-zinc-700 text-zinc-300'
+                    }`}
+                  >
+                    <option value="">기본 ({selectedVoice})</option>
+                    {GEMINI_TTS_VOICES.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.label}
+                      </option>
+                    ))}
+                  </select>
                   <button
                     onClick={() =>
-                      void handleGenerateSceneTts(scene.id, scene.narration, scene.index)
+                      void handleGenerateSceneTts(
+                        scene.id,
+                        scene.narration,
+                        scene.index,
+                        scene.ttsVoice,
+                      )
                     }
                     disabled={ttsLoadingSceneId === scene.id || !scene.narration.trim()}
-                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-indigo-600/40 disabled:opacity-40 text-xs text-zinc-200 cursor-pointer"
+                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-indigo-600/40 disabled:opacity-40 text-xs text-zinc-200 cursor-pointer shrink-0"
                   >
                     <Volume2 className="w-3.5 h-3.5" />
                     {ttsLoadingSceneId === scene.id ? 'TTS 생성 중...' : '자체 TTS 생성'}
