@@ -920,16 +920,18 @@ export class MuseCliService {
         formattedPrompt.length > 72 ? `${formattedPrompt.slice(0, 72)}...` : formattedPrompt;
 
       let res: { exitCode: number; stdout: string; stderr: string };
+      const pythonPath = await resolveMuseCliPythonPath(binPath);
 
-      if (existingRefs.length > 0) {
-        const pythonPath = await resolveMuseCliPythonPath(binPath);
-        if (!pythonPath) {
-          throw new Error('muse-cli 파이썬 런타임을 찾을 수 없어 레퍼런스 이미지를 업로드할 수 없습니다.');
+      if (existingRefs.length > 0 && !pythonPath) {
+        throw new Error('muse-cli 파이썬 런타임을 찾을 수 없어 레퍼런스 이미지를 업로드할 수 없습니다.');
+      }
+
+      if (pythonPath) {
+        if (existingRefs.length > 0) {
+          options.onLog?.(
+            `📎 레퍼런스 이미지 ${existingRefs.length}장 첨부 준비 중 (${existingRefs.map((f) => path.basename(f)).join(', ')})`,
+          );
         }
-
-        options.onLog?.(
-          `📎 레퍼런스 이미지 ${existingRefs.length}장 첨부 준비 중 (${existingRefs.map((f) => path.basename(f)).join(', ')})`,
-        );
 
         const configPath = path.join(tmpDir, 'runner_config.json');
         const scriptPath = path.join(tmpDir, 'send_with_refs.py');
@@ -939,6 +941,7 @@ export class MuseCliService {
           JSON.stringify({
             thread_id: threadId,
             prompt: formattedPrompt,
+            mode: options.mode,
             wait_sec: waitSec,
             download_dir: tmpDir,
             reference_files: existingRefs,
@@ -946,7 +949,7 @@ export class MuseCliService {
           'utf8',
         );
 
-        // Self-contained runner using muse_cli package
+        // Self-contained runner using muse_cli package that waits until the target media arrives
         const pyScript = `import base64
 import hashlib
 import json
@@ -958,7 +961,6 @@ from pathlib import Path
 
 from muse_cli.cli import (
     POLL,
-    SETTLE,
     AuthError,
     connect,
     event_resources,
@@ -970,10 +972,38 @@ from muse_cli.cli import (
 from muse_cli.gateway import GatewayError
 
 CHUNK_SIZE = 36_000  # 36,000 raw bytes -> 48,000 base64 chars (under 65,535 Noise frame limit)
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif"}
+VIDEO_EXTS = {".mp4", ".webm", ".mov", ".mkv"}
 
 def guess_mime(path):
     mime, _ = mimetypes.guess_type(path)
     return mime or "image/png"
+
+def is_target_resource(r, mode):
+    kind = str(r.get("kind") or "").lower()
+    mime = str(r.get("mime") or "").lower()
+    raw_path = str(r.get("path") or "").split("?", 1)[0].lower()
+    ext = os.path.splitext(raw_path)[1]
+    if mode == "video":
+        return kind == "video" or mime.startswith("video/") or ext in VIDEO_EXTS
+    return kind == "image" or mime.startswith("image/") or ext in IMAGE_EXTS
+
+def collect_assistant_resources(events, baseline):
+    res = []
+    seen_paths = set()
+    for ev in events:
+        if (ev.get("seq") or 0) <= baseline:
+            continue
+        ename = ev.get("event_name", "")
+        payload = ev.get("payload", {}) if isinstance(ev.get("payload"), dict) else {}
+        if ename == "message.user" or payload.get("role") == "user":
+            continue
+        for r in event_resources(ev):
+            rpath = r.get("path")
+            if rpath and rpath not in seen_paths:
+                seen_paths.add(rpath)
+                res.append(r)
+    return res
 
 def upload_file_chunked(gw, vm_path, data):
     total = len(data)
@@ -1014,6 +1044,7 @@ def main():
 
     thread_id = cfg["thread_id"]
     prompt = cfg["prompt"]
+    mode = cfg.get("mode", "image")
     wait_sec = int(cfg.get("wait_sec", 240))
     download_dir = cfg["download_dir"]
     ref_files = cfg.get("reference_files", [])
@@ -1032,7 +1063,7 @@ def main():
             safe_name = "".join(c if c.isalnum() or c in "._-" else "_" for c in p.name)
             vm_path = f"workspace/user/media_library/image/{ts}_{idx}_{safe_name}"
 
-            sys.stderr.write(f"[muse-cli] Uploading reference: {p.name} ({len(data)} bytes)\\n")
+            sys.stderr.write(f"레퍼런스 업로드 중: {p.name} ({len(data)} bytes)\\n")
             sys.stderr.flush()
 
             upload_file_chunked(gw, vm_path, data)
@@ -1053,7 +1084,10 @@ def main():
         items = list(uploaded_items)
         items.append({"type": "text", "text": prompt})
 
-        sys.stderr.write(f"[muse-cli] Sending turn with {len(uploaded_items)} attached reference(s)...\\n")
+        if uploaded_items:
+            sys.stderr.write(f"레퍼런스 {len(uploaded_items)}개 첨부하여 요청 전송 중...\\n")
+        else:
+            sys.stderr.write("요청 전송 중...\\n")
         sys.stderr.flush()
 
         params = {
@@ -1066,61 +1100,83 @@ def main():
 
         stream_sid = gw._open("chat.stream", body=params)
 
-        # Poll history for assistant reply (matching muse_cli.cli.cmd_send)
+        started_at = time.time()
+        deadline = started_at + wait_sec
+        last_log_at = started_at
         reply = None
-        deadline = time.time() + wait_sec
-        while time.time() < deadline and reply is None:
+        reply_logged = False
+        media_detected_at = None
+        last_seq = baseline
+        quiet_since = started_at
+        latest_events = []
+
+        while time.time() < deadline:
             try:
-                h = gw.call_json("chat.history", body={"limit": 10, **scope}, timeout=30)
+                h = gw.call_json("chat.history", body={"limit": 30, **scope}, timeout=30)
             except (GatewayError, TimeoutError, OSError):
                 time.sleep(POLL)
                 continue
+            except AuthError:
+                break
+
             evs = sorted(h.get("chat_events", []), key=lambda e: e.get("seq", 0))
+            latest_events = evs
+            seq = max((e.get("seq") or 0 for e in evs), default=baseline)
+            if seq > last_seq:
+                last_seq = seq
+                quiet_since = time.time()
+
             for ev in evs:
                 if is_reply(ev, baseline):
                     reply = fmt_event(ev)
+
+            if reply and not reply_logged:
+                reply_logged = True
+                rtext = str(reply.get("text") or "").strip().replace("\\n", " ")
+                if rtext:
+                    snippet = rtext[:90] + ("..." if len(rtext) > 90 else "")
+                    sys.stderr.write(f"응답 수신: {snippet}\\n")
+                    sys.stderr.flush()
+
+            resources = collect_assistant_resources(evs, baseline)
+            has_target = any(is_target_resource(r, mode) for r in resources)
+            if has_target:
+                if media_detected_at is None:
+                    media_detected_at = time.time()
+                    label = "영상" if mode == "video" else "이미지"
+                    sys.stderr.write(f"{label} 파일 감지됨! 다운로드 준비 중...\\n")
+                    sys.stderr.flush()
+                # Wait briefly (3s quiet or 6s after detection) so final variant settles
+                if time.time() - quiet_since >= 3 or time.time() - media_detected_at >= 6:
                     break
-            if reply is None:
-                time.sleep(POLL)
+            else:
+                now = time.time()
+                if now - last_log_at >= 15:
+                    last_log_at = now
+                    elapsed = int(now - started_at)
+                    label = "영상" if mode == "video" else "이미지"
+                    sys.stderr.write(f"{label} 생성 대기 중... ({elapsed}초 경과)\\n")
+                    sys.stderr.flush()
+
+            time.sleep(POLL)
 
         result = {"sent": True, "stream": stream_sid}
-        if reply:
-            last_seq = reply.get("seq") or 0
-            quiet_since = time.time()
-            while time.time() < deadline:
-                if time.time() - quiet_since >= SETTLE:
-                    break
-                time.sleep(POLL)
-                try:
-                    h = gw.call_json("chat.history", body={"limit": 20, **scope}, timeout=30)
-                except (GatewayError, TimeoutError, OSError):
-                    continue
-                except AuthError:
-                    break
-                seq = max([e.get("seq") or 0 for e in h.get("chat_events", [])] or [0])
-                if seq > last_seq:
-                    last_seq = seq
-                    quiet_since = time.time()
+        try:
+            h = gw.call_json("chat.history", body={"limit": 30, **scope}, timeout=30)
+            latest_events = sorted(h.get("chat_events", []), key=lambda e: e.get("seq", 0))
+        except (AuthError, GatewayError, TimeoutError, OSError):
+            pass
 
-            try:
-                h = gw.call_json("chat.history", body={"limit": 20, **scope}, timeout=30)
-                res = []
-                seen_paths = set()
-                for ev in h.get("chat_events", []):
-                    if (ev.get("seq") or 0) <= baseline:
-                        continue
-                    ename = ev.get("event_name", "")
-                    payload = ev.get("payload", {}) if isinstance(ev.get("payload"), dict) else {}
-                    if ename == "message.user" or payload.get("role") == "user":
-                        continue
-                    for r in event_resources(ev):
-                        rpath = r.get("path")
-                        if rpath and rpath not in seen_paths:
-                            seen_paths.add(rpath)
-                            res.append(r)
-                result["downloads"] = save_resources(gw, res, download_dir, overwrite=False)
-            except (AuthError, GatewayError, TimeoutError, OSError) as e:
-                result["download_error"] = str(e)
+        try:
+            res_list = collect_assistant_resources(latest_events, baseline)
+            if res_list:
+                result["downloads"] = save_resources(gw, res_list, download_dir, overwrite=False)
+            else:
+                result["downloads"] = []
+        except (AuthError, GatewayError, TimeoutError, OSError) as e:
+            result["download_error"] = str(e)
+
+        if reply:
             result["reply"] = reply
         else:
             result["note"] = f"no assistant reply within {wait_sec}s"
@@ -1135,10 +1191,10 @@ if __name__ == "__main__":
         await fs.writeFile(scriptPath, pyScript, 'utf8');
 
         options.onLog?.(
-          `$ muse-cli send "${shortPrompt}" (+${existingRefs.length} refs) --thread ${threadId} --wait ${waitSec}`,
+          `$ muse-cli send "${shortPrompt}"${existingRefs.length > 0 ? ` (+${existingRefs.length} refs)` : ''} --thread ${threadId} --wait ${waitSec}`,
         );
         options.onLog?.(
-          `⏳ Muse AI ${options.mode === 'video' ? '영상' : '이미지'} 생성 및 다운로드 대기 중 (레퍼런스 반영)...`,
+          `⏳ Muse AI ${options.mode === 'video' ? '영상' : '이미지'} 생성 및 다운로드 대기 중${existingRefs.length > 0 ? ' (레퍼런스 반영)' : ''}...`,
         );
 
         res = await this.runCli(
