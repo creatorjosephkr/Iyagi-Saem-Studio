@@ -1385,7 +1385,6 @@ function registerIpcHandlers(): void {
       message: string;
     }> => {
       const settings = await settingsStore.getPublicSettings();
-      const imageProvider = params.provider ?? settings.imageProvider;
       const safeId = params.styleId.replace(/[^a-zA-Z0-9_-]/g, '_');
       const dir = getArtStylePreviewsDir();
       await fsp.mkdir(dir, { recursive: true });
@@ -1410,22 +1409,9 @@ function registerIpcHandlers(): void {
         .replace(/\b9\s*:\s*16\b/gi, '16:9')
         .replace(/\b(vertical|portrait)\b/gi, 'horizontal');
 
-      const webProvider = mapImageProviderToWeb(imageProvider);
-      if (!webProvider) {
-        const apiKey = await settingsStore.getGeminiApiKey();
-        const savedPath = await generateArtStylePreviewImage(
-          apiKey,
-          normalizedStylePrompt,
-          params.previewScenePrompt,
-          outPath,
-        );
-        await cleanupOld();
-        return { status: 'ok', filePath: savedPath, message: '화풍 미리보기 생성 완료!' };
-      }
-
       const res = await webAiService.generateMediaViaBrowser({
         projectId: 'style-preview',
-        provider: webProvider,
+        provider: 'google-flow',
         stage: 'style-preview',
         itemId: params.styleId,
         mode: 'image',

@@ -404,6 +404,8 @@ const tryClickAny = async (selectorList, label) => {
 
 const downloadAssetToPath = async (mediaUrl, outputPath, allowDownloadButtonClick) => {
   const fs = await import("node:fs/promises");
+  const os = await import("node:os");
+  const path = await import("node:path");
   let downloaded = false;
 
   const isValidSavedAsset = async (filePath) => {
@@ -420,6 +422,108 @@ const downloadAssetToPath = async (mediaUrl, outputPath, allowDownloadButtonClic
     } catch {
       return false;
     }
+  };
+
+  const getDownloadDirs = async () => {
+    const candidates = [
+      path.join(os.homedir(), "Downloads"),
+      process.env.USERPROFILE ? path.join(process.env.USERPROFILE, "Downloads") : "",
+    ].filter(Boolean);
+    const unique = [...new Set(candidates)];
+    const existing = [];
+    for (const dir of unique) {
+      const st = await fs.stat(dir).catch(() => null);
+      if (st && st.isDirectory()) existing.push(dir);
+    }
+    return existing;
+  };
+
+  const snapshotDownloadDir = async () => {
+    const snap = new Map();
+    const dirs = await getDownloadDirs();
+    for (const dir of dirs) {
+      const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+      for (const entry of entries) {
+        if (!entry.isFile()) continue;
+        const fullPath = path.join(dir, entry.name);
+        const st = await fs.stat(fullPath).catch(() => null);
+        if (st) {
+          snap.set(fullPath, { mtimeMs: st.mtimeMs, size: st.size });
+        }
+      }
+    }
+    return snap;
+  };
+
+  const isTempDownloadName = (name) => {
+    const lower = name.toLowerCase();
+    return (
+      lower.startsWith(".") ||
+      lower.endsWith(".crdownload") ||
+      lower.endsWith(".part") ||
+      lower.endsWith(".tmp") ||
+      lower.endsWith(".download")
+    );
+  };
+
+  const matchesExpectedMediaExt = (name, targetPath) => {
+    const targetLower = (targetPath || "").toLowerCase();
+    const ext = path.extname(name).toLowerCase();
+    if (/\\.(mp4|webm|mov)$/.test(targetLower)) {
+      return [".mp4", ".webm", ".mov", ".mkv"].includes(ext);
+    }
+    if (/\\.(png|jpg|jpeg|webp|gif|avif)$/.test(targetLower)) {
+      return [".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif"].includes(ext);
+    }
+    return true;
+  };
+
+  const findNewDownloadedAsset = async (beforeSnap, startedAtMs) => {
+    const dirs = await getDownloadDirs();
+    let hasInProgress = false;
+    let newestMatch = null;
+    for (const dir of dirs) {
+      const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+      for (const entry of entries) {
+        if (!entry.isFile()) continue;
+        const fullPath = path.join(dir, entry.name);
+        const st = await fs.stat(fullPath).catch(() => null);
+        if (!st) continue;
+        if (isTempDownloadName(entry.name)) {
+          if (st.mtimeMs >= startedAtMs - 2000) {
+            hasInProgress = true;
+          }
+          continue;
+        }
+        if (!matchesExpectedMediaExt(entry.name, outputPath)) continue;
+        if (st.size <= 1024 || st.mtimeMs < startedAtMs - 2000) continue;
+        const prev = beforeSnap.get(fullPath);
+        if (prev && prev.mtimeMs === st.mtimeMs && prev.size === st.size) continue;
+        if (!newestMatch || st.mtimeMs > newestMatch.mtimeMs) {
+          newestMatch = { fullPath, mtimeMs: st.mtimeMs };
+        }
+      }
+    }
+    return { readyPath: newestMatch ? newestMatch.fullPath : null, hasInProgress };
+  };
+
+  const claimDownloadedFile = async (srcPath, destPath) => {
+    const st1 = await fs.stat(srcPath).catch(() => null);
+    if (!st1 || st1.size <= 1024) return false;
+    await new Promise((r) => setTimeout(r, 250));
+    const st2 = await fs.stat(srcPath).catch(() => null);
+    if (!st2 || st2.size <= 1024 || st1.size !== st2.size) return false;
+    if (!(await isValidSavedAsset(srcPath))) return false;
+    try {
+      await fs.copyFile(srcPath, destPath);
+      if (await isValidSavedAsset(destPath)) {
+        await fs.unlink(srcPath).catch(() => {});
+        return true;
+      }
+    } catch {
+      // ignore
+    }
+    return false;
   };
 
   // Step 1: Direct URL download first (upgrading Flow grid =s512-rw thumbnails to full-res =s0)
@@ -484,7 +588,10 @@ const downloadAssetToPath = async (mediaUrl, outputPath, allowDownloadButtonClic
             dlPage = await task.newPage();
             const navDlPromise = dlPage.waitForEvent("download", { timeout: 12000 }).catch(() => null);
             await dlPage.goto(candidateUrl, { timeout: 20000 }).catch(() => null);
-            const navDl = await navDlPromise;
+            const navDl = await Promise.race([
+              navDlPromise,
+              new Promise((r) => setTimeout(() => r(null), 500)),
+            ]);
             if (navDl) {
               await navDl.saveAs(outputPath);
               if (await isValidSavedAsset(outputPath)) {
@@ -554,15 +661,146 @@ const downloadAssetToPath = async (mediaUrl, outputPath, allowDownloadButtonClic
   // Step 2: UI download flow (direct button -> card three-dots menu -> click image lightbox -> lightbox download / three-dots menu)
   if (!downloaded && allowDownloadButtonClick) {
     try {
+      const countOpenMenuItems = async () => {
+        return await page.evaluate(() => {
+          const isVis = (el) => {
+            const st = getComputedStyle(el);
+            if (st.display === "none" || st.visibility === "hidden" || st.opacity === "0") return false;
+            const r = el.getBoundingClientRect();
+            return r.width >= 8 && r.height >= 8;
+          };
+          return [
+            ...document.querySelectorAll(
+              '[role="menuitem"], [role="option"], .mat-mdc-menu-panel button, [role="menu"] button, .cdk-overlay-pane [role="menuitem"], .cdk-overlay-pane button',
+            ),
+          ].filter(isVis).length;
+        }).catch(() => 0);
+      };
+
+      const findSubmenuDownloadItemSel = async () => {
+        return await page.evaluate(() => {
+          document.querySelectorAll("[data-flowcut-subdl]").forEach((el) => el.removeAttribute("data-flowcut-subdl"));
+          const isVis = (el) => {
+            const st = getComputedStyle(el);
+            if (st.display === "none" || st.visibility === "hidden" || st.opacity === "0") return false;
+            const r = el.getBoundingClientRect();
+            return r.width >= 8 && r.height >= 8;
+          };
+          const items = [
+            ...document.querySelectorAll(
+              '[role="menu"] [role="menuitem"], [role="menu"] [role="option"], [role="menu"] button, .mat-mdc-menu-panel [role="menuitem"], .mat-mdc-menu-panel button, .cdk-overlay-pane [role="menuitem"], .cdk-overlay-pane [role="option"], .cdk-overlay-pane button',
+            ),
+          ].filter(isVis);
+          if (items.length === 0) return "";
+          const getMeta = (el) => {
+            const iconText = [...el.querySelectorAll("mat-icon, .google-symbols, .material-icons, .material-symbols-outlined")]
+              .map((m) => (m.textContent || "").trim())
+              .join(" ");
+            return [
+              el.innerText || "",
+              el.getAttribute("aria-label") || "",
+              el.getAttribute("title") || "",
+              el.getAttribute("mattooltip") || "",
+              el.getAttribute("data-tooltip") || "",
+              iconText,
+            ].join(" ").trim();
+          };
+          const excludeRe = /복사|Copy|공유|Share|삭제|Delete|신고|Report|취소|Cancel|닫기|Close|편집|Edit/i;
+          const origRe = /원본\\s*크기|full\\s*size|original|원본\\s*다운로드|원본/i;
+          const dlRe = /이미지\\s*다운로드|다운로드|Download|파일로\\s*저장|저장|Save|\\b(download|file_download|save_alt)\\b/i;
+          const chosen =
+            items.find((el) => origRe.test(getMeta(el))) ||
+            items.find((el) => dlRe.test(getMeta(el))) ||
+            items.find((el) => !excludeRe.test(getMeta(el))) ||
+            null;
+          if (!chosen) return "";
+          chosen.setAttribute("data-flowcut-subdl", "1");
+          return '[data-flowcut-subdl="1"]';
+        }).catch(() => "");
+      };
+
       const clickAndSaveDownload = async (sel, actionLabel) => {
         if (!sel) return false;
-        const downloadPromise = page.waitForEvent("download", { timeout: 30000 }).catch(() => null);
+        const beforeMenuCount = await countOpenMenuItems();
+        const startedAtMs = Date.now();
+        const beforeSnap = await snapshotDownloadDir();
+        let resolvedDl = null;
+        let dlSettled = false;
+        const downloadPromise = page
+          .waitForEvent("download", { timeout: 25000 })
+          .then((dl) => {
+            resolvedDl = dl;
+            dlSettled = true;
+            return dl;
+          })
+          .catch(() => {
+            dlSettled = true;
+            return null;
+          });
         const clickedDl = await page.click(sel, { label: actionLabel, timeout: 6000 }).then(() => true).catch(() => false);
         if (!clickedDl) return false;
-        const dl = await downloadPromise;
-        if (!dl) return false;
-        await dl.saveAs(outputPath);
-        return await isValidSavedAsset(outputPath);
+
+        let clickedSubmenu = false;
+        for (let i = 0; i < 6; i++) {
+          if (resolvedDl) break;
+          const earlyCheck = await findNewDownloadedAsset(beforeSnap, startedAtMs);
+          if (earlyCheck.readyPath) break;
+          await new Promise((r) => setTimeout(r, 250));
+          if (resolvedDl) break;
+          const earlyCheckAfterWait = await findNewDownloadedAsset(beforeSnap, startedAtMs);
+          if (earlyCheckAfterWait.readyPath) break;
+          const curMenuCount = await countOpenMenuItems();
+          if (curMenuCount > beforeMenuCount) {
+            const subSel = await findSubmenuDownloadItemSel();
+            if (subSel) {
+              const subOk = await page
+                .click(subSel, { label: "select download menu item", timeout: 6000 })
+                .then(() => true)
+                .catch(() => false);
+              if (subOk) {
+                clickedSubmenu = true;
+                break;
+              }
+            }
+          }
+        }
+
+        let deadline = Date.now() + (clickedSubmenu ? 25000 : 12000);
+        const maxDeadline = deadline + 15000;
+        while (Date.now() < deadline) {
+          if (resolvedDl) {
+            const activeDl = resolvedDl;
+            resolvedDl = null;
+            const saveOk = await Promise.race([
+              activeDl.saveAs(outputPath).then(() => true).catch(() => false),
+              new Promise((r) => setTimeout(() => r(false), 15000)),
+            ]);
+            if (saveOk && (await isValidSavedAsset(outputPath))) {
+              return true;
+            }
+          }
+          const dlCheck = await findNewDownloadedAsset(beforeSnap, startedAtMs);
+          if (dlCheck.readyPath && (await claimDownloadedFile(dlCheck.readyPath, outputPath))) {
+            return true;
+          }
+          if (dlCheck.hasInProgress && deadline < maxDeadline) {
+            deadline = Math.min(maxDeadline, Date.now() + 5000);
+          }
+          if (!dlSettled) {
+            await Promise.race([
+              downloadPromise,
+              new Promise((r) => setTimeout(r, 350)),
+            ]);
+          } else {
+            await new Promise((r) => setTimeout(r, 350));
+          }
+        }
+
+        if ((await countOpenMenuItems()) > beforeMenuCount) {
+          await page.keyboard.press("Escape").catch(() => {});
+          await new Promise((r) => setTimeout(r, 250));
+        }
+        return false;
       };
 
       const findDownloadBtnSel = async (preferMenu, preferLightbox) => {
@@ -606,8 +844,14 @@ const downloadAssetToPath = async (mediaUrl, outputPath, allowDownloadButtonClic
           const matches = els.filter(matchesDownload);
           let chosen = null;
           if (preferMenu) {
+            const origRe = /원본\\s*크기|full\\s*size|original/i;
+            const menuMatches = matches.filter((el) =>
+              Boolean(el.closest('[role="menu"], .mat-mdc-menu-panel, .cdk-overlay-pane')),
+            );
             chosen =
-              matches.find((el) => Boolean(el.closest('[role="menu"], .mat-mdc-menu-panel, .cdk-overlay-pane'))) ||
+              menuMatches.find((el) => origRe.test(getMetaText(el))) ||
+              menuMatches[0] ||
+              matches.find((el) => origRe.test(getMetaText(el))) ||
               matches[matches.length - 1] ||
               null;
           } else if (preferLightbox) {
@@ -676,7 +920,7 @@ const downloadAssetToPath = async (mediaUrl, outputPath, allowDownloadButtonClic
                 const r = el.getBoundingClientRect();
                 return r.top <= window.innerHeight * 0.35 && r.right >= window.innerWidth * 0.5;
               }) ||
-              btns[btns.length - 1];
+              null;
           } else if (imgRect) {
             const near = btns.filter((el) => {
               const r = el.getBoundingClientRect();
@@ -684,7 +928,7 @@ const downloadAssetToPath = async (mediaUrl, outputPath, allowDownloadButtonClic
                 r.right >= imgRect.left - 90 &&
                 r.left <= imgRect.right + 90 &&
                 r.bottom >= imgRect.top - 90 &&
-                r.top <= imgRect.bottom + 90
+                r.top < imgRect.bottom - 4
               );
             });
             const topRight = near.filter((el) => {

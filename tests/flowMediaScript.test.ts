@@ -295,11 +295,20 @@ describe('Google Flow media generation script', () => {
     expect(() => new AsyncFunction(wrapEgoScript(captured))).not.toThrow();
     expect(capturedTimeoutMs).toBe(420_000);
     expect(captured).toContain('const timeoutMs = 240000;');
-    expect(captured).toContain('timeout: 30000');
+    expect(captured).toContain('timeout: 25000');
     expect(captured).toContain('more_vert');
     expect(captured).toContain('more_horiz');
     expect(captured).toContain('더보기');
     expect(captured).toContain('open generated image fullscreen');
+    expect(captured).toContain('select download menu item');
+    expect(captured).toContain('원본');
+    expect(captured).toContain('countOpenMenuItems');
+    expect(captured).toContain('findSubmenuDownloadItemSel');
+    expect(captured).toContain('isValidSavedAsset');
+    expect(captured).toContain('snapshotDownloadDir');
+    expect(captured).toContain('findNewDownloadedAsset');
+    expect(captured).toContain('claimDownloadedFile');
+    expect(captured).toContain('.crdownload');
   });
 });
 

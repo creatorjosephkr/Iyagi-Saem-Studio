@@ -255,7 +255,7 @@ export const ART_STYLE_CATEGORIES: ArtStyleCategoryMeta[] = [
   { id: 'anime', label: '애니메이션', description: '지브리·웹툰·레트로 애니·2D 카툰' },
   { id: '3d', label: '3D / 미니어처', description: '픽사 3D·사이버펑크·미니어처·클레이 스톱모션' },
   { id: 'illustration', label: '그림 / 일러스트', description: '수채화·과슈·파스텔·색연필·유화·수묵화·플랫 벡터' },
-  { id: 'craft', label: '공예 / 텍스타일', description: '린넨·펠트·패브릭 콜라주·자수·퀼트 등 질감 공예' },
+  { id: 'craft', label: '공예 / 텍스타일', description: '린넨·펠트·패브릭 콜라주·색종이·자수·퀼트 등 질감 공예' },
 ];
 
 export interface ArtStylePreset {
@@ -518,6 +518,17 @@ export const ART_STYLE_PRESETS: ArtStylePreset[] = [
     prompt: 'padded quilt illustration, gentle stitched seams, plush matte surface',
     previewScenePrompt:
       'Wide 16:9 horizontal widescreen landscape with a charming protagonist standing on a sunlit hillside overlooking a cozy town and dramatic sky',
+  },
+  {
+    id: 'colored-paper-collage',
+    category: 'craft',
+    name: '색종이 조각',
+    description: '오려 붙인 색종이 콜라주와 입체 종이 질감',
+    accentGradient: 'from-rose-500/30 via-amber-400/25 to-sky-500/30',
+    prompt:
+      'Cut and torn colored paper collage illustration, layered textured construction paper craft, crisp scissor-cut and hand-torn edges, subtle paper shadows, vibrant playful palette',
+    previewScenePrompt:
+      'Wide 16:9 serene composition of a single blooming cherry blossom tree on a gentle grassy hill against a wide atmospheric sky, clean focal subject',
   },
   {
     id: 'transparent-watercolor',

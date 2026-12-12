@@ -41,7 +41,6 @@ import {
 } from '../../shared/projectUtils';
 import type {
   CustomArtStyle,
-  ImageGenerationProvider,
   PlanProvider,
   ProjectData,
   WebAiProvider,
@@ -278,8 +277,6 @@ export const PlannerView: React.FC = () => {
     return { sceneCount: clamped, durationSec: plan.targetDurationSec };
   };
 
-  const activeImageProvider: ImageGenerationProvider = settings?.imageProvider ?? 'browser-gemini';
-
   const applyGeneratedPlan = (generated: ProjectData['plan'], toastMsg: string) => {
     updateProject((p) => ({
       ...p,
@@ -492,8 +489,7 @@ export const PlannerView: React.FC = () => {
       setToast('ego-browser가 감지되지 않았습니다. 환경 설정을 확인해주세요.');
       return;
     }
-    const targetProvider: 'google-flow' | 'gemini-web' =
-      activeImageProvider === 'browser-flow' ? 'google-flow' : 'gemini-web';
+    const targetProvider = 'google-flow' as const;
     setSwitchingAccount(true);
     try {
       const spaceId = await window.flowcut.openWebAiWorkspace({
@@ -523,13 +519,7 @@ export const PlannerView: React.FC = () => {
   };
 
   const handleGenerateStylePreview = async (preset: ArtStylePreset, resumeFromUser = false) => {
-    if (activeImageProvider === 'gemini-api') {
-      if (!settings?.hasGeminiApiKey) {
-        setToast('유료 Gemini API 이미지 생성을 쓰려면 설정에서 API 키를 입력하거나 무료 웹 AI(Gemini 웹/ChatGPT)를 선택하세요.');
-        setSettingsOpen(true);
-        return;
-      }
-    } else if (!diagnostics?.egoBrowser.found) {
+    if (!diagnostics?.egoBrowser.found) {
       setToast('ego-browser가 감지되지 않았습니다. 환경 설정을 확인해주세요.');
       return;
     }
@@ -545,7 +535,7 @@ export const PlannerView: React.FC = () => {
         styleId: preset.id,
         stylePrompt: preset.prompt,
         previewScenePrompt,
-        provider: activeImageProvider,
+        provider: 'browser-flow',
         spaceId: styleSpaceId,
         resumeFromUser,
       });
@@ -1011,34 +1001,19 @@ export const PlannerView: React.FC = () => {
                   <Palette className="w-4 h-4 text-fuchsia-400" />
                   화풍 / 비주얼 스타일 선택
                 </label>
-                <select
-                  value={activeImageProvider}
-                  onChange={(e) =>
-                    void updateSettings({
-                      imageProvider: e.target.value as ImageGenerationProvider,
-                    })
-                  }
-                  title="화풍 미리보기 이미지 생성 도구 선택"
-                  className="px-2.5 py-1 rounded-lg bg-zinc-950 border border-zinc-700 text-xs font-medium text-white cursor-pointer"
+                <span className="px-2.5 py-1 rounded-lg bg-zinc-950 border border-zinc-800 text-xs font-medium text-zinc-200">
+                  Google Flow (무료 Google 계정)
+                </span>
+                <button
+                  type="button"
+                  disabled={switchingAccount || previewLoadingStyleId !== null}
+                  onClick={() => void handleSwitchStyleGoogleAccount()}
+                  title="다른 Google 무료 계정으로 전환"
+                  className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-xs font-medium text-amber-300 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <option value="browser-gemini">Gemini 웹 (무료 Google 계정)</option>
-                  <option value="browser-chatgpt">ChatGPT 웹 (무료 OpenAI 계정)</option>
-                  <option value="browser-flow">Google Flow (무료 Google 계정)</option>
-                  <option value="gemini-api">Gemini API (유료 이미지 · 선택)</option>
-                </select>
-                {(activeImageProvider === 'browser-gemini' ||
-                  activeImageProvider === 'browser-flow') && (
-                  <button
-                    type="button"
-                    disabled={switchingAccount || previewLoadingStyleId !== null}
-                    onClick={() => void handleSwitchStyleGoogleAccount()}
-                    title="다른 Google 무료 계정으로 전환"
-                    className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-xs font-medium text-amber-300 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <Users className="w-3.5 h-3.5" />
-                    Google 계정 변경
-                  </button>
-                )}
+                  <Users className="w-3.5 h-3.5" />
+                  Google 계정 변경
+                </button>
               </div>
             </div>
 
