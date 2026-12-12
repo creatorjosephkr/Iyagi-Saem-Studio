@@ -57,7 +57,7 @@ export const UploadView: React.FC = () => {
     }
     if (!isConnected) {
       setToast('먼저 설정에서 YouTube 채널을 연결해주세요.');
-      setSettingsOpen(true);
+      setSettingsOpen(true, 'youtube');
       return;
     }
     setUploading(true);
@@ -122,7 +122,7 @@ export const UploadView: React.FC = () => {
           </div>
         ) : (
           <button
-            onClick={() => setSettingsOpen(true)}
+            onClick={() => setSettingsOpen(true, 'youtube')}
             className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-sm font-bold text-white cursor-pointer whitespace-nowrap shrink-0"
           >
             설정에서 YouTube 채널 연결하기
