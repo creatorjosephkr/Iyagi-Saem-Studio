@@ -49,6 +49,7 @@ export const App: React.FC = () => {
     initialized,
     project,
     settings,
+    diagnostics,
     showHome,
     initApp,
     setStep,
@@ -108,6 +109,16 @@ export const App: React.FC = () => {
       }
     }
   }, [theme, settings]);
+
+  useEffect(() => {
+    if (!diagnostics?.platform) return;
+    document.documentElement.classList.remove('platform-win', 'platform-mac');
+    if (diagnostics.platform === 'win32') {
+      document.documentElement.classList.add('platform-win');
+    } else if (diagnostics.platform === 'darwin') {
+      document.documentElement.classList.add('platform-mac');
+    }
+  }, [diagnostics?.platform]);
 
   useEffect(() => {
     void initApp();
