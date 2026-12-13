@@ -1,14 +1,3 @@
-<img width="4064" height="2440" alt="image" src="https://github.com/user-attachments/assets/2e9da060-2283-4198-b716-fc1d4a4deafb" />
-
-<img width="4064" height="2440" alt="image" src="https://github.com/user-attachments/assets/6ea70ddf-fbee-4c86-b0b1-e52064301791" />
-
-<img width="4064" height="2440" alt="image" src="https://github.com/user-attachments/assets/26063c0c-40c9-4dfd-8ea4-d2213592a088" />
-
-<img width="4064" height="2440" alt="image" src="https://github.com/user-attachments/assets/3b8091e7-3586-40ad-822c-4478559f40e6" />
-
-<img width="4064" height="2440" alt="image" src="https://github.com/user-attachments/assets/51b602a6-0e27-4e06-9669-1e9e3428dc1d" />
-
-<img width="4064" height="2440" alt="image" src="https://github.com/user-attachments/assets/35630bc4-2026-420c-a757-69b82b0eb666" />
 
 # 이야기샘 스튜디오 (Iyagi Saem Studio)
 
