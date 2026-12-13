@@ -85,7 +85,13 @@ export const UploadView: React.FC = () => {
           lastChannelUrl: channelUrl,
         },
       }));
-      setToast('유튜브 채널에 영상이 업로드되었습니다!');
+      setToast(
+        res.thumbnailWarning
+          ? `영상 업로드 완료! 단, ${res.thumbnailWarning}`
+          : res.thumbnailUploaded
+            ? '유튜브 채널에 영상과 썸네일이 업로드되었습니다!'
+            : '유튜브 채널에 영상이 업로드되었습니다!',
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setUploadProgress({

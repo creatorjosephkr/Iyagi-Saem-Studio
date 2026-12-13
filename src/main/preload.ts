@@ -308,7 +308,13 @@ export interface FlowCutApi {
   uploadToYouTube: (params: {
     project: ProjectData;
     config: YouTubeUploadConfig;
-  }) => Promise<{ videoId: string; watchUrl: string; studioUrl: string }>;
+  }) => Promise<{
+    videoId: string;
+    watchUrl: string;
+    studioUrl: string;
+    thumbnailUploaded?: boolean;
+    thumbnailWarning?: string;
+  }>;
 
   // Push events
   onFlowEvent: (cb: (ev: FlowJobEvent) => void) => () => void;

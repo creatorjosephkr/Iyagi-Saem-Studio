@@ -1,6 +1,7 @@
 import { shell } from 'electron';
 import fs from 'node:fs';
 import http from 'node:http';
+import { Readable } from 'node:stream';
 import { google } from 'googleapis';
 import type {
   AppSettings,
@@ -140,7 +141,13 @@ export async function uploadVideoToYouTube(options: {
   project: ProjectData;
   config: YouTubeUploadConfig;
   onProgress: (ev: UploadProgressEvent) => void;
-}): Promise<{ videoId: string; watchUrl: string; studioUrl: string }> {
+}): Promise<{
+  videoId: string;
+  watchUrl: string;
+  studioUrl: string;
+  thumbnailUploaded?: boolean;
+  thumbnailWarning?: string;
+}> {
   const { settingsStore, project, config, onProgress } = options;
 
   if (!project.exportedVideoPath || !fs.existsSync(project.exportedVideoPath)) {
@@ -287,27 +294,79 @@ export async function uploadVideoToYouTube(options: {
   }
 
   const thumbPath = config.thumbnailPath || project.thumbnail.outputPath;
+  let thumbnailUploaded = false;
+  let thumbnailWarning: string | undefined;
+
   if (thumbPath && fs.existsSync(thumbPath)) {
-    onProgress({
-      projectId: project.id,
-      phase: 'uploading_thumbnail',
-      percent: 97,
-      message: '커스텀 썸네일 등록 중...',
-    });
-    try {
-      await yt.thumbnails.set({
-        videoId,
-        media: {
-          mimeType:
-            thumbPath.toLowerCase().endsWith('.jpg') || thumbPath.toLowerCase().endsWith('.jpeg')
-              ? 'image/jpeg'
-              : 'image/png',
-          body: fs.createReadStream(thumbPath),
-        },
-      });
-    } catch (err) {
-      // Non-fatal if channel is not phone-verified for custom thumbnails yet
-      console.warn('Thumbnail upload warning:', err);
+    const thumbBuf = await fs.promises.readFile(thumbPath);
+    if (thumbBuf.length > 2 * 1024 * 1024) {
+      thumbnailWarning = `썸네일 파일 크기(${(thumbBuf.length / (1024 * 1024)).toFixed(2)}MB)가 YouTube 2MB 제한을 초과해 등록되지 않았습니다.`;
+    } else {
+      const mimeType =
+        thumbPath.toLowerCase().endsWith('.jpg') || thumbPath.toLowerCase().endsWith('.jpeg')
+          ? 'image/jpeg'
+          : 'image/png';
+      const backoffMs = [2500, 3500, 5000, 7000];
+
+      for (let attempt = 0; attempt < backoffMs.length; attempt++) {
+        onProgress({
+          projectId: project.id,
+          phase: 'uploading_thumbnail',
+          percent: 96 + Math.min(3, attempt),
+          message:
+            attempt === 0
+              ? '커스텀 썸네일 등록 중...'
+              : `커스텀 썸네일 등록 재시도 중 (${attempt}/${backoffMs.length - 1})...`,
+        });
+        await new Promise((r) => setTimeout(r, backoffMs[attempt]));
+        try {
+          await yt.thumbnails.set({
+            videoId,
+            media: {
+              mimeType,
+              body: Readable.from(thumbBuf),
+            },
+          });
+          thumbnailUploaded = true;
+          thumbnailWarning = undefined;
+          break;
+        } catch (err) {
+          const anyErr = err as {
+            response?: {
+              status?: number;
+              data?: {
+                error?:
+                  | { message?: string; errors?: Array<{ reason?: string; message?: string }> }
+                  | string;
+              };
+            };
+            message?: string;
+          };
+          const status = anyErr?.response?.status;
+          const apiErr = anyErr?.response?.data?.error;
+          const reason = typeof apiErr === 'object' ? apiErr?.errors?.[0]?.reason : undefined;
+          const apiMsg =
+            typeof apiErr === 'string'
+              ? apiErr
+              : apiErr?.message || apiErr?.errors?.[0]?.message || anyErr?.message || String(err);
+          console.warn(`Thumbnail upload attempt ${attempt + 1} failed:`, status, reason, apiMsg);
+
+          if (status === 403 || reason === 'forbidden' || reason === 'insufficientPermissions') {
+            thumbnailWarning =
+              project.format === 'shorts'
+                ? 'YouTube 정책상 쇼츠(Shorts) 커스텀 썸네일 등록이 제한되었거나 채널 전화번호 인증(중급 기능)이 필요합니다. YouTube 앱/스튜디오에서 썸네일을 설정해주세요.'
+                : '채널의 맞춤 썸네일 권한(전화번호 인증 / 중급 기능)이 없어 썸네일이 등록되지 않았습니다. YouTube Studio에서 인증 후 등록해주세요.';
+            break;
+          }
+          if (status === 400 || reason === 'invalidImage') {
+            thumbnailWarning = `썸네일 이미지 형식 오류로 등록되지 않았습니다 (${apiMsg}).`;
+            break;
+          }
+          if (attempt === backoffMs.length - 1) {
+            thumbnailWarning = `썸네일 자동 등록에 실패했습니다 (${apiMsg}). YouTube Studio에서 직접 등록해주세요.`;
+          }
+        }
+      }
     }
   }
 
@@ -321,11 +380,15 @@ export async function uploadVideoToYouTube(options: {
     projectId: project.id,
     phase: 'completed',
     percent: 100,
-    message: '유튜브 업로드 완료!',
+    message: thumbnailWarning
+      ? `영상 업로드 완료 (썸네일 안내: ${thumbnailWarning})`
+      : thumbnailUploaded
+        ? '유튜브 영상 및 썸네일 업로드 완료!'
+        : '유튜브 업로드 완료!',
     videoId,
     watchUrl,
     studioUrl,
   });
 
-  return { videoId, watchUrl, studioUrl };
+  return { videoId, watchUrl, studioUrl, thumbnailUploaded, thumbnailWarning };
 }
