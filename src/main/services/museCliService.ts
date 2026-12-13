@@ -789,223 +789,8 @@ export async function uninstallMuseCli(): Promise<boolean> {
   return removedAny;
 }
 
-export class MuseCliService {
-  private activeChild: ReturnType<typeof spawn> | null = null;
-  private cancelled = false;
-
-  cancel(): void {
-    this.cancelled = true;
-    if (this.activeChild) {
-      this.activeChild.kill('SIGTERM');
-      this.activeChild = null;
-    }
-  }
-
-  private runCli(
-    binPath: string,
-    args: string[],
-    options: { timeoutMs?: number; onLog?: (line: string) => void } = {},
-  ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
-    return new Promise((resolve, reject) => {
-      const child = spawn(binPath, args, {
-        stdio: ['ignore', 'pipe', 'pipe'],
-        env: buildEnrichedEnv(),
-        windowsHide: true,
-      });
-      this.activeChild = child;
-
-      let stdout = '';
-      let stderr = '';
-      let stdoutBuf = '';
-      let stderrBuf = '';
-      const stdoutDecoder = new StringDecoder('utf8');
-      const stderrDecoder = new StringDecoder('utf8');
-      let settled = false;
-
-      const emitBufferedLines = (buf: string, prefix: string): string => {
-        const lines = buf.split(/\r?\n/);
-        const remainder = lines.pop() ?? '';
-        for (const line of lines) {
-          const t = line.trim();
-          if (t) options.onLog?.(prefix ? `${prefix}${t}` : t);
-        }
-        return remainder;
-      };
-
-      const flushRemainders = () => {
-        const outEnd = stdoutDecoder.end();
-        if (outEnd) stdout += outEnd;
-        const outTail = (stdoutBuf + outEnd).trim();
-        if (outTail) {
-          options.onLog?.(outTail);
-        }
-        stdoutBuf = '';
-
-        const errEnd = stderrDecoder.end();
-        if (errEnd) stderr += errEnd;
-        const errTail = (stderrBuf + errEnd).trim();
-        if (errTail) {
-          options.onLog?.(`[muse-cli] ${errTail}`);
-        }
-        stderrBuf = '';
-      };
-
-      const timer = options.timeoutMs
-        ? setTimeout(() => {
-            if (!settled) {
-              settled = true;
-              child.kill('SIGTERM');
-              reject(new Error(`muse-cli 실행 시간이 ${options.timeoutMs}ms를 초과했습니다.`));
-            }
-          }, options.timeoutMs)
-        : null;
-
-      child.stdout?.on('data', (chunk: Buffer) => {
-        const s = stdoutDecoder.write(chunk);
-        stdout += s;
-        stdoutBuf = emitBufferedLines(stdoutBuf + s, '');
-      });
-
-      child.stderr?.on('data', (chunk: Buffer) => {
-        const s = stderrDecoder.write(chunk);
-        stderr += s;
-        stderrBuf = emitBufferedLines(stderrBuf + s, '[muse-cli] ');
-      });
-
-      child.on('error', (err) => {
-        if (timer) clearTimeout(timer);
-        this.activeChild = null;
-        if (!settled) {
-          settled = true;
-          reject(err);
-        }
-      });
-
-      child.on('close', (code) => {
-        if (timer) clearTimeout(timer);
-        this.activeChild = null;
-        flushRemainders();
-        if (!settled) {
-          settled = true;
-          resolve({ exitCode: code ?? 0, stdout, stderr });
-        }
-      });
-    });
-  }
-
-  async ensureThread(options: {
-    projectName: string;
-    existingThreadId?: string;
-    customPath?: string;
-    onLog?: (line: string) => void;
-  }): Promise<string> {
-    if (options.existingThreadId?.trim()) {
-      return options.existingThreadId.trim();
-    }
-    const binPath = await resolveMuseCliPath(options.customPath);
-    if (!binPath) {
-      throw new Error('muse-cli 실행 파일을 찾을 수 없습니다. 설정에서 Muse CLI를 확인해주세요.');
-    }
-    const title = options.projectName || 'Iyagi Saem Studio';
-    options.onLog?.(`$ muse-cli session-start --title "${title}"`);
-    const res = await this.runCli(
-      binPath,
-      ['session-start', '--title', title],
-      { timeoutMs: 45_000, onLog: options.onLog },
-    );
-    if (res.exitCode !== 0) {
-      throw new Error(res.stderr.trim() || res.stdout.trim() || 'Muse CLI 새 채팅 생성 실패');
-    }
-    const parsed = parseMuseCliJsonOutput<{ session_id?: string; id?: string }>(res.stdout);
-    const sid = parsed?.session_id || parsed?.id;
-    if (!sid) {
-      throw new Error('Muse CLI 새 채팅 ID를 받지 못했습니다.');
-    }
-    options.onLog?.(`✓ 스레드 생성됨: ${sid}`);
-    return sid;
-  }
-
-  async generateMedia(options: {
-    mode: 'image' | 'video';
-    prompt: string;
-    aspectRatio: '9:16' | '16:9';
-    durationSec?: number;
-    outputPath: string;
-    threadId?: string;
-    projectName: string;
-    customPath?: string;
-    referenceFiles?: string[];
-    onLog?: (line: string) => void;
-  }): Promise<{ savedPath: string; threadId: string; replyText?: string }> {
-    this.cancelled = false;
-    const binPath = await resolveMuseCliPath(options.customPath);
-    if (!binPath) {
-      throw new Error('muse-cli 실행 파일을 찾을 수 없습니다. 설정에서 Muse CLI를 확인해주세요.');
-    }
-
-    const threadId = await this.ensureThread({
-      projectName: options.projectName,
-      existingThreadId: options.threadId,
-      customPath: options.customPath,
-      onLog: options.onLog,
-    });
-    if (this.cancelled) {
-      throw new Error('사용자에 의해 취소되었습니다.');
-    }
-
-    // Filter reference files to those existing on disk
-    const rawRefs = (options.referenceFiles || []).filter(
-      (p) => typeof p === 'string' && p.trim().length > 0 && fsSync.existsSync(p),
-    );
-    // For video generation, use the starting scene image as the single reference frame
-    const existingRefs = options.mode === 'video' ? rawRefs.slice(0, 1) : rawRefs;
-
-    const formattedPrompt = formatMuseCliPrompt(
-      options.mode,
-      options.prompt,
-      options.aspectRatio,
-      existingRefs.length > 0,
-      options.durationSec,
-    );
-
-    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'flowcut-muse-cli-'));
-    try {
-      const waitSec = options.mode === 'video' ? 360 : 240;
-      const shortPrompt =
-        formattedPrompt.length > 72 ? `${formattedPrompt.slice(0, 72)}...` : formattedPrompt;
-
-      let res: { exitCode: number; stdout: string; stderr: string };
-      const pythonPath = await resolveMuseCliPythonPath(binPath);
-
-      if (existingRefs.length > 0 && !pythonPath) {
-        throw new Error('muse-cli 파이썬 런타임을 찾을 수 없어 레퍼런스 이미지를 업로드할 수 없습니다.');
-      }
-
-      if (pythonPath) {
-        if (existingRefs.length > 0) {
-          options.onLog?.(
-            `📎 레퍼런스 이미지 ${existingRefs.length}장 첨부 준비 중 (${existingRefs.map((f) => path.basename(f)).join(', ')})`,
-          );
-        }
-
-        const configPath = path.join(tmpDir, 'runner_config.json');
-        const scriptPath = path.join(tmpDir, 'send_with_refs.py');
-
-        await fs.writeFile(
-          configPath,
-          JSON.stringify({
-            thread_id: threadId,
-            prompt: formattedPrompt,
-            mode: options.mode,
-            wait_sec: waitSec,
-            download_dir: tmpDir,
-            reference_files: existingRefs,
-          }),
-          'utf8',
-        );
-
-        // Self-contained runner using muse_cli package that waits until the target media arrives
-        const pyScript = `import base64
+export function buildMuseCliRunnerScript(): string {
+  return `import base64
 import hashlib
 import json
 import mimetypes
@@ -1070,7 +855,7 @@ def extract_paths_from_text(text, mode):
     if not text:
         return []
     exts = "mp4|webm|mov|mkv" if mode == "video" else "png|jpg|jpeg|webp|gif|avif"
-    pattern = rf"(workspace/[^\\s\"'\\)\\]<>]+\\.(?:{exts}))"
+    pattern = rf"""(workspace/[^\\s"'\\)\\]<>]+\\.(?:{exts}))"""
     found = []
     seen = set()
     for m in re.finditer(pattern, text, flags=re.IGNORECASE):
@@ -1356,6 +1141,225 @@ def main():
 if __name__ == "__main__":
     main()
 `;
+}
+
+export class MuseCliService {
+  private activeChild: ReturnType<typeof spawn> | null = null;
+  private cancelled = false;
+
+  cancel(): void {
+    this.cancelled = true;
+    if (this.activeChild) {
+      this.activeChild.kill('SIGTERM');
+      this.activeChild = null;
+    }
+  }
+
+  private runCli(
+    binPath: string,
+    args: string[],
+    options: { timeoutMs?: number; onLog?: (line: string) => void } = {},
+  ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+    return new Promise((resolve, reject) => {
+      const child = spawn(binPath, args, {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: buildEnrichedEnv(),
+        windowsHide: true,
+      });
+      this.activeChild = child;
+
+      let stdout = '';
+      let stderr = '';
+      let stdoutBuf = '';
+      let stderrBuf = '';
+      const stdoutDecoder = new StringDecoder('utf8');
+      const stderrDecoder = new StringDecoder('utf8');
+      let settled = false;
+
+      const emitBufferedLines = (buf: string, prefix: string): string => {
+        const lines = buf.split(/\r?\n/);
+        const remainder = lines.pop() ?? '';
+        for (const line of lines) {
+          const t = line.trim();
+          if (t) options.onLog?.(prefix ? `${prefix}${t}` : t);
+        }
+        return remainder;
+      };
+
+      const flushRemainders = () => {
+        const outEnd = stdoutDecoder.end();
+        if (outEnd) stdout += outEnd;
+        const outTail = (stdoutBuf + outEnd).trim();
+        if (outTail) {
+          options.onLog?.(outTail);
+        }
+        stdoutBuf = '';
+
+        const errEnd = stderrDecoder.end();
+        if (errEnd) stderr += errEnd;
+        const errTail = (stderrBuf + errEnd).trim();
+        if (errTail) {
+          options.onLog?.(`[muse-cli] ${errTail}`);
+        }
+        stderrBuf = '';
+      };
+
+      const timer = options.timeoutMs
+        ? setTimeout(() => {
+            if (!settled) {
+              settled = true;
+              child.kill('SIGTERM');
+              reject(new Error(`muse-cli 실행 시간이 ${options.timeoutMs}ms를 초과했습니다.`));
+            }
+          }, options.timeoutMs)
+        : null;
+
+      child.stdout?.on('data', (chunk: Buffer) => {
+        const s = stdoutDecoder.write(chunk);
+        stdout += s;
+        stdoutBuf = emitBufferedLines(stdoutBuf + s, '');
+      });
+
+      child.stderr?.on('data', (chunk: Buffer) => {
+        const s = stderrDecoder.write(chunk);
+        stderr += s;
+        stderrBuf = emitBufferedLines(stderrBuf + s, '[muse-cli] ');
+      });
+
+      child.on('error', (err) => {
+        if (timer) clearTimeout(timer);
+        this.activeChild = null;
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+      });
+
+      child.on('close', (code) => {
+        if (timer) clearTimeout(timer);
+        this.activeChild = null;
+        flushRemainders();
+        if (!settled) {
+          settled = true;
+          resolve({ exitCode: code ?? 0, stdout, stderr });
+        }
+      });
+    });
+  }
+
+  async ensureThread(options: {
+    projectName: string;
+    existingThreadId?: string;
+    customPath?: string;
+    onLog?: (line: string) => void;
+  }): Promise<string> {
+    if (options.existingThreadId?.trim()) {
+      return options.existingThreadId.trim();
+    }
+    const binPath = await resolveMuseCliPath(options.customPath);
+    if (!binPath) {
+      throw new Error('muse-cli 실행 파일을 찾을 수 없습니다. 설정에서 Muse CLI를 확인해주세요.');
+    }
+    const title = options.projectName || 'Iyagi Saem Studio';
+    options.onLog?.(`$ muse-cli session-start --title "${title}"`);
+    const res = await this.runCli(
+      binPath,
+      ['session-start', '--title', title],
+      { timeoutMs: 45_000, onLog: options.onLog },
+    );
+    if (res.exitCode !== 0) {
+      throw new Error(res.stderr.trim() || res.stdout.trim() || 'Muse CLI 새 채팅 생성 실패');
+    }
+    const parsed = parseMuseCliJsonOutput<{ session_id?: string; id?: string }>(res.stdout);
+    const sid = parsed?.session_id || parsed?.id;
+    if (!sid) {
+      throw new Error('Muse CLI 새 채팅 ID를 받지 못했습니다.');
+    }
+    options.onLog?.(`✓ 스레드 생성됨: ${sid}`);
+    return sid;
+  }
+
+  async generateMedia(options: {
+    mode: 'image' | 'video';
+    prompt: string;
+    aspectRatio: '9:16' | '16:9';
+    durationSec?: number;
+    outputPath: string;
+    threadId?: string;
+    projectName: string;
+    customPath?: string;
+    referenceFiles?: string[];
+    onLog?: (line: string) => void;
+  }): Promise<{ savedPath: string; threadId: string; replyText?: string }> {
+    this.cancelled = false;
+    const binPath = await resolveMuseCliPath(options.customPath);
+    if (!binPath) {
+      throw new Error('muse-cli 실행 파일을 찾을 수 없습니다. 설정에서 Muse CLI를 확인해주세요.');
+    }
+
+    const threadId = await this.ensureThread({
+      projectName: options.projectName,
+      existingThreadId: options.threadId,
+      customPath: options.customPath,
+      onLog: options.onLog,
+    });
+    if (this.cancelled) {
+      throw new Error('사용자에 의해 취소되었습니다.');
+    }
+
+    // Filter reference files to those existing on disk
+    const rawRefs = (options.referenceFiles || []).filter(
+      (p) => typeof p === 'string' && p.trim().length > 0 && fsSync.existsSync(p),
+    );
+    // For video generation, use the starting scene image as the single reference frame
+    const existingRefs = options.mode === 'video' ? rawRefs.slice(0, 1) : rawRefs;
+
+    const formattedPrompt = formatMuseCliPrompt(
+      options.mode,
+      options.prompt,
+      options.aspectRatio,
+      existingRefs.length > 0,
+      options.durationSec,
+    );
+
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'flowcut-muse-cli-'));
+    try {
+      const waitSec = options.mode === 'video' ? 360 : 240;
+      const shortPrompt =
+        formattedPrompt.length > 72 ? `${formattedPrompt.slice(0, 72)}...` : formattedPrompt;
+
+      let res: { exitCode: number; stdout: string; stderr: string };
+      const pythonPath = await resolveMuseCliPythonPath(binPath);
+
+      if (existingRefs.length > 0 && !pythonPath) {
+        throw new Error('muse-cli 파이썬 런타임을 찾을 수 없어 레퍼런스 이미지를 업로드할 수 없습니다.');
+      }
+
+      if (pythonPath) {
+        if (existingRefs.length > 0) {
+          options.onLog?.(
+            `📎 레퍼런스 이미지 ${existingRefs.length}장 첨부 준비 중 (${existingRefs.map((f) => path.basename(f)).join(', ')})`,
+          );
+        }
+
+        const configPath = path.join(tmpDir, 'runner_config.json');
+        const scriptPath = path.join(tmpDir, 'send_with_refs.py');
+
+        await fs.writeFile(
+          configPath,
+          JSON.stringify({
+            thread_id: threadId,
+            prompt: formattedPrompt,
+            mode: options.mode,
+            wait_sec: waitSec,
+            download_dir: tmpDir,
+            reference_files: existingRefs,
+          }),
+          'utf8',
+        );
+
+        // Self-contained runner using muse_cli package that waits until the target media arrives
+        const pyScript = buildMuseCliRunnerScript();
         await fs.writeFile(scriptPath, pyScript, 'utf8');
 
         options.onLog?.(

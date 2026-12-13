@@ -5,6 +5,7 @@ vi.mock('electron', () => ({
 }));
 
 import {
+  buildMuseCliRunnerScript,
   formatMuseAuthExportError,
   formatMuseCliPrompt,
   hasMuseHatchSessCookie,
@@ -109,5 +110,23 @@ describe('MuseCliService helpers and provider mapping', () => {
     });
     expect(flowPrompt).toContain('Google Flow (Veo)');
     expect(flowPrompt).toContain('5~8초');
+  });
+
+  it('generates syntactically valid Python runner script', async () => {
+    const { execFile } = await import('node:child_process');
+    const { promisify } = await import('node:util');
+    const fs = await import('node:fs/promises');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const execFileAsync = promisify(execFile);
+
+    const script = buildMuseCliRunnerScript();
+    const tmpFile = path.join(os.tmpdir(), `muse-cli-runner-check-${Date.now()}.py`);
+    await fs.writeFile(tmpFile, script, 'utf8');
+    try {
+      await execFileAsync('python3', ['-m', 'py_compile', tmpFile]);
+    } finally {
+      await fs.rm(tmpFile, { force: true }).catch(() => {});
+    }
   });
 });

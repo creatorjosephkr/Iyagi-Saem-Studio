@@ -309,7 +309,6 @@ export const PlannerView: React.FC = () => {
   const applyGeneratedPlan = (generated: ProjectData['plan'], toastMsg: string) => {
     updateProject((p) => ({
       ...p,
-      name: generated.selectedTitle || p.name,
       plan: generated,
       thumbnail: {
         ...p.thumbnail,
@@ -1650,7 +1649,6 @@ export const PlannerView: React.FC = () => {
               onChange={(e) =>
                 updateProject((p) => ({
                   ...p,
-                  name: e.target.value,
                   plan: { ...p.plan, selectedTitle: e.target.value },
                   upload: { ...p.upload, title: e.target.value },
                 }))
@@ -1666,7 +1664,6 @@ export const PlannerView: React.FC = () => {
                     onClick={() =>
                       updateProject((p) => ({
                         ...p,
-                        name: cand,
                         plan: { ...p.plan, selectedTitle: cand },
                         upload: { ...p.upload, title: cand },
                       }))
