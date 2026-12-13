@@ -955,6 +955,7 @@ import hashlib
 import json
 import mimetypes
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -988,6 +989,11 @@ def is_target_resource(r, mode):
         return kind == "video" or mime.startswith("video/") or ext in VIDEO_EXTS
     return kind == "image" or mime.startswith("image/") or ext in IMAGE_EXTS
 
+def is_target_path(raw_path, mode):
+    clean = str(raw_path or "").split("?", 1)[0].lower()
+    ext = os.path.splitext(clean)[1]
+    return ext in (VIDEO_EXTS if mode == "video" else IMAGE_EXTS)
+
 def collect_assistant_resources(events, baseline):
     res = []
     seen_paths = set()
@@ -1004,6 +1010,85 @@ def collect_assistant_resources(events, baseline):
                 seen_paths.add(rpath)
                 res.append(r)
     return res
+
+def extract_paths_from_text(text, mode):
+    if not text:
+        return []
+    exts = "mp4|webm|mov|mkv" if mode == "video" else "png|jpg|jpeg|webp|gif|avif"
+    pattern = rf"(workspace/[^\\s\"'\\)\\]<>]+\\.(?:{exts}))"
+    found = []
+    seen = set()
+    for m in re.finditer(pattern, text, flags=re.IGNORECASE):
+        p = m.group(1).strip()
+        if p and p not in seen:
+            seen.add(p)
+            found.append(p)
+    return found
+
+def list_vm_media_paths(gw, mode):
+    dirs = (
+        ["workspace/user/media_library/video", "workspace/outputs", "workspace"]
+        if mode == "video"
+        else ["workspace/user/media_library/image", "workspace/outputs", "workspace"]
+    )
+    found = set()
+    for d in dirs:
+        try:
+            resp = gw.call_json("fs.list", body={"path": d}, timeout=15)
+        except Exception:
+            continue
+        entries = (
+            resp.get("entries")
+            or resp.get("files")
+            or resp.get("items")
+            or (resp if isinstance(resp, list) else [])
+        )
+        if not isinstance(entries, list):
+            continue
+        for ent in entries:
+            if isinstance(ent, str):
+                p = ent if "/" in ent else f"{d}/{ent}"
+            elif isinstance(ent, dict):
+                p = ent.get("path") or (f"{d}/{ent.get('name')}" if ent.get("name") else "")
+            else:
+                continue
+            if p and is_target_path(p, mode):
+                found.add(p)
+    return found
+
+def download_resources_with_retry(gw, cli_cfg, res_list, download_dir, mode):
+    targets = [r for r in res_list if is_target_resource(r, mode)]
+    ordered = targets if targets else res_list
+    downloaded = []
+    last_err = None
+    active_gw = gw
+
+    for r in ordered:
+        ok = False
+        for attempt in range(3):
+            try:
+                saved = save_resources(active_gw, [r], download_dir, overwrite=True)
+                if saved:
+                    downloaded.extend(saved)
+                    ok = True
+                    break
+            except (AuthError, GatewayError, TimeoutError, OSError) as e:
+                last_err = e
+                sys.stderr.write(f"다운로드 재시도 중 ({attempt + 1}/3): {e}\\n")
+                sys.stderr.flush()
+                time.sleep(2)
+                try:
+                    active_gw.close()
+                except Exception:
+                    pass
+                try:
+                    active_gw = connect(cli_cfg)
+                except Exception:
+                    pass
+        if not ok and last_err is None:
+            last_err = RuntimeError("리소스 저장 결과가 비어 있습니다.")
+
+    return active_gw, downloaded, last_err
 
 def upload_file_chunked(gw, vm_path, data):
     total = len(data)
@@ -1053,6 +1138,8 @@ def main():
     gw = connect(cli_cfg)
 
     try:
+        baseline_vm_files = list_vm_media_paths(gw, mode)
+
         uploaded_items = []
         ts = int(time.time() * 1000)
         for idx, fpath in enumerate(ref_files):
@@ -1105,6 +1192,7 @@ def main():
         last_log_at = started_at
         reply = None
         reply_logged = False
+        reply_received_at = None
         media_detected_at = None
         last_seq = baseline
         quiet_since = started_at
@@ -1112,7 +1200,7 @@ def main():
 
         while time.time() < deadline:
             try:
-                h = gw.call_json("chat.history", body={"limit": 30, **scope}, timeout=30)
+                h = gw.call_json("chat.history", body={"limit": 100, **scope}, timeout=30)
             except (GatewayError, TimeoutError, OSError):
                 time.sleep(POLL)
                 continue
@@ -1132,6 +1220,7 @@ def main():
 
             if reply and not reply_logged:
                 reply_logged = True
+                reply_received_at = time.time()
                 rtext = str(reply.get("text") or "").strip().replace("\\n", " ")
                 if rtext:
                     snippet = rtext[:90] + ("..." if len(rtext) > 90 else "")
@@ -1146,11 +1235,19 @@ def main():
                     label = "영상" if mode == "video" else "이미지"
                     sys.stderr.write(f"{label} 파일 감지됨! 다운로드 준비 중...\\n")
                     sys.stderr.flush()
-                # Wait briefly (3s quiet or 6s after detection) so final variant settles
-                if time.time() - quiet_since >= 3 or time.time() - media_detected_at >= 6:
+                # Wait briefly (4s quiet or 8s after detection) so file write finishes
+                if time.time() - quiet_since >= 4 or time.time() - media_detected_at >= 8:
                     break
             else:
                 now = time.time()
+                # If assistant already replied and stayed quiet for 12s, check VM filesystem fallback
+                if reply_received_at is not None and now - quiet_since >= 12:
+                    vm_new = sorted(list_vm_media_paths(gw, mode) - baseline_vm_files)
+                    text_paths = extract_paths_from_text(str(reply.get("text") or ""), mode)
+                    if vm_new or text_paths:
+                        sys.stderr.write("워크스페이스에서 생성된 파일 발견! 다운로드 시도 중...\\n")
+                        sys.stderr.flush()
+                        break
                 if now - last_log_at >= 15:
                     last_log_at = now
                     elapsed = int(now - started_at)
@@ -1162,19 +1259,32 @@ def main():
 
         result = {"sent": True, "stream": stream_sid}
         try:
-            h = gw.call_json("chat.history", body={"limit": 30, **scope}, timeout=30)
+            h = gw.call_json("chat.history", body={"limit": 100, **scope}, timeout=30)
             latest_events = sorted(h.get("chat_events", []), key=lambda e: e.get("seq", 0))
         except (AuthError, GatewayError, TimeoutError, OSError):
             pass
 
-        try:
-            res_list = collect_assistant_resources(latest_events, baseline)
-            if res_list:
-                result["downloads"] = save_resources(gw, res_list, download_dir, overwrite=False)
-            else:
-                result["downloads"] = []
-        except (AuthError, GatewayError, TimeoutError, OSError) as e:
-            result["download_error"] = str(e)
+        res_list = collect_assistant_resources(latest_events, baseline)
+        if not any(is_target_resource(r, mode) for r in res_list):
+            fallback_paths = []
+            if reply:
+                fallback_paths.extend(extract_paths_from_text(str(reply.get("text") or ""), mode))
+            vm_new = sorted(list_vm_media_paths(gw, mode) - baseline_vm_files)
+            for p in vm_new:
+                if p not in fallback_paths:
+                    fallback_paths.append(p)
+            for p in fallback_paths:
+                res_list.append({"kind": mode, "path": p})
+
+        if res_list:
+            gw, downloaded, dl_err = download_resources_with_retry(
+                gw, cli_cfg, res_list, download_dir, mode
+            )
+            result["downloads"] = downloaded
+            if not downloaded and dl_err is not None:
+                result["download_error"] = str(dl_err)
+        else:
+            result["downloads"] = []
 
         if reply:
             result["reply"] = reply
@@ -1183,7 +1293,10 @@ def main():
 
         print(json.dumps(result))
     finally:
-        gw.close()
+        try:
+            gw.close()
+        except Exception:
+            pass
 
 if __name__ == "__main__":
     main()

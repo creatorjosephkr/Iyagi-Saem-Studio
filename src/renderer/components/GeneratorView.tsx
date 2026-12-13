@@ -114,6 +114,7 @@ export const GeneratorView: React.FC = () => {
   const [previewMetadata, setPreviewMetadata] = useState<MediaFileMetadata | null>(null);
   const [previewMetaLoading, setPreviewMetaLoading] = useState(false);
   const [fallbackDims, setFallbackDims] = useState<{ width: number; height: number } | null>(null);
+  const [brokenVideoMap, setBrokenVideoMap] = useState<Record<string, string>>({});
   const { dragProps, isDragging, handleBackdropClick } = useDraggableModal(Boolean(previewMedia));
 
   useEffect(() => {
@@ -1267,9 +1268,14 @@ export const GeneratorView: React.FC = () => {
       {/* Stage 2 & 3: Scene Images & Video Clips */}
       <section className="p-4 rounded-2xl bg-zinc-900/70 border border-zinc-800 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-base font-bold text-white">
-            2) 장면 이미지 & 3) 영상 클립 ({project.plan.scenes.length}씬)
-          </h3>
+          <div className="space-y-0.5">
+            <h3 className="text-base font-bold text-white">
+              2) 장면 이미지 & 3) 영상 클립 ({project.plan.scenes.length}씬)
+            </h3>
+            <p className="text-xs text-zinc-400">
+              영상 생성 후 화면이 보이지 않으면 삭제(휴지통) 후 다시 생성해 주세요.
+            </p>
+          </div>
           <div className="flex flex-wrap gap-2">
             {missingSceneImageIds.length > 0 &&
               missingSceneImageIds.length < project.plan.scenes.length && (
@@ -1438,6 +1444,13 @@ export const GeneratorView: React.FC = () => {
                 >
                   {sc.videoStatus === 'running' ? (
                     renderLivePreviewSlot('videos', sc.id, `씬 ${sc.index}. ${sc.title} (영상)`, sc.narration)
+                  ) : sc.clipPath && brokenVideoMap[sc.id] === sc.clipPath ? (
+                    <div className="px-3 text-center space-y-1">
+                      <p className="text-xs font-medium text-amber-300">영상이 보이지 않습니다</p>
+                      <p className="text-[11px] text-zinc-400">
+                        삭제(휴지통) 후 다시 생성해 주세요.
+                      </p>
+                    </div>
                   ) : sc.clipPath ? (
                     <button
                       type="button"
@@ -1454,16 +1467,33 @@ export const GeneratorView: React.FC = () => {
                       title="클릭해서 큰 화면으로 재생"
                     >
                       <video
+                        key={`${sc.id}-${sc.clipPath}`}
                         src={toMediaUrl(sc.clipPath)}
                         muted
                         playsInline
                         preload="metadata"
+                        onLoadedData={() =>
+                          setBrokenVideoMap((prev) => {
+                            if (!prev[sc.id]) return prev;
+                            const next = { ...prev };
+                            delete next[sc.id];
+                            return next;
+                          })
+                        }
+                        onError={() =>
+                          setBrokenVideoMap((prev) => ({ ...prev, [sc.id]: sc.clipPath! }))
+                        }
                         className="w-full h-full object-contain pointer-events-none"
                       />
                       <span className="opacity-85 group-hover:opacity-100 transition-opacity absolute bottom-1.5 right-1.5 px-2 py-0.5 rounded-md bg-black/75 border border-white/15 text-xs font-medium text-white flex items-center gap-1 pointer-events-none">
                         <Play className="w-3.5 h-3.5 fill-current" /> 크게 재생
                       </span>
                     </button>
+                  ) : sc.videoStatus === 'failed' ? (
+                    <div className="px-3 text-center space-y-1">
+                      <p className="text-xs font-medium text-rose-300">영상을 가져오지 못했습니다</p>
+                      <p className="text-[11px] text-zinc-400">다시 생성해 주세요.</p>
+                    </div>
                   ) : (
                     <span className="text-xs text-zinc-600">클립 미생성</span>
                   )}

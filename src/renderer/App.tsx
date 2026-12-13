@@ -233,6 +233,27 @@ export const App: React.FC = () => {
         return;
       }
 
+      if (
+        e.key === 'Enter' &&
+        !e.isComposing &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.shiftKey
+      ) {
+        const target = e.target;
+        if (
+          target instanceof HTMLInputElement &&
+          (target.type === 'number' ||
+            target.inputMode === 'numeric' ||
+            target.inputMode === 'decimal')
+        ) {
+          e.preventDefault();
+          target.blur();
+          return;
+        }
+      }
+
       if ((e.metaKey || e.ctrlKey) && !e.altKey) {
         const keyLower = e.key.toLowerCase();
         if (e.code === 'KeyZ' || keyLower === 'z') {

@@ -4796,8 +4796,20 @@ emitResult({
             try {
               const info = await probeMedia(cliRes.savedPath, customFfmpegPath);
               if (info.durationSec > 0) durationSec = info.durationSec;
-            } catch {
-              // keep planned duration
+              if (info.width === 0 || info.height === 0 || info.durationSec <= 0) {
+                throw new Error(
+                  '생성된 영상 파일을 정상적으로 가져오지 못했습니다. 삭제 후 다시 생성해주세요.',
+                );
+              }
+            } catch (probeErr) {
+              const msg = probeErr instanceof Error ? probeErr.message : String(probeErr);
+              if (/moov atom|Invalid data|가져오지 못했습니다/i.test(msg)) {
+                await fs.unlink(cliRes.savedPath).catch(() => {});
+                throw new Error(
+                  '생성된 영상 파일이 불완전하여 가져오지 못했습니다. 다시 생성해주세요.',
+                );
+              }
+              // Keep planned duration if ffprobe itself is unavailable
             }
             onEvent({
               projectId: project.id,
