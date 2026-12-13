@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { v4 as uuidv4 } from 'uuid';
 import {
   Sliders,
@@ -187,7 +188,6 @@ export const InspectorPanel: React.FC = () => {
   const {
     project,
     settings,
-    currentTimeSec,
     selectedClipId,
     selectedPipId,
     selectedAudioId,
@@ -226,7 +226,50 @@ export const InspectorPanel: React.FC = () => {
     updateAudioMix,
     setSettingsOpen,
     setToast,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      project: s.project,
+      settings: s.settings,
+      selectedClipId: s.selectedClipId,
+      selectedPipId: s.selectedPipId,
+      selectedAudioId: s.selectedAudioId,
+      selectedSubtitleId: s.selectedSubtitleId,
+      selectedTextId: s.selectedTextId,
+      selectedAiDisclosure: s.selectedAiDisclosure,
+      selectionNonce: s.selectionNonce,
+      bridgeFocusRequest: s.bridgeFocusRequest,
+      subtitleFocusRequest: s.subtitleFocusRequest,
+      fadeFocusRequest: s.fadeFocusRequest,
+      flowLivePreview: s.flowLivePreview,
+      updateClip: s.updateClip,
+      addPipClip: s.addPipClip,
+      updatePipClip: s.updatePipClip,
+      deletePipClip: s.deletePipClip,
+      setTransition: s.setTransition,
+      insertBridgeClipBetween: s.insertBridgeClipBetween,
+      setSubtitles: s.setSubtitles,
+      updateSubtitle: s.updateSubtitle,
+      deleteSubtitle: s.deleteSubtitle,
+      selectSubtitle: s.selectSubtitle,
+      applyPresetToAllSubtitles: s.applyPresetToAllSubtitles,
+      applyCustomSubtitleStyle: s.applyCustomSubtitleStyle,
+      applyFontToAllSubtitles: s.applyFontToAllSubtitles,
+      applyStyleToAllSubtitles: s.applyStyleToAllSubtitles,
+      updateSettings: s.updateSettings,
+      addTextOverlay: s.addTextOverlay,
+      updateTextOverlay: s.updateTextOverlay,
+      deleteTextOverlay: s.deleteTextOverlay,
+      updateAiDisclosure: s.updateAiDisclosure,
+      setCurrentTime: s.setCurrentTime,
+      playRange: s.playRange,
+      addAudioClip: s.addAudioClip,
+      updateAudioClip: s.updateAudioClip,
+      deleteAudioClip: s.deleteAudioClip,
+      updateAudioMix: s.updateAudioMix,
+      setSettingsOpen: s.setSettingsOpen,
+      setToast: s.setToast,
+    })),
+  );
 
   const [tab, setTab] = useState<InspectorTab>('sources');
   const [sttSource, setSttSource] = useState<'clips' | 'tts'>('clips');
@@ -744,7 +787,7 @@ export const InspectorPanel: React.FC = () => {
         name: `TTS: ${ttsText.trim().slice(0, 14)}`,
         filePath: res.audioPath,
         sourceDurationSec: res.durationSec,
-        startSec: Number(currentTimeSec.toFixed(2)),
+        startSec: Number(useAppStore.getState().currentTimeSec.toFixed(2)),
         trimStartSec: 0,
         trimEndSec: res.durationSec,
         volume: 1,
@@ -762,7 +805,7 @@ export const InspectorPanel: React.FC = () => {
   };
 
   const handleAddTextPreset = (kind: 'plain' | 'top-title' | 'badge' | 'cta') => {
-    const start = Number(currentTimeSec.toFixed(2));
+    const start = Number(useAppStore.getState().currentTimeSec.toFixed(2));
     const end = Number((start + 4).toFixed(2));
     if (kind === 'plain') {
       addTextOverlay({
@@ -2643,13 +2686,14 @@ export const InspectorPanel: React.FC = () => {
                   자막 목록 ({project.timeline.subtitles.length})
                 </span>
                 <button
-                  onClick={() =>
+                  onClick={() => {
+                    const curT = useAppStore.getState().currentTimeSec;
                     setSubtitles([
                       ...project.timeline.subtitles,
                       {
                         id: uuidv4(),
-                        startSec: Number(currentTimeSec.toFixed(2)),
-                        endSec: Number((currentTimeSec + 2).toFixed(2)),
+                        startSec: Number(curT.toFixed(2)),
+                        endSec: Number((curT + 2).toFixed(2)),
                         text: '새 자막을 입력하세요',
                         words: [],
                         presetId: project.timeline.defaultSubtitlePreset,
@@ -2664,8 +2708,8 @@ export const InspectorPanel: React.FC = () => {
                               }
                             : undefined,
                       },
-                    ])
-                  }
+                    ]);
+                  }}
                   className="flex items-center gap-1 px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-xs text-white cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" /> 수동 추가

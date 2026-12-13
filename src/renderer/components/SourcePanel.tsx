@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useShallow } from 'zustand/react/shallow';
 import { v4 as uuidv4 } from 'uuid';
 import {
   ArrowDownUp,
@@ -250,7 +251,6 @@ const SimpleAudioWaveformBg: React.FC<{ kind: 'voice' | 'music' }> = ({ kind }) 
 export const SourcePanel: React.FC = () => {
   const {
     project,
-    currentTimeSec,
     placingMediaSourceId,
     syncProjectMediaSources,
     addMediaSources,
@@ -261,7 +261,21 @@ export const SourcePanel: React.FC = () => {
     setDraggingMediaSource,
     clearSelection,
     setToast,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      project: s.project,
+      placingMediaSourceId: s.placingMediaSourceId,
+      syncProjectMediaSources: s.syncProjectMediaSources,
+      addMediaSources: s.addMediaSources,
+      updateMediaSourceFile: s.updateMediaSourceFile,
+      renameMediaSource: s.renameMediaSource,
+      deleteMediaSources: s.deleteMediaSources,
+      placeMediaSourceOnTimeline: s.placeMediaSourceOnTimeline,
+      setDraggingMediaSource: s.setDraggingMediaSource,
+      clearSelection: s.clearSelection,
+      setToast: s.setToast,
+    })),
+  );
 
   const [originTab, setOriginTab] = useState<MediaSourceOrigin>('ai');
   const [kindTab, setKindTab] = useState<KindFilter>('all');
@@ -941,7 +955,7 @@ export const SourcePanel: React.FC = () => {
 
   const handlePlaceAtPlayhead = (e: React.MouseEvent, item: MediaSourceItem) => {
     e.stopPropagation();
-    void placeMediaSourceOnTimeline(item, currentTimeSec);
+    void placeMediaSourceOnTimeline(item, useAppStore.getState().currentTimeSec);
   };
 
   const handlePlaceAtEnd = (item: MediaSourceItem) => {
@@ -1711,7 +1725,7 @@ export const SourcePanel: React.FC = () => {
                 onClick={() => {
                   const item = contextMenu.item!;
                   setContextMenu(null);
-                  void placeMediaSourceOnTimeline(item, currentTimeSec);
+                  void placeMediaSourceOnTimeline(item, useAppStore.getState().currentTimeSec);
                 }}
                 className="w-full px-3 py-1.5 text-left flex items-center gap-2 bg-transparent border-0 text-zinc-200 hover:text-indigo-300 cursor-pointer"
               >
@@ -1956,7 +1970,7 @@ export const SourcePanel: React.FC = () => {
                 onClick={() => {
                   const target = previewItem;
                   setPreviewItem(null);
-                  void placeMediaSourceOnTimeline(target, currentTimeSec);
+                  void placeMediaSourceOnTimeline(target, useAppStore.getState().currentTimeSec);
                 }}
                 className="text-xs font-medium text-indigo-300 hover:text-indigo-200 bg-transparent border-0 cursor-pointer"
               >

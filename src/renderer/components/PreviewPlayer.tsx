@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   Play,
   Pause,
@@ -27,6 +28,7 @@ import { computePipAnimationFrame } from '../../shared/pipAnimation';
 import type { MediaSourceItem, PipClip, TransitionType } from '../../shared/types';
 import { useAppStore } from '../store/useAppStore';
 import { toMediaUrl } from '../utils/mediaUrl';
+import { audioMeterBus } from '../utils/audioMeterBus';
 import { ensureFontsLoadedForText, ensureFreeFontsLoaded } from './FontSelector';
 import { resolveThumbnailFontPreset } from '../../shared/presets';
 
@@ -58,6 +60,21 @@ const AreaIcon: React.FC<{ className?: string }> = ({ className }) => (
   </svg>
 );
 
+type PreviewQuality = '100' | '85' | '60';
+const PREVIEW_QUALITY_KEY = 'iyagi_preview_quality';
+
+function loadSavedPreviewQuality(): PreviewQuality {
+  try {
+    const v = localStorage.getItem(PREVIEW_QUALITY_KEY);
+    if (v === '100' || v === '85' || v === '60') return v;
+    if (v === 'half') return '85';
+    if (v === 'quarter') return '60';
+  } catch {
+    // ignore
+  }
+  return '100';
+}
+
 export const PreviewPlayer: React.FC = () => {
   const {
     project,
@@ -83,7 +100,51 @@ export const PreviewPlayer: React.FC = () => {
     placeMediaSourceOnTimeline,
     capturingThumbnailFrame,
     capturePlayheadAsThumbnailBg,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      project: s.project,
+      currentTimeSec: s.currentTimeSec,
+      isPlaying: s.isPlaying,
+      audioScrubEnabled: s.audioScrubEnabled,
+      isScrubbingPlayhead: s.isScrubbingPlayhead,
+      showSafeZone: s.showSafeZone,
+      selectedPipId: s.selectedPipId,
+      selectedTextId: s.selectedTextId,
+      selectedAiDisclosure: s.selectedAiDisclosure,
+      setCurrentTime: s.setCurrentTime,
+      setIsPlaying: s.setIsPlaying,
+      setShowSafeZone: s.setShowSafeZone,
+      updatePipClip: s.updatePipClip,
+      updateTextOverlay: s.updateTextOverlay,
+      updateAiDisclosure: s.updateAiDisclosure,
+      selectPip: s.selectPip,
+      selectText: s.selectText,
+      selectAiDisclosure: s.selectAiDisclosure,
+      draggingMediaSource: s.draggingMediaSource,
+      setDraggingMediaSource: s.setDraggingMediaSource,
+      placeMediaSourceOnTimeline: s.placeMediaSourceOnTimeline,
+      capturingThumbnailFrame: s.capturingThumbnailFrame,
+      capturePlayheadAsThumbnailBg: s.capturePlayheadAsThumbnailBg,
+    })),
+  );
+
+  const [previewQuality, setPreviewQuality] = useState<PreviewQuality>(loadSavedPreviewQuality);
+  const qualityScale = previewQuality === '100' ? 1 : previewQuality === '85' ? 0.85 : 0.6;
+  const lastCheckedFontKeyRef = useRef<string>('');
+  const lastOverlayKeyRef = useRef<string>('');
+  const activePlaybackRef = useRef<{
+    slot: number;
+    win: ClipWindow | null;
+    inOverlap: boolean;
+  }>({ slot: -1, win: null, inOverlap: false });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(PREVIEW_QUALITY_KEY, previewQuality);
+    } catch {
+      // ignore
+    }
+  }, [previewQuality]);
 
   // Double-buffered video slots: tracked by clipId so adjacent split/duplicated clips
   // sharing the same filePath still occupy separate <video> slots during transitions.
@@ -127,10 +188,18 @@ export const PreviewPlayer: React.FC = () => {
   } | null>(null);
 
   const spec = project ? FORMAT_SPECS[project.format] : FORMAT_SPECS.shorts;
-  const totalDur = project ? computeTotalTimelineDuration(project.timeline) : 0;
-  const windows = project
-    ? computeClipWindows(project.timeline.videoClips, project.timeline.transitions)
-    : [];
+  const projectTimeline = project?.timeline;
+  const totalDur = useMemo(
+    () => (projectTimeline ? computeTotalTimelineDuration(projectTimeline) : 0),
+    [projectTimeline],
+  );
+  const windows = useMemo(
+    () =>
+      projectTimeline
+        ? computeClipWindows(projectTimeline.videoClips, projectTimeline.transitions)
+        : [],
+    [projectTimeline],
+  );
 
   const {
     activeWindow,
@@ -286,6 +355,12 @@ export const PreviewPlayer: React.FC = () => {
     lastDisplaySlotRef.current = displaySlot;
   }, [displaySlot]);
 
+  activePlaybackRef.current = {
+    slot: activeSlot,
+    win: activeWindow,
+    inOverlap: inTransitionOverlap,
+  };
+
   // Assign clip sources to the two slots by clipId (keep existing assignments stable)
   useEffect(() => {
     setSlotClips((prev) => {
@@ -393,20 +468,48 @@ export const PreviewPlayer: React.FC = () => {
     return () => cleanups.forEach((fn) => fn());
   }, [activeWindow !== null]);
 
-  // Master playback loop
+  // Master playback loop: prefers active HTMLVideoElement hardware clock to eliminate audio/video re-seek stutter
   useEffect(() => {
     if (!isPlaying || !project) return;
     let rafId = 0;
     let lastTs = performance.now();
+    let accDt = 0;
+    const minIntervalSec =
+      previewQuality === '60' ? 1 / 18 : previewQuality === '85' ? 1 / 24 : 1 / 30;
+    const maxDur = computeTotalTimelineDuration(project.timeline);
 
     const tick = (now: number) => {
-      const dt = (now - lastTs) / 1000;
+      const dt = Math.min(0.25, Math.max(0, (now - lastTs) / 1000));
       lastTs = now;
+      accDt += dt;
+      if (accDt < minIntervalSec) {
+        rafId = requestAnimationFrame(tick);
+        return;
+      }
+      const stepDt = accDt;
+      accDt = 0;
       const st = useAppStore.getState();
       const cur = st.currentTimeSec;
       const stopAt = st.playbackStopAtSec;
-      const maxDur = computeTotalTimelineDuration(project.timeline);
-      const next = cur + dt;
+
+      let next = cur + stepDt;
+      const ap = activePlaybackRef.current;
+      if (ap.slot >= 0 && ap.win && !ap.inOverlap) {
+        const vid = videoRefs.current[ap.slot];
+        if (vid && !vid.paused && !vid.seeking && vid.readyState >= 2) {
+          const spd = Math.min(4.0, Math.max(0.25, ap.win.clip.speed || 1));
+          const mediaSec = ap.win.timelineStartSec + (vid.currentTime - ap.win.clip.trimStartSec) / spd;
+          if (
+            Number.isFinite(mediaSec) &&
+            mediaSec >= cur &&
+            mediaSec - cur <= 0.35 &&
+            mediaSec <= ap.win.timelineEndSec + 0.05
+          ) {
+            next = mediaSec;
+          }
+        }
+      }
+
       if (stopAt !== null && next >= stopAt) {
         setCurrentTime(stopAt);
         setIsPlaying(false);
@@ -423,7 +526,7 @@ export const PreviewPlayer: React.FC = () => {
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, project, setCurrentTime, setIsPlaying]);
+  }, [isPlaying, project, previewQuality, setCurrentTime, setIsPlaying]);
 
   const scrubAudioActive = isScrubbingPlayhead && audioScrubEnabled && !isPlaying;
 
@@ -449,8 +552,10 @@ export const PreviewPlayer: React.FC = () => {
         return;
       }
 
-      const speed = Math.min(2.0, Math.max(0.5, win.clip.speed || 1));
-      video.playbackRate = speed;
+      const speed = Math.min(4.0, Math.max(0.25, win.clip.speed || 1));
+      if (Math.abs(video.playbackRate - speed) > 0.001) {
+        video.playbackRate = speed;
+      }
 
       const clipVol = win.clip.muted
         ? 0
@@ -461,8 +566,14 @@ export const PreviewPlayer: React.FC = () => {
           : role === 'prev' && !scrubAudioActive
             ? clipVol * (1 - transitionProgress) * prevClipFadeAlpha
             : 0;
-      video.volume = Math.min(1, Math.max(0, desiredVol));
-      video.muted = desiredVol <= 0;
+      const clampedVol = Math.min(1, Math.max(0, desiredVol));
+      if (Math.abs(video.volume - clampedVol) > 0.005) {
+        video.volume = clampedVol;
+      }
+      const nextMuted = clampedVol <= 0;
+      if (video.muted !== nextMuted) {
+        video.muted = nextMuted;
+      }
 
       const localTime =
         role === 'preload'
@@ -479,8 +590,15 @@ export const PreviewPlayer: React.FC = () => {
       const shouldPlay = (isPlaying && role !== 'preload') || canScrubAudio;
       const nowMs = performance.now();
       const canSeekScrub = !scrubAudioActive || nowMs - lastVideoScrubSeekMsRef.current >= 75;
-      const tolerance = scrubAudioActive ? 0.06 : shouldPlay ? 0.25 : 0.05;
+      const tolerance = scrubAudioActive
+        ? 0.06
+        : shouldPlay
+          ? video.paused
+            ? 0.08
+            : 0.75
+          : 0.05;
       if (
+        !video.seeking &&
         video.readyState >= 1 &&
         Math.abs(video.currentTime - localTime) > tolerance &&
         canSeekScrub
@@ -497,6 +615,8 @@ export const PreviewPlayer: React.FC = () => {
 
       if (shouldPlay && video.paused) {
         if (!scrubAudioActive || canSeekScrub) {
+          audioMeterBus.connectElement(video);
+          audioMeterBus.resume();
           void video.play().catch(() => {});
         }
       } else if (!shouldPlay && !video.paused) {
@@ -549,9 +669,13 @@ export const PreviewPlayer: React.FC = () => {
     for (const ac of project.timeline.audioClips) {
       let el = audioRefs.current[ac.id];
       if (!el) {
-        el = new Audio(toMediaUrl(ac.filePath));
+        el = new Audio();
+        el.crossOrigin = 'anonymous';
+        el.src = toMediaUrl(ac.filePath);
         audioRefs.current[ac.id] = el;
+        audioMeterBus.connectElement(el);
       } else if (el.dataset.srcPath !== ac.filePath) {
+        el.crossOrigin = 'anonymous';
         el.src = toMediaUrl(ac.filePath);
       }
       el.dataset.srcPath = ac.filePath;
@@ -579,11 +703,18 @@ export const PreviewPlayer: React.FC = () => {
           const duckLinear = Math.pow(10, (project.timeline.audioMix.duckingAmountDb || -12) / 20);
           vol *= duckLinear;
         }
-        el.volume = Math.min(1, Math.max(0, vol));
+        const clampedAudioVol = Math.min(1, Math.max(0, vol));
+        if (Math.abs(el.volume - clampedAudioVol) > 0.005) {
+          el.volume = clampedAudioVol;
+        }
 
         const targetOffset = ac.trimStartSec + (ac.loop ? local % sourceSegDur : local);
-        const audioTolerance = scrubAudioActive ? 0.08 : 0.3;
-        if (Math.abs(el.currentTime - targetOffset) > audioTolerance && canScrubSeekAudio) {
+        const audioTolerance = scrubAudioActive ? 0.08 : el.paused ? 0.08 : 0.65;
+        if (
+          !el.seeking &&
+          Math.abs(el.currentTime - targetOffset) > audioTolerance &&
+          canScrubSeekAudio
+        ) {
           try {
             el.currentTime = targetOffset;
             didAudioScrubSeek = true;
@@ -592,6 +723,8 @@ export const PreviewPlayer: React.FC = () => {
           }
         }
         if (el.paused && (!scrubAudioActive || canScrubSeekAudio)) {
+          audioMeterBus.connectElement(el);
+          audioMeterBus.resume();
           void el.play().catch(() => {});
         }
       } else {
@@ -663,9 +796,10 @@ export const PreviewPlayer: React.FC = () => {
     const syncSize = () => {
       const rect = canvas.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
-      const dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
-      const width = Math.max(1, Math.round(rect.width * dpr));
-      const height = Math.max(1, Math.round(rect.height * dpr));
+      const baseDpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+      const effectiveScale = previewQuality === '100' ? baseDpr : qualityScale;
+      const width = Math.max(1, Math.round(rect.width * effectiveScale));
+      const height = Math.max(1, Math.round(rect.height * effectiveScale));
       setCanvasPixelSize((prev) =>
         prev && prev.width === width && prev.height === height ? prev : { width, height },
       );
@@ -678,14 +812,47 @@ export const PreviewPlayer: React.FC = () => {
       ro.disconnect();
       window.removeEventListener('resize', syncSize);
     };
-  }, [projectIdForCanvas, projectFormatForCanvas]);
+  }, [projectIdForCanvas, projectFormatForCanvas, previewQuality, qualityScale]);
 
-  // Draw live WYSIWYG overlay canvas
+  // Draw live WYSIWYG overlay canvas (desynchronized GPU-friendly context + skip static duplicate frames)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !project) return;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { alpha: true, desynchronized: true });
     if (!ctx) return;
+
+    const activeSubs = project.timeline.subtitles.filter(
+      (s) => currentTimeSec >= s.startSec && currentTimeSec <= s.endSec,
+    );
+    const activeTexts = project.timeline.textOverlays.filter(
+      (t) => currentTimeSec >= t.startSec && currentTimeSec <= t.endSec,
+    );
+    const aiCfg = resolveAiDisclosure(project.timeline);
+    const aiActive =
+      aiCfg.enabled &&
+      currentTimeSec >= aiCfg.startSec &&
+      currentTimeSec < aiCfg.startSec + aiCfg.durationSec;
+    const activeAiText = aiActive ? aiCfg.text : '';
+
+    const hasTimeVaryingOverlay =
+      aiActive ||
+      activeSubs.some((s) => (s.words && s.words.length > 0) || Boolean(s.fadeInSec) || Boolean(s.fadeOutSec)) ||
+      activeTexts.some((t) => Boolean(t.fadeInSec) || Boolean(t.fadeOutSec));
+
+    const staticOverlayKey = hasTimeVaryingOverlay
+      ? `dyn:${currentTimeSec}`
+      : [
+          project.id,
+          project.updatedAt,
+          canvas.width,
+          canvas.height,
+          showSafeZone ? 1 : 0,
+          selectedTextId ?? '',
+          selectedAiDisclosure ? 1 : 0,
+          fontsReadyVersion,
+          activeSubs.map((s) => `${s.id}:${s.text}:${s.presetId}`).join(','),
+          activeTexts.map((t) => `${t.id}:${t.text}`).join(','),
+        ].join('|');
 
     const drawOverlay = () => {
       const backingW = canvas.width || spec.width;
@@ -702,21 +869,10 @@ export const PreviewPlayer: React.FC = () => {
       ctx.setTransform(1, 0, 0, 1, 0, 0);
     };
 
-    drawOverlay();
-
-    const activeSubs = project.timeline.subtitles.filter(
-      (s) => currentTimeSec >= s.startSec && currentTimeSec <= s.endSec,
-    );
-    const activeTexts = project.timeline.textOverlays.filter(
-      (t) => currentTimeSec >= t.startSec && currentTimeSec <= t.endSec,
-    );
-    const aiCfg = resolveAiDisclosure(project.timeline);
-    const activeAiText =
-      aiCfg.enabled &&
-      currentTimeSec >= aiCfg.startSec &&
-      currentTimeSec < aiCfg.startSec + aiCfg.durationSec
-        ? aiCfg.text
-        : '';
+    if (lastOverlayKeyRef.current !== staticOverlayKey) {
+      lastOverlayKeyRef.current = staticOverlayKey;
+      drawOverlay();
+    }
 
     const usedFonts: Array<string | undefined> = [
       project.timeline.defaultSubtitleFontFamily,
@@ -734,13 +890,19 @@ export const PreviewPlayer: React.FC = () => {
 
     if (!combinedText || typeof document === 'undefined' || !('fonts' in document)) return;
 
+    const fontCheckKey = `${usedFonts.join('|')}::${combinedText}`;
+    if (lastCheckedFontKeyRef.current === fontCheckKey) return;
+
     const allSubsetsReady = usedFonts.every((ff) => {
       const p = resolveThumbnailFontPreset(ff);
       const primary = p.fontFamily.split(',')[0].replace(/["']/g, '').trim();
       const weight = p.fontWeight ?? 700;
       return document.fonts.check(`${weight} 48px "${primary}"`, combinedText);
     });
-    if (allSubsetsReady) return;
+    if (allSubsetsReady) {
+      lastCheckedFontKeyRef.current = fontCheckKey;
+      return;
+    }
 
     let cancelled = false;
     void ensureFontsLoadedForText(usedFonts, combinedText).then(() => {
@@ -1190,13 +1352,27 @@ export const PreviewPlayer: React.FC = () => {
           }}
         >
           {project.timeline.videoClips.length > 0 ? (
-            <>
+            <div
+              className="absolute inset-0 overflow-hidden"
+              style={
+                qualityScale < 1
+                  ? {
+                      width: `${qualityScale * 100}%`,
+                      height: `${qualityScale * 100}%`,
+                      transform: `scale(${1 / qualityScale})`,
+                      transformOrigin: 'top left',
+                      willChange: 'transform',
+                    }
+                  : undefined
+              }
+            >
               {[0, 1].map((idx) => (
                 <video
                   key={idx}
                   ref={(el) => {
                     videoRefs.current[idx] = el;
                   }}
+                  crossOrigin="anonymous"
                   playsInline
                   preload="auto"
                   className="absolute inset-0 w-full h-full object-contain"
@@ -1209,7 +1385,7 @@ export const PreviewPlayer: React.FC = () => {
                   style={activeTransitionStyles.flashOverlay}
                 />
               )}
-            </>
+            </div>
           ) : totalDur > 0 ? null : (
             <div className="w-full h-full flex flex-col items-center justify-center text-zinc-500 text-sm gap-2 p-6 text-center">
               <Film className="w-8 h-8 text-zinc-700" />
@@ -1277,7 +1453,9 @@ export const PreviewPlayer: React.FC = () => {
                     <video
                       ref={(el) => {
                         pipVideoRefs.current[pip.id] = el;
+                        if (el) audioMeterBus.connectElement(el);
                       }}
+                      crossOrigin="anonymous"
                       src={toMediaUrl(pip.filePath)}
                       playsInline
                       preload="auto"
@@ -1372,17 +1550,34 @@ export const PreviewPlayer: React.FC = () => {
 
       {/* Transport Bar */}
       <div className="h-7 px-2.5 border-t border-zinc-800 bg-zinc-900/90 grid grid-cols-[1fr_auto_1fr] items-center gap-2 shrink-0">
-        {/* Left: Timecode */}
-        <div className="justify-self-start text-[11.5px] font-mono tabular-nums text-zinc-300 whitespace-nowrap">
-          {formatSmpteTimecode(currentTimeSec, project.timeline.fps)}{' '}
-          <span className="text-zinc-600">/</span>{' '}
-          <span className="text-zinc-400">
-            {formatSmpteTimecode(totalDur, project.timeline.fps)}
-          </span>
+        {/* Left: Timecode + Preview Quality */}
+        <div className="justify-self-start flex items-center gap-2 whitespace-nowrap">
+          <div className="text-[11.5px] font-mono tabular-nums text-zinc-300">
+            {formatSmpteTimecode(currentTimeSec, project.timeline.fps)}{' '}
+            <span className="text-zinc-600">/</span>{' '}
+            <span className="text-zinc-400">
+              {formatSmpteTimecode(totalDur, project.timeline.fps)}
+            </span>
+          </div>
+          <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
+          <label className="flex items-center gap-1.5 text-[11.5px] text-zinc-400">
+            <span>재생품질</span>
+            <select
+              value={previewQuality}
+              onChange={(e) => setPreviewQuality(e.target.value as PreviewQuality)}
+              title="미리보기 품질 (저사양 PC에서는 85% 또는 60%로 낮추면 재생이 부드러워집니다)"
+              aria-label="재생품질"
+              className="h-5 px-1.5 rounded bg-zinc-800/80 hover:bg-zinc-700/80 border border-zinc-700/80 text-[11px] font-medium text-zinc-200 focus:outline-none focus:border-indigo-500 cursor-pointer"
+            >
+              <option value="100">100%</option>
+              <option value="85">85%</option>
+              <option value="60">60%</option>
+            </select>
+          </label>
         </div>
 
-        {/* Center: All Buttons */}
-        <div className="justify-self-center flex items-center gap-1.5">
+        {/* Center: Playback Controls */}
+        <div className="justify-self-center flex items-center gap-2">
           <button
             onClick={() => {
               setIsPlaying(false);
@@ -1404,7 +1599,10 @@ export const PreviewPlayer: React.FC = () => {
           >
             {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
           </button>
-          <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0 mx-0.5" />
+        </div>
+
+        {/* Right: Thumbnail Bg, Safe Zone, Video Spec */}
+        <div className="justify-self-end flex items-center gap-1.5 whitespace-nowrap">
           <button
             onClick={() => void capturePlayheadAsThumbnailBg()}
             disabled={!activeWindow || capturingThumbnailFrame}
@@ -1426,12 +1624,11 @@ export const PreviewPlayer: React.FC = () => {
             <AreaIcon className="w-3.5 h-3.5" />
             {project.format === 'shorts' ? '쇼츠 세이프존' : '세이프존'}
           </button>
+          <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
+          <span className="text-[11.5px] text-zinc-500">
+            {spec.width}×{spec.height} · {project.timeline.fps || 30}fps
+          </span>
         </div>
-
-        {/* Right: Video Spec */}
-        <span className="justify-self-end text-[11.5px] text-zinc-500 whitespace-nowrap">
-          {spec.width}×{spec.height} · {project.timeline.fps || 30}fps
-        </span>
       </div>
     </div>
   );

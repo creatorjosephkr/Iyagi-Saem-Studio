@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { AlertTriangle } from 'lucide-react';
 import {
   computeTotalTimelineDuration,
@@ -28,7 +29,22 @@ export const EditorView: React.FC = () => {
     pendingSourcePlacement,
     setPendingSourcePlacement,
     placeMediaSourceOnTimeline,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      project: s.project,
+      diagnostics: s.diagnostics,
+      setCurrentTime: s.setCurrentTime,
+      setIsPlaying: s.setIsPlaying,
+      splitSelectedClipAtPlayhead: s.splitSelectedClipAtPlayhead,
+      trimSelectedTimelineItemAtPlayhead: s.trimSelectedTimelineItemAtPlayhead,
+      deleteSelectedTimelineItems: s.deleteSelectedTimelineItems,
+      syncGeneratedClipsToTimeline: s.syncGeneratedClipsToTimeline,
+      updateProject: s.updateProject,
+      pendingSourcePlacement: s.pendingSourcePlacement,
+      setPendingSourcePlacement: s.setPendingSourcePlacement,
+      placeMediaSourceOnTimeline: s.placeMediaSourceOnTimeline,
+    })),
+  );
 
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
 

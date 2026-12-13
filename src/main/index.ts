@@ -94,6 +94,15 @@ import {
   uploadVideoToYouTube,
 } from './services/youtubeService';
 
+// Enable GPU hardware video decoding & 2D canvas GPU acceleration for smooth timeline preview
+app.commandLine.appendSwitch('ignore-gpu-blocklist');
+app.commandLine.appendSwitch('enable-gpu-rasterization');
+app.commandLine.appendSwitch('enable-accelerated-video-decode');
+app.commandLine.appendSwitch(
+  'enable-features',
+  'CanvasOopRasterization,PlatformHEVCDecoderSupport,VaapiVideoDecoder',
+);
+
 protocol.registerSchemesAsPrivileged([
   {
     scheme: 'flowmedia',
@@ -223,7 +232,7 @@ function createSafeFileWebStream(
 }
 
 function registerMediaProtocol(): void {
-  const MAX_OPEN_RANGE_CHUNK = 4 * 1024 * 1024; // 4 MB cap for open-ended Range: bytes=N-
+  const MAX_OPEN_RANGE_CHUNK = 8 * 1024 * 1024; // 8 MB cap for smooth streaming without frequent range re-requests
 
   protocol.handle('flowmedia', async (request) => {
     try {

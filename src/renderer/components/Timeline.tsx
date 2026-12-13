@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { v4 as uuidv4 } from 'uuid';
 import {
@@ -59,6 +59,7 @@ import {
 } from '../../shared/timelineUtils';
 import { useAppStore } from '../store/useAppStore';
 import { AudioWaveform } from './AudioWaveform';
+import { AudioLevelMeter } from './AudioLevelMeter';
 import { BgmGeneratorModal } from './BgmGeneratorModal';
 import { ClipThumbnail } from './ClipThumbnail';
 import { toMediaUrl } from '../utils/mediaUrl';
@@ -546,9 +547,110 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
   }, [hasProject, zoomTo]);
 
   const viewportTrackWidth = Math.max(200, tracksClientWidth - LABEL_COL_PX);
-  const trackLayout = project
-    ? computeTimelineTrackLayout(project.timeline, timelineZoom, viewportTrackWidth)
-    : { contentDurationSec: 0, rulerDurationSec: 15, timelineWidthPx: viewportTrackWidth, hasHorizontalOverflow: false };
+  const projectTimeline = project?.timeline;
+  const trackLayout = useMemo(
+    () =>
+      projectTimeline
+        ? computeTimelineTrackLayout(projectTimeline, timelineZoom, viewportTrackWidth)
+        : {
+            contentDurationSec: 0,
+            rulerDurationSec: 15,
+            timelineWidthPx: viewportTrackWidth,
+            hasHorizontalOverflow: false,
+          },
+    [projectTimeline, timelineZoom, viewportTrackWidth],
+  );
+
+  const fitZoom = useMemo(
+    () => (projectTimeline ? computeFitToViewZoom(projectTimeline, viewportTrackWidth, 0.85) : 1),
+    [projectTimeline, viewportTrackWidth],
+  );
+  const aiDisclosure = useMemo(
+    () => (projectTimeline ? resolveAiDisclosure(projectTimeline) : null),
+    [projectTimeline],
+  );
+  const windows = useMemo(
+    () =>
+      projectTimeline
+        ? computeClipWindows(projectTimeline.videoClips, projectTimeline.transitions)
+        : [],
+    [projectTimeline],
+  );
+  const totalDur = trackLayout.rulerDurationSec;
+  const videoGaps = useMemo<TimelineTrackGap[]>(
+    () =>
+      computeVideoTimelineGaps(windows).map((g) => ({
+        id: g.id,
+        track: 'video',
+        anchorId: g.clipId,
+        startSec: g.startSec,
+        endSec: g.endSec,
+        durationSec: g.durationSec,
+      })),
+    [windows],
+  );
+  const textGaps = useMemo(
+    () =>
+      projectTimeline
+        ? computeSpanTrackGaps(
+            'text',
+            projectTimeline.textOverlays.map((t) => ({
+              id: t.id,
+              startSec: t.startSec,
+              endSec: t.endSec,
+            })),
+          )
+        : [],
+    [projectTimeline],
+  );
+  const subtitleGaps = useMemo(
+    () =>
+      projectTimeline
+        ? computeSpanTrackGaps(
+            'subtitle',
+            projectTimeline.subtitles.map((s) => ({
+              id: s.id,
+              startSec: s.startSec,
+              endSec: s.endSec,
+            })),
+          )
+        : [],
+    [projectTimeline],
+  );
+  const ttsGaps = useMemo(
+    () =>
+      projectTimeline
+        ? computeSpanTrackGaps(
+            'tts',
+            projectTimeline.audioClips
+              .filter((a) => a.track !== 'bgm')
+              .map((a) => ({
+                id: a.id,
+                startSec: a.startSec,
+                endSec: a.startSec + Math.max(0.2, a.trimEndSec - a.trimStartSec),
+              })),
+          )
+        : [],
+    [projectTimeline],
+  );
+  const bgmGaps = useMemo(
+    () =>
+      projectTimeline
+        ? computeSpanTrackGaps(
+            'bgm',
+            projectTimeline.audioClips
+              .filter((a) => a.track === 'bgm')
+              .map((a) => ({
+                id: a.id,
+                startSec: a.startSec,
+                endSec:
+                  a.startSec +
+                  getAudioClipTimelineDuration(a, Math.max(10, totalDur - a.startSec)),
+              })),
+          )
+        : [],
+    [projectTimeline, totalDur],
+  );
 
   useEffect(() => {
     const el = tracksRef.current;
@@ -563,52 +665,10 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
     }
   }, [draggingMediaSource]);
 
-  if (!project) return null;
+  if (!project || !aiDisclosure) return null;
 
   const { timeline } = project;
-  const fitZoom = computeFitToViewZoom(timeline, viewportTrackWidth, 0.85);
   const zoomPercent = Math.max(1, Math.round((timelineZoom / Math.max(1, fitZoom)) * 100));
-  const aiDisclosure = resolveAiDisclosure(timeline);
-  const windows = computeClipWindows(timeline.videoClips, timeline.transitions);
-  const totalDur = trackLayout.rulerDurationSec;
-  const videoGaps: TimelineTrackGap[] = computeVideoTimelineGaps(windows).map((g) => ({
-    id: g.id,
-    track: 'video',
-    anchorId: g.clipId,
-    startSec: g.startSec,
-    endSec: g.endSec,
-    durationSec: g.durationSec,
-  }));
-  const textGaps = computeSpanTrackGaps(
-    'text',
-    timeline.textOverlays.map((t) => ({ id: t.id, startSec: t.startSec, endSec: t.endSec })),
-  );
-  const subtitleGaps = computeSpanTrackGaps(
-    'subtitle',
-    timeline.subtitles.map((s) => ({ id: s.id, startSec: s.startSec, endSec: s.endSec })),
-  );
-  const ttsGaps = computeSpanTrackGaps(
-    'tts',
-    timeline.audioClips
-      .filter((a) => a.track !== 'bgm')
-      .map((a) => ({
-        id: a.id,
-        startSec: a.startSec,
-        endSec: a.startSec + Math.max(0.2, a.trimEndSec - a.trimStartSec),
-      })),
-  );
-  const bgmGaps = computeSpanTrackGaps(
-    'bgm',
-    timeline.audioClips
-      .filter((a) => a.track === 'bgm')
-      .map((a) => ({
-        id: a.id,
-        startSec: a.startSec,
-        endSec:
-          a.startSec +
-          getAudioClipTimelineDuration(a, Math.max(10, totalDur - a.startSec)),
-      })),
-  );
   const timelineWidthPx = trackLayout.timelineWidthPx;
 
   const getSnapThresholdSec = () => {
@@ -2216,11 +2276,12 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
         </div>
       </div>
 
-      {/* Scrollable Tracks */}
-      <div
-        ref={tracksRef}
-        className="flex-1 overflow-auto relative overscroll-none timeline-tracks-scroll"
-      >
+      {/* Scrollable Tracks + Right Stereo Audio Level Meter */}
+      <div className="flex-1 min-h-0 flex overflow-hidden">
+        <div
+          ref={tracksRef}
+          className="flex-1 min-w-0 overflow-auto relative overscroll-none timeline-tracks-scroll"
+        >
         <div
           ref={tracksContentRef}
           style={{ width: `${timelineWidthPx + LABEL_COL_PX}px` }}
@@ -3343,6 +3404,8 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
             />
           </div>
         </div>
+        </div>
+        <AudioLevelMeter />
       </div>
 
       {/* Timeline Item Context Menu */}
