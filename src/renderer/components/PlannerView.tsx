@@ -50,6 +50,7 @@ import { useAppStore } from '../store/useAppStore';
 import { toMediaUrl } from '../utils/mediaUrl';
 import { useDraggableModal } from '../utils/useDraggableModal';
 import { AutoResizeTextarea } from './AutoResizeTextarea';
+import { EgoProfileSelector } from './EgoProfileSelector';
 
 const CUSTOM_ART_STYLE_GRADIENTS = [
   'from-indigo-500/30 via-fuchsia-500/20 to-cyan-500/30',
@@ -886,6 +887,14 @@ export const PlannerView: React.FC = () => {
                 {opt.label}
               </button>
             ))}
+            {activePlanProvider !== 'gemini-api' && (
+              <EgoProfileSelector
+                layout="inline"
+                label="프로필"
+                disabled={generating}
+                className="ml-1"
+              />
+            )}
           </div>
         </div>
 

@@ -30,6 +30,7 @@ import type {
   AppSettings,
   AudioClip,
   AudioMixSettings,
+  EgoBrowserProfile,
   EnvironmentDiagnostics,
   ExportProgressEvent,
   FfmpegInstallProgressEvent,
@@ -67,6 +68,9 @@ interface AppState {
   project: ProjectData | null;
   settings: AppSettings | null;
   diagnostics: EnvironmentDiagnostics | null;
+  egoProfiles: EgoBrowserProfile[];
+  egoProfilesLoading: boolean;
+  egoProfilesLoaded: boolean;
   settingsOpen: boolean;
   settingsInitialTab: SettingsTabId;
   setupGuideOpen: boolean;
@@ -145,6 +149,7 @@ interface AppState {
   // Actions
   initApp: () => Promise<void>;
   refreshDiagnostics: () => Promise<void>;
+  refreshEgoProfiles: () => Promise<void>;
   installFfmpeg: () => Promise<void>;
   cancelFfmpegInstall: () => Promise<void>;
   installMuseCli: () => Promise<void>;
@@ -337,6 +342,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   project: null,
   settings: null,
   diagnostics: null,
+  egoProfiles: [],
+  egoProfilesLoading: false,
+  egoProfilesLoaded: false,
   settingsOpen: false,
   settingsInitialTab: 'general',
   setupGuideOpen: false,
@@ -413,6 +421,19 @@ export const useAppStore = create<AppState>((set, get) => ({
   refreshDiagnostics: async () => {
     const diagnostics = await window.flowcut.getDiagnostics();
     set({ diagnostics });
+  },
+
+  refreshEgoProfiles: async () => {
+    if (get().egoProfilesLoading) return;
+    set({ egoProfilesLoading: true });
+    try {
+      const profiles = await window.flowcut.listEgoProfiles();
+      set({ egoProfiles: Array.isArray(profiles) ? profiles : [], egoProfilesLoaded: true });
+    } catch {
+      set({ egoProfilesLoaded: true });
+    } finally {
+      set({ egoProfilesLoading: false });
+    }
   },
 
   installFfmpeg: async () => {
@@ -537,9 +558,22 @@ export const useAppStore = create<AppState>((set, get) => ({
       const afterWhisper = get().diagnostics;
       if (
         afterWhisper &&
-        (!afterWhisper.sa3Cli?.found || (afterWhisper.sa3Cli.installedModels?.length ?? 0) === 0)
+        (!afterWhisper.sa3Cli?.found ||
+          !(afterWhisper.sa3Cli.installedModels ?? []).some((m) => m !== 'small-sfx'))
       ) {
-        await get().installSa3();
+        const bgmVariant =
+          get().settings?.sa3Model && get().settings?.sa3Model !== 'small-sfx'
+            ? get().settings!.sa3Model
+            : 'small-music';
+        await get().installSa3(bgmVariant);
+      }
+      const afterSa3Bgm = get().diagnostics;
+      if (
+        afterSa3Bgm &&
+        (!afterSa3Bgm.sa3Cli?.found ||
+          !(afterSa3Bgm.sa3Cli.installedModels ?? []).includes('small-sfx'))
+      ) {
+        await get().installSa3('small-sfx');
       }
     } finally {
       autoInstallRunning = false;
@@ -1100,6 +1134,8 @@ export const useAppStore = create<AppState>((set, get) => ({
             selectedAiDisclosure: true,
             selectedClipId: null,
             selectedClipIds: [],
+            selectedPipId: null,
+            selectedPipIds: [],
             selectedAudioId: null,
             selectedAudioIds: [],
             selectedSubtitleId: null,

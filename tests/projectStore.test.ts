@@ -13,7 +13,9 @@ import {
 import { useAppStore } from '../src/renderer/store/useAppStore';
 import {
   buildAssetFilename,
+  buildSfxPrompt,
   buildVideoMatchedBgmPrompt,
+  resolveThumbnailAspectRatio,
   computeDurationForSceneCount,
   estimateKoreanTtsDurationSec,
   FREE_ACCOUNT_DEFAULT_SCENE_COUNT,
@@ -478,6 +480,32 @@ describe('scene count to duration helpers', () => {
     expect(maxArgs).toContain('small-music');
     expect(maxArgs).toContain('--models-dir');
     expect(maxArgs).toContain('/tmp/sa3/models');
+
+    const sfxArgs = buildSa3GenerateArgs({
+      model: 'small-sfx',
+      durationSec: 2,
+      prompt: 'Clean camera shutter click',
+      outputPath: '/tmp/sfx.wav',
+    });
+    expect(sfxArgs).toEqual([
+      '--model',
+      'small-sfx',
+      '--duration',
+      '2',
+      '--prompt',
+      'Clean camera shutter click',
+      '--out',
+      '/tmp/sfx.wav',
+    ]);
+
+    const sfxPrompt = buildSfxPrompt({ customPrompt: '자전거 벨 소리', durationSec: 2 });
+    expect(sfxPrompt).toContain('자전거 벨 소리');
+    expect(sfxPrompt).toContain('Target duration: 2 seconds.');
+
+    expect(resolveThumbnailAspectRatio('9:16 vertical thumbnail', 'longform')).toBe('9:16');
+    expect(resolveThumbnailAspectRatio('16:9 widescreen thumbnail', 'shorts')).toBe('16:9');
+    expect(resolveThumbnailAspectRatio('dramatic sunset thumbnail', 'shorts')).toBe('9:16');
+    expect(resolveThumbnailAspectRatio('dramatic sunset thumbnail', 'longform')).toBe('16:9');
   });
 
   it('selects platform-specific SA3 release archives and enumerates required model files', () => {

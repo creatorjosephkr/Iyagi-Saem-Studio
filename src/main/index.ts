@@ -25,6 +25,7 @@ import type {
   PlanProvider,
   ProjectData,
   Sa3ModelVariant,
+  ThumbnailGenerationProvider,
   VideoFormat,
   VideoGenerationProvider,
   WebAiProvider,
@@ -33,7 +34,7 @@ import type {
 import { ProjectStore } from './projectStore';
 import { SettingsStore } from './settingsStore';
 import { convertVectorToPng, convertVectorToSvg, isVectorImagePath } from './services/vectorConverter';
-import { checkEgoBrowserStatus } from './services/egoBrowserService';
+import { checkEgoBrowserStatus, listEgoBrowserProfiles } from './services/egoBrowserService';
 import {
   MuseCliService,
   checkMuseCliStatus,
@@ -89,6 +90,7 @@ import {
   transcribeWithWhisperLocal,
 } from './services/whisperService';
 import { checkForGitHubUpdate } from './services/updateService';
+import { resolveThumbnailAspectRatio } from '../shared/projectUtils';
 import {
   connectYouTubeAccount,
   disconnectYouTubeAccount,
@@ -1053,9 +1055,17 @@ function registerIpcHandlers(): void {
       },
     ) => {
       const settings = await settingsStore.getPublicSettings();
-      const clampedDur = Math.max(5, Math.min(300, Math.round(params.durationSec || 30)));
+      const sa3Model =
+        params.provider === 'sa3-local' ? (params.sa3Model ?? settings.sa3Model ?? 'small-music') : undefined;
+      const isSfx = sa3Model === 'small-sfx';
+      const minDur = isSfx ? 1 : 5;
+      const clampedDur = Math.max(
+        minDur,
+        Math.min(300, Math.round(params.durationSec || (isSfx ? 3 : 30))),
+      );
       const ext = params.provider === 'sa3-local' ? 'wav' : 'mp3';
-      const prefix = params.provider === 'sa3-local' ? 'bgm_sa3' : 'bgm_lyria';
+      const prefix =
+        params.provider === 'sa3-local' ? (isSfx ? 'sfx_sa3' : 'bgm_sa3') : 'bgm_lyria';
       const outPath = await projectStore.getAssetPath(
         params.projectId,
         'assets/audio',
@@ -1063,7 +1073,7 @@ function registerIpcHandlers(): void {
       );
 
       if (params.provider === 'sa3-local') {
-        const model = params.sa3Model ?? settings.sa3Model ?? 'small-music';
+        const model = sa3Model ?? 'small-music';
         const managedRoot = getManagedSa3RootDir();
         const managedBinDir = path.join(managedRoot, 'bin');
         const managedModelsDir = path.join(managedRoot, 'models');
@@ -1285,9 +1295,16 @@ function registerIpcHandlers(): void {
     },
   );
 
+  // Ego Browser profiles
+  ipcMain.handle('ego:listProfiles', async () => {
+    const settings = await settingsStore.getPublicSettings();
+    return listEgoBrowserProfiles(settings.customEgoBrowserPath);
+  });
+
   // Ego-browser + Google Flow
   ipcMain.handle('flow:openWorkspace', async (_e, project: ProjectData) => {
     const settings = await settingsStore.getPublicSettings();
+    flowAdapter.setEgoProfileId(settings.egoBrowserProfileId);
     return flowAdapter.openFlowWorkspace(
       project,
       settings.flowSelectors,
@@ -1308,6 +1325,7 @@ function registerIpcHandlers(): void {
       },
     ) => {
       const settings = await settingsStore.getPublicSettings();
+      flowAdapter.setEgoProfileId(settings.egoBrowserProfileId);
       return flowAdapter.runPipeline({
         project: params.project,
         stage: params.stage,
@@ -1325,6 +1343,7 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('flow:resumeAfterUser', async (_e, project: ProjectData) => {
     const settings = await settingsStore.getPublicSettings();
+    flowAdapter.setEgoProfileId(settings.egoBrowserProfileId);
     return flowAdapter.resumeAfterUserAction(
       project,
       settings.customEgoBrowserPath,
@@ -1340,8 +1359,17 @@ function registerIpcHandlers(): void {
   // Multi-Provider Free Web AI (ego-browser: ChatGPT / Gemini Web / Google Flow) + Local FFmpeg Motion
   ipcMain.handle(
     'webai:openWorkspace',
-    async (_e, params: { project: ProjectData; provider: WebAiProvider; switchAccount?: boolean }) => {
+    async (
+      _e,
+      params: {
+        project: ProjectData;
+        provider: WebAiProvider;
+        switchAccount?: boolean;
+        egoProfileId?: string;
+      },
+    ) => {
       const settings = await settingsStore.getPublicSettings();
+      webAiService.setEgoProfileId(params.egoProfileId ?? settings.egoBrowserProfileId);
       const spaceId = resolveProviderTaskSpaceId(params.project, params.provider);
       return webAiService.openWorkspace({
         projectId: params.project.id,
@@ -1401,6 +1429,7 @@ function registerIpcHandlers(): void {
 
       const webProvider: 'chatgpt' | 'gemini-web' =
         provider === 'browser-chatgpt' ? 'chatgpt' : 'gemini-web';
+      webAiService.setEgoProfileId(settings.egoBrowserProfileId);
       const spaceId = resolveProviderTaskSpaceId(params.project, webProvider);
       const res = await webAiService.generatePlanViaBrowser({
         projectId: params.project.id,
@@ -1438,6 +1467,7 @@ function registerIpcHandlers(): void {
       const provider = params.provider ?? settings.planProvider;
       const webProvider: 'chatgpt' | 'gemini-web' =
         provider === 'browser-chatgpt' ? 'chatgpt' : 'gemini-web';
+      webAiService.setEgoProfileId(settings.egoBrowserProfileId);
       const spaceId = resolveProviderTaskSpaceId(params.project, webProvider);
       const res = await webAiService.grabLatestPlanFromBrowser({
         projectId: params.project.id,
@@ -1469,6 +1499,7 @@ function registerIpcHandlers(): void {
     ) => {
       const settings = await settingsStore.getPublicSettings();
       const apiKey = await settingsStore.getGeminiApiKey();
+      webAiService.setEgoProfileId(settings.egoBrowserProfileId);
       const res = await webAiService.runPipeline({
         project: params.project,
         stage: params.stage,
@@ -1518,6 +1549,7 @@ function registerIpcHandlers(): void {
         params.targetName,
       );
       const spaceId = resolveProviderTaskSpaceId(params.project, params.provider);
+      webAiService.setEgoProfileId(settings.egoBrowserProfileId);
       const res = await webAiService.grabLatestMediaFromBrowser({
         projectId: params.project.id,
         provider: params.provider,
@@ -1620,6 +1652,7 @@ function registerIpcHandlers(): void {
         `bridge_${Date.now()}.mp4`,
       );
       const itemId = `${params.leftClipId}__${params.rightClipId}`;
+      webAiService.setEgoProfileId(settings.egoBrowserProfileId);
       const res = await webAiService.generateMediaViaBrowser({
         projectId: params.project.id,
         provider: 'google-flow',
@@ -1750,6 +1783,7 @@ function registerIpcHandlers(): void {
         .replace(/\b9\s*:\s*16\b/gi, '16:9')
         .replace(/\b(vertical|portrait)\b/gi, 'horizontal');
 
+      webAiService.setEgoProfileId(settings.egoBrowserProfileId);
       const res = await webAiService.generateMediaViaBrowser({
         projectId: 'style-preview',
         provider: 'google-flow',
@@ -1827,7 +1861,11 @@ function registerIpcHandlers(): void {
       params: {
         project: ProjectData;
         prompt: string;
-        provider?: ImageGenerationProvider;
+        provider?: ThumbnailGenerationProvider;
+        aspectRatio?: '9:16' | '16:9';
+        referenceImagePath?: string;
+        includeText?: boolean;
+        egoProfileId?: string;
         resumeFromUser?: boolean;
       },
     ): Promise<{
@@ -1839,24 +1877,42 @@ function registerIpcHandlers(): void {
       message: string;
     }> => {
       const settings = await settingsStore.getPublicSettings();
-      const imageProvider = params.provider ?? settings.imageProvider;
+      const imageProvider: ThumbnailGenerationProvider = params.provider ?? settings.imageProvider;
       const outPath = await projectStore.getAssetPath(
         params.project.id,
         'assets/thumbnails',
         `thumb_bg_${Date.now()}.png`,
       );
-      const webProvider = mapImageProviderToWeb(imageProvider);
+      const referenceFiles =
+        params.referenceImagePath?.trim() && fs.existsSync(params.referenceImagePath.trim())
+          ? [params.referenceImagePath.trim()]
+          : [];
+      const includeText = Boolean(params.includeText);
+      const targetAspectRatio =
+        params.aspectRatio ?? resolveThumbnailAspectRatio(params.prompt, params.project.format);
+      const composedPrompt = includeText
+        ? params.prompt
+        : `${params.prompt}. Eye-catching YouTube thumbnail background composition, high contrast, clean focal subject, no embedded text.`;
+
+      const webProvider: WebAiProvider | null =
+        imageProvider === 'browser-gemini'
+          ? 'gemini-web'
+          : imageProvider === 'browser-chatgpt'
+            ? 'chatgpt'
+            : mapImageProviderToWeb(imageProvider);
       if (!webProvider) {
         if (imageProvider === 'cli-muse') {
           const cli = new MuseCliService();
           const cliRes = await cli.generateMedia({
             mode: 'image',
-            prompt: `${params.prompt}. Eye-catching YouTube thumbnail background composition, high contrast, clean focal subject, no embedded text.`,
-            aspectRatio: params.project.format === 'shorts' ? '9:16' : '16:9',
+            prompt: composedPrompt,
+            aspectRatio: targetAspectRatio,
             outputPath: outPath,
             threadId: params.project.museCliThreadId,
             projectName: params.project.name,
             customPath: settings.customMuseCliPath,
+            referenceFiles,
+            allowText: includeText,
             onLog: (line) =>
               emitToRenderer('flow:event', {
                 projectId: params.project.id,
@@ -1869,28 +1925,30 @@ function registerIpcHandlers(): void {
             status: 'ok',
             filePath: cliRes.savedPath,
             museCliThreadId: cliRes.threadId,
-            message: 'Muse CLI 썸네일 배경 생성 완료!',
+            message: 'Muse CLI 썸네일 생성 완료!',
           };
         }
         const apiKey = await settingsStore.getGeminiApiKey();
         const savedPath = await generateThumbnailBaseImage(
           apiKey,
           params.prompt,
-          params.project.format,
+          targetAspectRatio === '9:16' ? 'shorts' : 'longform',
           outPath,
+          { referenceImagePath: referenceFiles[0], includeText },
         );
-        return { status: 'ok', filePath: savedPath, message: '썸네일 배경 생성 완료!' };
+        return { status: 'ok', filePath: savedPath, message: '썸네일 생성 완료!' };
       }
 
       const spaceId = resolveProviderTaskSpaceId(params.project, webProvider);
+      webAiService.setEgoProfileId(params.egoProfileId ?? settings.egoBrowserProfileId);
       const res = await webAiService.generateMediaViaBrowser({
         projectId: params.project.id,
         provider: webProvider,
         stage: 'thumbnail',
         mode: 'image',
-        prompt: `${params.prompt}. Eye-catching YouTube thumbnail background composition, high contrast, clean focal subject, no embedded text.`,
-        aspectRatio: params.project.format === 'shorts' ? '9:16' : '16:9',
-        referenceFiles: [],
+        prompt: composedPrompt,
+        aspectRatio: targetAspectRatio,
+        referenceFiles,
         outputPath: outPath,
         spaceId,
         flowProjectUrl: params.project.flowProjectUrl,

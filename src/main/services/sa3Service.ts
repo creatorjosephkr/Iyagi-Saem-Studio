@@ -154,7 +154,8 @@ export async function resolveSa3CliPath(
 }
 
 /**
- * Build CLI arguments for `sa3-generate` with duration safely clamped to `5 ~ 300` seconds.
+ * Build CLI arguments for `sa3-generate` with duration safely clamped
+ * (`1 ~ 300`s for `small-sfx`, `5 ~ 300`s for music models).
  */
 export function buildSa3GenerateArgs(options: {
   model: Sa3ModelVariant;
@@ -163,7 +164,9 @@ export function buildSa3GenerateArgs(options: {
   outputPath: string;
   modelsDir?: string;
 }): string[] {
-  const clampedDur = Math.max(5, Math.min(300, Math.round(options.durationSec || 30)));
+  const minDur = options.model === 'small-sfx' ? 1 : 5;
+  const fallbackDur = options.model === 'small-sfx' ? 3 : 30;
+  const clampedDur = Math.max(minDur, Math.min(300, Math.round(options.durationSec || fallbackDur)));
   const args = [
     '--model',
     options.model || 'small-music',

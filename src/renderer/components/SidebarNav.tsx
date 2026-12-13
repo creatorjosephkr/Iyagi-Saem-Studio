@@ -455,16 +455,38 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ onOpenPrivacy }) => {
             <span>SA3 (BGM)</span>
             <span
               className={
-                diagnostics?.sa3Cli?.found && (diagnostics.sa3Cli.installedModels?.length ?? 0) > 0
+                diagnostics?.sa3Cli?.found &&
+                (diagnostics.sa3Cli.installedModels ?? []).some((m) => m !== 'small-sfx')
                   ? 'text-emerald-400'
-                  : sa3Installing
+                  : sa3Installing && sa3InstallProgress?.variant !== 'small-sfx'
                     ? 'text-amber-300'
                     : 'text-zinc-400'
               }
             >
-              {diagnostics?.sa3Cli?.found && (diagnostics.sa3Cli.installedModels?.length ?? 0) > 0
+              {diagnostics?.sa3Cli?.found &&
+              (diagnostics.sa3Cli.installedModels ?? []).some((m) => m !== 'small-sfx')
                 ? '준비됨'
-                : sa3Installing
+                : sa3Installing && sa3InstallProgress?.variant !== 'small-sfx'
+                  ? `설치 중 (${sa3InstallProgress?.percent ?? 0}%)`
+                  : '미설치'}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span>SA3 (효과음)</span>
+            <span
+              className={
+                diagnostics?.sa3Cli?.found &&
+                (diagnostics.sa3Cli.installedModels ?? []).includes('small-sfx')
+                  ? 'text-emerald-400'
+                  : sa3Installing && sa3InstallProgress?.variant === 'small-sfx'
+                    ? 'text-amber-300'
+                    : 'text-zinc-400'
+              }
+            >
+              {diagnostics?.sa3Cli?.found &&
+              (diagnostics.sa3Cli.installedModels ?? []).includes('small-sfx')
+                ? '준비됨'
+                : sa3Installing && sa3InstallProgress?.variant === 'small-sfx'
                   ? `설치 중 (${sa3InstallProgress?.percent ?? 0}%)`
                   : '미설치'}
             </span>

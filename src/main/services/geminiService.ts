@@ -136,11 +136,12 @@ const PLAN_JSON_SCHEMA = {
     },
     thumbnailPlan: {
       type: 'object',
-      required: ['copyText', 'subText', 'visualPrompt'],
+      required: ['copyText', 'subText', 'visualPrompt', 'visualPromptKo'],
       properties: {
         copyText: { type: 'string' },
         subText: { type: 'string' },
         visualPrompt: { type: 'string' },
+        visualPromptKo: { type: 'string' },
       },
     },
     youtubeMeta: {
@@ -203,7 +204,7 @@ export async function generateContentPlan(
     'You are an expert Korean YouTube Producer and AI Film Director specializing in Google Flow (Imagen + Veo).',
     'Write all Korean user-facing copy (titles, hook, summary, character descriptions, narration, YouTube metadata, thumbnail text) in engaging, natural Korean.',
     'Write all visualPrompt, imagePrompt, videoPrompt, and thumbnailPlan.visualPrompt in detailed, production-ready English optimized for Google Flow.',
-    'Also write visualPromptKo, imagePromptKo, and videoPromptKo in natural Korean that corresponds 1:1 with visualPrompt, imagePrompt, and videoPrompt so users can read and edit them in Korean.',
+    'Also write visualPromptKo, imagePromptKo, videoPromptKo, and thumbnailPlan.visualPromptKo in natural Korean that corresponds 1:1 with visualPrompt, imagePrompt, videoPrompt, and thumbnailPlan.visualPrompt so users can read and edit them in Korean.',
     'For all human characters, default nationality MUST be Korean (South Korean) unless the topic or additional user instructions explicitly specify another nationality, animal, or non-human fictional character. Automatically choose an appropriate gender and age group matching the story and situation (or strictly follow the user additional prompt if specified), and explicitly state Korean nationality, gender, and age in both English prompts (e.g., "a Korean woman in her late 20s", "a Korean man in his 40s") and Korean prompts.',
     'Ensure character sheet visualPrompts specify clean full-body/portrait turnaround sheet style on a neutral background with consistent outfit, hair, and art style.',
     isShorts
@@ -369,7 +370,10 @@ export function parsePlanJsonFromText(rawText: string, params: PlanGenerationInp
       subText: parsed.thumbnailPlan?.subText || '',
       visualPrompt:
         parsed.thumbnailPlan?.visualPrompt ||
-        `${params.artStyle}, dramatic YouTube thumbnail background for ${params.topic}`,
+        `${params.artStyle}, dramatic YouTube thumbnail for ${params.topic}`,
+      visualPromptKo:
+        parsed.thumbnailPlan?.visualPromptKo?.trim() ||
+        `${params.topic} 주제의 유튜브 썸네일`,
     },
     youtubeMeta: {
       title: parsed.youtubeMeta?.title || selectedTitle,
@@ -524,15 +528,36 @@ async function callGeminiImageGeneration(
   aspectRatio: '9:16' | '16:9',
   outputPath: string,
   errorLabel: string,
+  referenceImagePath?: string,
 ): Promise<string> {
   if (!apiKey.trim()) {
     throw new Error('Gemini API 키가 설정되지 않았습니다.');
   }
 
   const client = new GoogleGenAI({ apiKey, apiVersion: 'v1beta' });
+  let input: string | Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mime_type: string }> = prompt;
+  if (referenceImagePath?.trim()) {
+    try {
+      const refBuf = await fs.readFile(referenceImagePath.trim());
+      const ext = path.extname(referenceImagePath).toLowerCase();
+      const mimeType =
+        ext === '.jpg' || ext === '.jpeg'
+          ? 'image/jpeg'
+          : ext === '.webp'
+            ? 'image/webp'
+            : 'image/png';
+      input = [
+        { type: 'text', text: prompt },
+        { type: 'image', data: refBuf.toString('base64'), mime_type: mimeType },
+      ];
+    } catch {
+      // Fallback to text-only prompt if reference file cannot be read
+    }
+  }
+
   const interaction = await client.interactions.create({
     model: 'gemini-nano-banana-2.1',
-    input: prompt,
+    input,
     response_format: {
       type: 'image',
       aspect_ratio: aspectRatio,
@@ -554,13 +579,18 @@ export async function generateThumbnailBaseImage(
   prompt: string,
   format: VideoFormat,
   outputPath: string,
+  options?: { referenceImagePath?: string; includeText?: boolean },
 ): Promise<string> {
+  const fullPrompt = options?.includeText
+    ? prompt
+    : `${prompt}. High contrast, eye-catching YouTube thumbnail composition, clean focal subject, no embedded text.`;
   return callGeminiImageGeneration(
     apiKey,
-    `${prompt}. High contrast, eye-catching YouTube thumbnail composition, clean focal subject, no embedded text.`,
+    fullPrompt,
     format === 'shorts' ? '9:16' : '16:9',
     outputPath,
     'Gemini 이미지 생성 API에서 이미지를 반환하지 않았습니다.',
+    options?.referenceImagePath,
   );
 }
 
@@ -707,7 +737,7 @@ export interface PromptTranslationInput {
   koreanText: string;
   currentEnglishPrompt?: string;
   artStyle?: string;
-  kind: 'character' | 'scene_image' | 'scene_video';
+  kind: 'character' | 'scene_image' | 'scene_video' | 'thumbnail';
   format?: VideoFormat;
 }
 
@@ -743,16 +773,21 @@ export async function translatePromptToEnglish(
           ? 'Google Flow character turnaround sheet image prompt'
           : input.kind === 'scene_image'
             ? 'Google Flow scene keyframe image prompt'
-            : 'Google Flow Frames-to-Video camera motion and action prompt';
+            : input.kind === 'thumbnail'
+              ? 'YouTube thumbnail complete image generation prompt (including typography and layout)'
+              : 'Google Flow Frames-to-Video camera motion and action prompt';
       const aspectHint = input.format === 'shorts' ? '9:16 vertical' : '16:9 widescreen';
+      const isThumbnail = input.kind === 'thumbnail';
       const contextLines = [
         `Target prompt type: ${kindLabel} (${aspectHint}).`,
-        input.artStyle?.trim() ? `Art style reference: ${input.artStyle.trim()}` : '',
-        input.currentEnglishPrompt?.trim()
+        !isThumbnail && input.artStyle?.trim() ? `Art style reference: ${input.artStyle.trim()}` : '',
+        !isThumbnail && input.currentEnglishPrompt?.trim()
           ? `Previous English prompt (for style/formatting consistency, update any details changed in Korean): ${input.currentEnglishPrompt.trim()}`
           : '',
         `Korean prompt to translate:\n${koreanText}`,
-        'Translate and refine the Korean prompt into a single clean, production-ready English prompt. Faithfully reflect all Korean details (nationality, gender, age, outfit, background, action, camera movement). Return ONLY the English prompt text with no quotes, no markdown fences, and no explanations.',
+        isThumbnail
+          ? 'Translate ONLY the Korean prompt above accurately and faithfully into English. Do NOT add extra unrequested art styles, extra text, or details not in the Korean prompt. If the Korean prompt specifies exact Korean text/words to appear in the image, preserve that exact Korean text inside quotes while translating the rest into English. Return ONLY the translated English prompt with no surrounding quotes, no markdown fences, and no explanations.'
+          : 'Translate and refine the Korean prompt into a single clean, production-ready English prompt. Faithfully reflect all Korean details (nationality, gender, age, outfit, background, action, camera movement). Return ONLY the English prompt text with no quotes, no markdown fences, and no explanations.',
       ]
         .filter(Boolean)
         .join('\n\n');

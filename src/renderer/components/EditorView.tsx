@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { AlertTriangle } from 'lucide-react';
 import {
@@ -14,6 +14,25 @@ import { InspectorPanel } from './InspectorPanel';
 import { PreviewPlayer } from './PreviewPlayer';
 import { ShortcutsModal } from './ShortcutsModal';
 import { Timeline } from './Timeline';
+
+const TIMELINE_RATIO_STORAGE_KEY = 'iyagi-editor-timeline-ratio';
+const DEFAULT_TIMELINE_RATIO = 0.36;
+const MIN_PREVIEW_HEIGHT_PX = 180;
+const MIN_TIMELINE_HEIGHT_PX = 160;
+
+function loadSavedTimelineRatio(): number {
+  try {
+    const raw = window.localStorage.getItem(TIMELINE_RATIO_STORAGE_KEY);
+    if (!raw) return DEFAULT_TIMELINE_RATIO;
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed >= 0.15 && parsed <= 0.78) {
+      return parsed;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_TIMELINE_RATIO;
+}
 
 export const EditorView: React.FC = () => {
   const {
@@ -47,6 +66,59 @@ export const EditorView: React.FC = () => {
   );
 
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const editorContainerRef = useRef<HTMLDivElement | null>(null);
+  const [timelineRatio, setTimelineRatio] = useState<number>(loadSavedTimelineRatio);
+  const [isResizingSplit, setIsResizingSplit] = useState(false);
+
+  const handleStartSplitResize = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const container = editorContainerRef.current;
+    if (!container) return;
+
+    const rect = container.getBoundingClientRect();
+    const usableHeight = Math.max(360, rect.height - 16);
+    setIsResizingSplit(true);
+    const prevCursor = document.body.style.cursor;
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = 'row-resize';
+    document.body.style.userSelect = 'none';
+
+    let latestRatio = timelineRatio;
+
+    const onMove = (mv: MouseEvent) => {
+      const distFromBottom = rect.bottom - 8 - mv.clientY;
+      const maxTimelineH = Math.max(MIN_TIMELINE_HEIGHT_PX, usableHeight - MIN_PREVIEW_HEIGHT_PX);
+      const clampedPx = Math.max(MIN_TIMELINE_HEIGHT_PX, Math.min(maxTimelineH, distFromBottom));
+      latestRatio = Number((clampedPx / usableHeight).toFixed(4));
+      setTimelineRatio(latestRatio);
+    };
+
+    const onUp = () => {
+      setIsResizingSplit(false);
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevUserSelect;
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      try {
+        window.localStorage.setItem(TIMELINE_RATIO_STORAGE_KEY, String(latestRatio));
+      } catch {
+        // ignore storage errors
+      }
+    };
+
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const handleResetSplitRatio = () => {
+    setTimelineRatio(DEFAULT_TIMELINE_RATIO);
+    try {
+      window.localStorage.setItem(TIMELINE_RATIO_STORAGE_KEY, String(DEFAULT_TIMELINE_RATIO));
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   useEffect(() => {
     if (project?.id) {
@@ -223,9 +295,12 @@ export const EditorView: React.FC = () => {
   if (!project) return null;
 
   return (
-    <div className="h-full flex flex-col p-2 gap-2 overflow-hidden">
+    <div
+      ref={editorContainerRef}
+      className="h-full flex flex-col p-2 overflow-hidden"
+    >
       {/* Middle: Preview + Inspector */}
-      <div className="flex-1 min-h-0 grid grid-cols-12 gap-2">
+      <div className="flex-1 min-h-[180px] grid grid-cols-12 gap-2">
         <div className="col-span-12 lg:col-span-7 min-h-0">
           <PreviewPlayer />
         </div>
@@ -234,8 +309,30 @@ export const EditorView: React.FC = () => {
         </div>
       </div>
 
+      {/* Horizontal Split Resizer */}
+      <div
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="미리보기와 타임라인 높이 비율 조절"
+        onMouseDown={handleStartSplitResize}
+        onDoubleClick={handleResetSplitRatio}
+        title="드래그하여 미리보기/타임라인 높이 비율 조절 (더블클릭으로 기본 비율 복원)"
+        className="h-2.5 shrink-0 flex items-center justify-center cursor-row-resize group select-none"
+      >
+        <div
+          className={`h-1 w-16 rounded-full transition-colors ${
+            isResizingSplit
+              ? 'bg-indigo-400'
+              : 'bg-zinc-700/80 group-hover:bg-indigo-400/90'
+          }`}
+        />
+      </div>
+
       {/* Bottom: Timeline */}
-      <div className="h-[252px] shrink-0">
+      <div
+        style={{ height: `${(timelineRatio * 100).toFixed(2)}%` }}
+        className="min-h-[160px] max-h-[calc(100%-190px)] shrink-0"
+      >
         <Timeline onOpenShortcuts={() => setShortcutsOpen(true)} />
       </div>
 

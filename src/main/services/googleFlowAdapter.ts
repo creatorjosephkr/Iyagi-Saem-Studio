@@ -19,6 +19,11 @@ interface FlowStepOutput {
 export class GoogleFlowAdapter {
   private runner = new EgoBrowserRunner();
   private cancelled = false;
+  private egoProfileId = '';
+
+  setEgoProfileId(profileId?: string): void {
+    this.egoProfileId = (profileId || '').trim();
+  }
 
   cancel(): void {
     this.cancelled = true;
@@ -26,19 +31,31 @@ export class GoogleFlowAdapter {
   }
 
   private buildSessionHeader(spaceId: number | null | undefined, resumeFromUser: boolean): string {
+    const profileId = this.egoProfileId;
+    const spaceTitle = profileId
+      ? `Iyagi Saem Studio — Google Flow (${profileId})`
+      : 'Iyagi Saem Studio — Google Flow';
     return `
 const SPACE_ID = ${spaceId ?? 'null'};
 const RESUME_FROM_USER = ${resumeFromUser ? 'true' : 'false'};
-const entry = SPACE_ID === null ? undefined : (await listTaskSpaces()).find((s) => s.id === SPACE_ID);
+const REQUESTED_PROFILE_ID = ${JSON.stringify(profileId)};
+const SPACE_TITLE = ${JSON.stringify(spaceTitle)};
+const matchesProfile = (s) => !REQUESTED_PROFILE_ID || !s.profileId || s.profileId === REQUESTED_PROFILE_ID;
+const spaces = await listTaskSpaces();
+const entry =
+  (SPACE_ID !== null ? spaces.find((s) => s.id === SPACE_ID && matchesProfile(s)) : undefined) ??
+  spaces.find((s) => s.name === SPACE_TITLE && matchesProfile(s));
 let task;
 if (!entry) {
-  task = await taskSpace("Iyagi Saem Studio — Google Flow");
+  task = REQUESTED_PROFILE_ID
+    ? await taskSpace(SPACE_TITLE, { profileId: REQUESTED_PROFILE_ID })
+    : await taskSpace(SPACE_TITLE);
 } else if (entry.ownership === "user") {
-  task = await claimTaskSpace(SPACE_ID);
+  task = await claimTaskSpace(entry.id);
 } else if (entry.ownership === "agentDelegatedToUser") {
-  task = await takeOverTaskSpace(SPACE_ID);
+  task = await takeOverTaskSpace(entry.id);
 } else {
-  task = await taskSpace(SPACE_ID);
+  task = await taskSpace(entry.id);
 }
 const page = (await task.pages())[0] ?? (task.userPage ? task.userPage() : null) ?? (await task.adopt((await task.tabs())[0].page));
 const emitResult = (obj) => console.log("__FLOWCUT_RESULT__:" + JSON.stringify(obj));

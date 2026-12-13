@@ -99,8 +99,15 @@ export function formatMuseCliPrompt(
   aspectRatio: '9:16' | '16:9',
   hasRefs: boolean,
   durationSec?: number,
+  allowText = false,
 ): string {
   if (mode === 'image') {
+    if (allowText) {
+      if (hasRefs) {
+        return `Using the attached reference image(s), generate a ${aspectRatio} image: ${prompt}`;
+      }
+      return `Generate a ${aspectRatio} image: ${prompt}`;
+    }
     if (hasRefs) {
       return `Using the attached reference image(s), strictly preserve the exact same character face, hairstyle, outfit/clothing, accessories, colors, and art style (do NOT change the character's clothes or uniform), create a high-quality ${aspectRatio} image (no text, no watermarks): ${prompt}`;
     }
@@ -1289,6 +1296,7 @@ export class MuseCliService {
     projectName: string;
     customPath?: string;
     referenceFiles?: string[];
+    allowText?: boolean;
     onLog?: (line: string) => void;
   }): Promise<{ savedPath: string; threadId: string; replyText?: string }> {
     this.cancelled = false;
@@ -1320,6 +1328,7 @@ export class MuseCliService {
       options.aspectRatio,
       existingRefs.length > 0,
       options.durationSec,
+      options.allowText,
     );
 
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'flowcut-muse-cli-'));

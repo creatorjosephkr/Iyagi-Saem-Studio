@@ -3,6 +3,7 @@ import type {
   AppSettings,
   BgmProvider,
   ContentPlan,
+  EgoBrowserProfile,
   EnvironmentDiagnostics,
   ExportProgressEvent,
   FfmpegInstallProgressEvent,
@@ -17,6 +18,7 @@ import type {
   Sa3ModelVariant,
   SubtitleSegment,
   SubtitleWord,
+  ThumbnailGenerationProvider,
   UpdateInfo,
   UploadProgressEvent,
   VideoFormat,
@@ -30,6 +32,7 @@ import type { PlanGenerationInput, PromptTranslationInput } from './services/gem
 export interface FlowCutApi {
   // System & Settings
   getDiagnostics: () => Promise<EnvironmentDiagnostics>;
+  listEgoProfiles: () => Promise<EgoBrowserProfile[]>;
   getSettings: () => Promise<AppSettings>;
   updateSettings: (patch: Record<string, unknown>) => Promise<AppSettings>;
   testGeminiKey: (apiKey: string) => Promise<{ ok: boolean; message: string }>;
@@ -179,6 +182,7 @@ export interface FlowCutApi {
     project: ProjectData;
     provider: WebAiProvider;
     switchAccount?: boolean;
+    egoProfileId?: string;
   }) => Promise<number | null>;
   generatePlanUnified: (params: {
     project: ProjectData;
@@ -286,7 +290,11 @@ export interface FlowCutApi {
   generateThumbnailBgUnified: (params: {
     project: ProjectData;
     prompt: string;
-    provider?: ImageGenerationProvider;
+    provider?: ThumbnailGenerationProvider;
+    aspectRatio?: '9:16' | '16:9';
+    referenceImagePath?: string;
+    includeText?: boolean;
+    egoProfileId?: string;
     resumeFromUser?: boolean;
   }) => Promise<{
     status: 'ok' | 'needs_user_action' | 'failed';
@@ -337,6 +345,7 @@ export interface FlowCutApi {
 
 const api: FlowCutApi = {
   getDiagnostics: () => ipcRenderer.invoke('system:diagnostics'),
+  listEgoProfiles: () => ipcRenderer.invoke('ego:listProfiles'),
   getSettings: () => ipcRenderer.invoke('settings:get'),
   updateSettings: (patch) => ipcRenderer.invoke('settings:update', patch),
   testGeminiKey: (apiKey) => ipcRenderer.invoke('gemini:testKey', apiKey),

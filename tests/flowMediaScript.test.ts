@@ -460,4 +460,28 @@ describe('Muse AI media generation integration', () => {
     expect(navIdx).toBeLessThan(uploadIdx);
     expect(script).toContain('Animate the attached reference image as the exact starting frame');
   });
+
+  it('targets the selected Ego Browser profile when setEgoProfileId is configured', async () => {
+    const service = new WebAiBrowserService();
+    service.setEgoProfileId('Default');
+    let captured = '';
+    (service as unknown as { runner: { runScript: (s: string) => Promise<unknown> } }).runner = {
+      runScript: async (script: string) => {
+        captured = script;
+        return { exitCode: 0, stdout: '', stderr: '', data: { status: 'ok', taskSpaceId: 7, message: 'ok' } };
+      },
+    };
+    await service.openWorkspace({
+      projectId: 'test-project',
+      provider: 'chatgpt',
+      spaceId: 2,
+      onEvent: () => {},
+    });
+    const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+    expect(() => new AsyncFunction(wrapEgoScript(captured))).not.toThrow();
+    expect(captured).toContain('const REQUESTED_PROFILE_ID = "Default";');
+    expect(captured).toContain('const SPACE_TITLE = "이야기샘 스튜디오 — ChatGPT (Default)";');
+    expect(captured).toContain('await taskSpace(SPACE_TITLE, { profileId: TARGET_PROFILE_ID })');
+    expect(captured).toContain('s.id === SPACE_ID && matchesProfile(s)');
+  });
 });

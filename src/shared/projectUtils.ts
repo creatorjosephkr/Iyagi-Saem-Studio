@@ -141,6 +141,39 @@ export function buildVideoMatchedBgmPrompt(params: {
 }
 
 /**
+ * Resolve thumbnail target aspect ratio: honor an explicit `9:16` or `16:9`
+ * written in the user's prompt first, otherwise fall back to the project format.
+ */
+export function resolveThumbnailAspectRatio(
+  prompt: string,
+  format: VideoFormat,
+): '9:16' | '16:9' {
+  if (/(?:^|\D)9\s*:\s*16(?:\D|$)/.test(prompt)) return '9:16';
+  if (/(?:^|\D)16\s*:\s*9(?:\D|$)/.test(prompt)) return '16:9';
+  return format === 'shorts' ? '9:16' : '16:9';
+}
+
+/**
+ * Build a clean sound-effect generation prompt for local SA3 (`small-sfx`).
+ */
+export function buildSfxPrompt(params: {
+  presetPrompt?: string;
+  customPrompt?: string;
+  durationSec: number;
+}): string {
+  const dur = Math.max(1, Math.min(30, Math.round(params.durationSec || 3)));
+  const custom = params.customPrompt?.trim();
+  if (custom) {
+    return `${custom}. High-quality isolated sound effect, clean foley audio, no background music, no speech. Target duration: ${dur} seconds.`;
+  }
+  const preset = params.presetPrompt?.trim();
+  if (preset) {
+    return `${preset}. Target duration: ${dur} seconds.`;
+  }
+  return `Clean studio sound effect, crisp foley audio, no music, no speech. Target duration: ${dur} seconds.`;
+}
+
+/**
  * Estimate Korean TTS playback duration in seconds (~4.0 non-space characters/sec + punctuation pauses).
  */
 export function estimateKoreanTtsDurationSec(text: string): number {

@@ -38,6 +38,7 @@ import { buildAssetFilename, buildGenerationModelTag } from '../../shared/projec
 import { useAppStore } from '../store/useAppStore';
 import { toMediaUrl } from '../utils/mediaUrl';
 import { useDraggableModal } from '../utils/useDraggableModal';
+import { EgoProfileSelector } from './EgoProfileSelector';
 
 function toWebProviderFromImage(p: ImageGenerationProvider): WebAiProvider {
   return p === 'browser-muse' ? 'muse-ai' : 'google-flow';
@@ -859,6 +860,13 @@ export const GeneratorView: React.FC = () => {
               <option value="gemini-api">Google API (유료)</option>
             </select>
           </div>
+
+          <EgoProfileSelector
+            layout="stacked"
+            label="Ego 브라우저 프로필"
+            disabled={flowRunning}
+            className="w-full sm:w-[220px] shrink-0"
+          />
 
           <div className="flex items-center gap-1.5 ml-auto flex-wrap lg:flex-nowrap shrink-0">
             <button

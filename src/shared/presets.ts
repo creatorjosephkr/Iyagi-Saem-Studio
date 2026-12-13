@@ -1160,6 +1160,97 @@ export const BGM_STYLE_PRESETS: BgmStylePreset[] = [
   },
 ];
 
+export interface SfxStylePreset {
+  id: string;
+  name: string;
+  description: string;
+  defaultDurationSec: number;
+  prompt: string;
+}
+
+export const SFX_STYLE_PRESETS: SfxStylePreset[] = [
+  {
+    id: 'whoosh',
+    name: '화면 전환 휘익 (Whoosh)',
+    description: '장면 전환이나 자막 등장에 어울리는 깔끔한 바람 스윕',
+    defaultDurationSec: 2,
+    prompt:
+      'Clean fast cinematic air whoosh transition sound effect, crisp stereo sweep, studio quality foley, no music, no speech',
+  },
+  {
+    id: 'pop-ding',
+    name: '팝 · 알림 띵동',
+    description: '포인트 강조·말풍선·알림 등장 효과음',
+    defaultDurationSec: 2,
+    prompt:
+      'Crisp bright bubble pop followed by a gentle pleasant UI notification ding chime, clean isolated sound effect, no music',
+  },
+  {
+    id: 'impact-boom',
+    name: '임팩트 쿵 (Impact)',
+    description: '강조 타이틀·반전 순간에 쓰는 묵직한 저음 타격',
+    defaultDurationSec: 3,
+    prompt:
+      'Deep punchy cinematic sub bass impact boom hit with short clean tail, dramatic emphasis sound effect, no music',
+  },
+  {
+    id: 'bell-chime',
+    name: '성공 · 맑은 종소리',
+    description: '정답·완료·핵심 요약 시 쓰는 청량한 차임벨',
+    defaultDurationSec: 2,
+    prompt:
+      'Sparkling bright crystal bell chime success sound effect, clear harmonic ring, studio recording, no music',
+  },
+  {
+    id: 'camera-shutter',
+    name: '카메라 셔터',
+    description: '사진 스냅·장면 캡처 순간의 경쾌한 셔터음',
+    defaultDurationSec: 2,
+    prompt:
+      'Realistic mechanical DSLR camera shutter click sound effect, crisp close microphone foley, dry studio recording, no background noise',
+  },
+  {
+    id: 'keyboard-typing',
+    name: '키보드 타이핑',
+    description: '자막 타이핑·작업 장면에 어울리는 경쾌한 타건음',
+    defaultDurationSec: 4,
+    prompt:
+      'Crisp mechanical keyboard typing sound effect, steady rhythmic keystrokes, clean close-up foley recording, no music, no speech',
+  },
+  {
+    id: 'applause',
+    name: '박수 갈채 · 환호',
+    description: '축하·마무리 장면에 쓰는 따뜻한 박수 소리',
+    defaultDurationSec: 4,
+    prompt:
+      'Warm enthusiastic small audience applause and light cheering sound effect, natural indoor acoustics, clean recording, no music',
+  },
+  {
+    id: 'rain-ambient',
+    name: '잔잔한 빗소리',
+    description: '감성 장면 배경에 깔기 좋은 부드러운 빗소리',
+    defaultDurationSec: 6,
+    prompt:
+      'Gentle steady rainfall on leaves and window glass ambient nature sound effect, soothing clean stereo field recording, no music',
+  },
+  {
+    id: 'footsteps',
+    name: '발걸음 소리',
+    description: '산책·이동 장면에 어울리는 자연스러운 발소리',
+    defaultDurationSec: 4,
+    prompt:
+      'Natural steady footsteps walking on a quiet park gravel path, realistic foley sound effect, clean outdoor recording, no speech',
+  },
+  {
+    id: 'suspense-riser',
+    name: '긴장감 라이저',
+    description: '공개 직전 기대감을 끌어올리는 상승 효과음',
+    defaultDurationSec: 4,
+    prompt:
+      'Smooth cinematic tension riser swoosh building upward in pitch and intensity to a clean stop, sound design effect, no vocals',
+  },
+];
+
 export interface ThumbnailFontPreset {
   id: string;
   label: string;

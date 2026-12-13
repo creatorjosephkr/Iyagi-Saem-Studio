@@ -38,6 +38,7 @@ interface StoredSettings {
   customSa3Path: string;
   customFfmpegPath: string;
   customEgoBrowserPath: string;
+  egoBrowserProfileId?: string;
   customWhisperPath: string;
   customMuseCliPath: string;
   projectsRootDir: string;
@@ -222,6 +223,7 @@ export class SettingsStore {
       customSa3Path: '',
       customFfmpegPath: '',
       customEgoBrowserPath: '',
+      egoBrowserProfileId: '',
       customWhisperPath: '',
       customMuseCliPath: '',
       projectsRootDir: path.join(app.getPath('documents'), 'IyagiSaemStudioProjects'),
@@ -288,6 +290,7 @@ export class SettingsStore {
       customSa3Path: raw.customSa3Path ?? '',
       customFfmpegPath: raw.customFfmpegPath,
       customEgoBrowserPath: raw.customEgoBrowserPath,
+      egoBrowserProfileId: raw.egoBrowserProfileId ?? '',
       customWhisperPath: raw.customWhisperPath,
       customMuseCliPath: raw.customMuseCliPath ?? '',
       projectsRootDir: raw.projectsRootDir,
@@ -376,6 +379,7 @@ export class SettingsStore {
     if (typeof patch.customSa3Path === 'string') next.customSa3Path = patch.customSa3Path.trim();
     if (typeof patch.customFfmpegPath === 'string') next.customFfmpegPath = patch.customFfmpegPath.trim();
     if (typeof patch.customEgoBrowserPath === 'string') next.customEgoBrowserPath = patch.customEgoBrowserPath.trim();
+    if (typeof patch.egoBrowserProfileId === 'string') next.egoBrowserProfileId = patch.egoBrowserProfileId.trim();
     if (typeof patch.customWhisperPath === 'string') next.customWhisperPath = patch.customWhisperPath.trim();
     if (typeof patch.customMuseCliPath === 'string') next.customMuseCliPath = patch.customMuseCliPath.trim();
     if (typeof patch.projectsRootDir === 'string' && patch.projectsRootDir.trim()) {

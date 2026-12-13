@@ -163,6 +163,11 @@ html.light :is([class~="bg-red-600"], [class~="bg-red-500"], [class~="bg-emerald
 }
 
 /* High-contrast light-mode timeline clip cards & source labels */
+html.light [data-timeline-track-header="ai-disclosure"][data-selected="true"] {
+  background-color: #d1fae5;
+  color: #064e3b;
+}
+
 html.light [data-timeline-item-kind="ai-disclosure"] {
   background-color: rgba(16, 185, 129, 0.22);
   border-color: #059669;
@@ -227,6 +232,12 @@ html.light [data-timeline-item-kind="audio"][class*="sky"] {
   background-color: rgba(14, 165, 233, 0.18);
   border-color: #0284c7;
   color: #0c4a6e;
+}
+
+html.light [data-timeline-item-kind="audio"][class*="amber"] {
+  background-color: rgba(245, 158, 11, 0.2);
+  border-color: #d97706;
+  color: #78350f;
 }
 
 html.light [data-timeline-item-kind] .drop-shadow {

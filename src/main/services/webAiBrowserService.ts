@@ -215,7 +215,7 @@ export function buildWebAiPlanPrompt(input: PlanGenerationInput): string {
       hasExplicitSceneCount ? `정확히 ${suggestedScenes}개 장면 ` : ''
     }[{ "title": "장면 제목", "narration": "한국어 내레이션", "cameraMovement": "Gentle zoom in", "durationSec": ${avgSceneSec}, "characterKeys": ["char1"], "imagePrompt": "English scene image prompt with art style", "imagePromptKo": "위 imagePrompt와 1:1 대응하는 한국어 장면 프롬프트", "videoPrompt": "English video motion prompt", "videoPromptKo": "위 videoPrompt와 1:1 대응하는 한국어 영상 모션 프롬프트", "bgmMood": "Warm acoustic" }]`,
     `  * 중요(음성·영상 길이 일치): 각 장면의 narration은 해당 장면 durationSec 안에 ~0.3초 여유를 두고 TTS가 끝나도록 한국어 공백 제외 초당 약 3.1~3.8자(${Math.max(6, Math.round(avgSceneSec * 3.1))}~${Math.max(10, Math.round(avgSceneSec * 3.8))}자 내외, 간결한 1문장)로 맞춰 작성해 주세요.`,
-    '- thumbnailPlan: { "copyText": "썸네일 큰 글씨", "subText": "보조 글씨", "visualPrompt": "English thumbnail prompt" }',
+    '- thumbnailPlan: { "copyText": "썸네일 큰 글씨", "subText": "보조 글씨", "visualPrompt": "English thumbnail prompt", "visualPromptKo": "위 visualPrompt와 1:1 대응하는 자연스러운 한국어 썸네일 생성 프롬프트" }',
     '- youtubeMeta: { "title": "유튜브 제목", "description": "설명글", "tags": ["쇼츠", "이야기"], "categoryId": "24" }',
   ].join('\n');
 }
@@ -224,6 +224,11 @@ export class WebAiBrowserService {
   private runner = new EgoBrowserRunner();
   private museCli = new MuseCliService();
   private cancelled = false;
+  private egoProfileId = '';
+
+  setEgoProfileId(profileId?: string): void {
+    this.egoProfileId = (profileId || '').trim();
+  }
 
   cancel(): void {
     this.cancelled = true;
@@ -236,11 +241,19 @@ export class WebAiBrowserService {
     spaceId: number | null | undefined,
     resumeFromUser: boolean,
     body: string,
+    profileId?: string,
   ): string {
+    const baseSpaceTitle = getSpaceTitle(provider);
+    const effectiveProfileId = (profileId ?? this.egoProfileId ?? '').trim();
+    const effectiveSpaceTitle = effectiveProfileId
+      ? `${baseSpaceTitle} (${effectiveProfileId})`
+      : baseSpaceTitle;
     return `
 const SPACE_ID = ${spaceId ?? 'null'};
 const RESUME_FROM_USER = ${resumeFromUser ? 'true' : 'false'};
-const SPACE_TITLE = ${JSON.stringify(getSpaceTitle(provider))};
+const BASE_SPACE_TITLE = ${JSON.stringify(baseSpaceTitle)};
+const SPACE_TITLE = ${JSON.stringify(effectiveSpaceTitle)};
+const REQUESTED_PROFILE_ID = ${JSON.stringify(effectiveProfileId)};
 const HOST_HINTS = ${JSON.stringify(getProviderHostHints(provider))};
 const matchesHost = (u) => {
   const lower = (u || "").toLowerCase();
@@ -261,14 +274,31 @@ const finishKeepPage = async () => {
 };
 
 try {
+  let defaultProfileId = "";
+  if (!REQUESTED_PROFILE_ID) {
+    try {
+      const profRes = typeof listProfiles === "function" ? await listProfiles() : null;
+      const profList = Array.isArray(profRes)
+        ? profRes
+        : (profRes && Array.isArray(profRes.profiles) ? profRes.profiles : []);
+      const def = profList.find((p) => p && p.isDefault);
+      if (def && typeof def.id === "string") defaultProfileId = def.id;
+    } catch {}
+  }
+  const TARGET_PROFILE_ID = REQUESTED_PROFILE_ID || defaultProfileId;
+  const matchesProfile = (s) => !TARGET_PROFILE_ID || !s.profileId || s.profileId === TARGET_PROFILE_ID;
+
   const spaces = await listTaskSpaces();
   const entry =
-    (SPACE_ID !== null ? spaces.find((s) => s.id === SPACE_ID) : undefined) ??
-    spaces.find((s) => s.name === SPACE_TITLE);
+    (SPACE_ID !== null ? spaces.find((s) => s.id === SPACE_ID && matchesProfile(s)) : undefined) ??
+    spaces.find((s) => s.name === SPACE_TITLE && matchesProfile(s)) ??
+    spaces.find((s) => s.name === BASE_SPACE_TITLE && matchesProfile(s));
   if (entry) activeSpaceId = entry.id;
 
   if (!entry) {
-    task = await taskSpace(SPACE_TITLE);
+    task = TARGET_PROFILE_ID
+      ? await taskSpace(SPACE_TITLE, { profileId: TARGET_PROFILE_ID })
+      : await taskSpace(SPACE_TITLE);
   } else if (entry.ownership === "user") {
     task = await claimTaskSpace(entry.id);
   } else if (entry.ownership === "agentDelegatedToUser") {
@@ -479,7 +509,7 @@ const tryClickAny = async (selectorList, label) => {
   return false;
 };
 
-const downloadAssetToPath = async (mediaUrl, outputPath, allowDownloadButtonClick) => {
+const downloadAssetToPath = async (mediaUrl, outputPath, allowDownloadButtonClick, preferCdpCapture = false) => {
   const fs = await import("node:fs/promises");
   const os = await import("node:os");
   const path = await import("node:path");
@@ -657,7 +687,7 @@ const downloadAssetToPath = async (mediaUrl, outputPath, allowDownloadButtonClic
         } catch {}
       }
       // Step 1b: Same-origin tab fetch (inherits browser Google session cookies, bypasses CORS)
-      if (!downloaded) {
+      if (!downloaded && !preferCdpCapture) {
         for (const candidateUrl of urlCandidates) {
           if (!candidateUrl.startsWith("http://") && !candidateUrl.startsWith("https://")) continue;
           let dlPage = null;
@@ -733,10 +763,141 @@ const downloadAssetToPath = async (mediaUrl, outputPath, allowDownloadButtonClic
         }
       }
     }
+
+    // Step 1c: Direct main-page <img> canvas fallback (works for revoked blob: URLs like Gemini & same-origin/CORS-allowed <img>)
+    if (!downloaded) {
+        try {
+          const mainCanvasB64 = await page.evaluate((targetUrl) => {
+            const imgs = [...document.querySelectorAll("img")];
+            const img =
+              imgs.find((el) => (el.getAttribute("src") || el.currentSrc || "") === targetUrl) ||
+              imgs.find((el) => el.currentSrc === targetUrl);
+            if (!img || !img.complete || img.naturalWidth < 100 || img.naturalHeight < 100) return "";
+            const c = document.createElement("canvas");
+            c.width = img.naturalWidth;
+            c.height = img.naturalHeight;
+            const ctx = c.getContext("2d");
+            if (!ctx) return "";
+            ctx.drawImage(img, 0, 0);
+            const dataUrl = c.toDataURL("image/png");
+            const idx = dataUrl.indexOf(",");
+            return idx === -1 ? "" : dataUrl.slice(idx + 1);
+          }, mediaUrl).catch(() => "");
+          if (mainCanvasB64) {
+            await fs.writeFile(outputPath, Buffer.from(mainCanvasB64, "base64"));
+            if (await isValidSavedAsset(outputPath)) {
+              downloaded = true;
+            }
+          }
+        } catch {}
+      }
+      // Step 1d: Direct CDP element screenshot for Gemini (avoids download permission popups & tab disconnects)
+      if (!downloaded && preferCdpCapture) {
+        const captureTargetImg = async (inLightbox) => {
+          await page.evaluate(({ targetUrl, inLightbox }) => {
+            const pool = inLightbox
+              ? [...document.querySelectorAll('[role="dialog"] img, .cdk-overlay-pane img, img')]
+              : [...document.querySelectorAll("model-response img, generated-image img, img")];
+            const vis = pool.filter((el) => {
+              const st = getComputedStyle(el);
+              const r = el.getBoundingClientRect();
+              return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0" && r.width >= 150 && r.height >= 150;
+            });
+            let best = null;
+            if (!inLightbox && targetUrl) {
+              best = vis.find((el) => (el.getAttribute("src") || el.currentSrc || "") === targetUrl) || null;
+            }
+            if (!best) {
+              vis.sort((a, b) => {
+                const ra = a.getBoundingClientRect();
+                const rb = b.getBoundingClientRect();
+                return (rb.width * rb.height) - (ra.width * ra.height);
+              });
+              best = vis[0] || null;
+            }
+            if (best) best.scrollIntoView({ block: "center", inline: "center" });
+          }, { targetUrl: mediaUrl, inLightbox }).catch(() => {});
+          await new Promise((r) => setTimeout(r, 250));
+
+          const clip = await page.evaluate(({ targetUrl, inLightbox }) => {
+            const pool = inLightbox
+              ? [...document.querySelectorAll('[role="dialog"] img, .cdk-overlay-pane img, img')]
+              : [...document.querySelectorAll("model-response img, generated-image img, img")];
+            const vis = pool.filter((el) => {
+              const st = getComputedStyle(el);
+              const r = el.getBoundingClientRect();
+              return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0" && r.width >= 150 && r.height >= 150;
+            });
+            let best = null;
+            if (!inLightbox && targetUrl) {
+              best = vis.find((el) => (el.getAttribute("src") || el.currentSrc || "") === targetUrl) || null;
+            }
+            if (!best) {
+              vis.sort((a, b) => {
+                const ra = a.getBoundingClientRect();
+                const rb = b.getBoundingClientRect();
+                return (rb.width * rb.height) - (ra.width * ra.height);
+              });
+              best = vis[0] || null;
+            }
+            if (!best) return null;
+            const r = best.getBoundingClientRect();
+            const x = Math.max(0, Math.round(r.left));
+            const y = Math.max(0, Math.round(r.top));
+            const width = Math.max(0, Math.min(window.innerWidth - x, Math.round(r.width)));
+            const height = Math.max(0, Math.min(window.innerHeight - y, Math.round(r.height)));
+            return { x, y, width, height };
+          }, { targetUrl: mediaUrl, inLightbox }).catch(() => null);
+          if (!clip || clip.width < 120 || clip.height < 120) return false;
+          for (const scale of [2, 1]) {
+            const shot = await page.cdp("Page.captureScreenshot", {
+              format: "png",
+              clip: { x: clip.x, y: clip.y, width: clip.width, height: clip.height, scale },
+            }).catch(() => null);
+            if (shot && shot.data) {
+              await fs.writeFile(outputPath, Buffer.from(shot.data, "base64"));
+              if (await isValidSavedAsset(outputPath)) {
+                return true;
+              }
+            }
+          }
+          return false;
+        };
+
+        try {
+          const imgSel = await page.evaluate((targetUrl) => {
+            document.querySelectorAll("[data-flowcut-gem-img]").forEach((el) => el.removeAttribute("data-flowcut-gem-img"));
+            const imgs = [...document.querySelectorAll("img")].filter((el) => {
+              const r = el.getBoundingClientRect();
+              return r.width >= 150 && r.height >= 150;
+            });
+            const match =
+              (targetUrl ? imgs.find((el) => (el.getAttribute("src") || el.currentSrc || "") === targetUrl) : null) ||
+              imgs[imgs.length - 1];
+            if (!match) return "";
+            match.scrollIntoView({ block: "center", inline: "center" });
+            match.setAttribute("data-flowcut-gem-img", "1");
+            return '[data-flowcut-gem-img="1"]';
+          }, mediaUrl).catch(() => "");
+
+          if (imgSel) {
+            const opened = await page.click(imgSel, { label: "open Gemini image lightbox", timeout: 4000 }).then(() => true).catch(() => false);
+            if (opened) {
+              await new Promise((r) => setTimeout(r, 900));
+              downloaded = await captureTargetImg(true);
+              await page.keyboard.press("Escape").catch(() => {});
+              await new Promise((r) => setTimeout(r, 300));
+            }
+          }
+          if (!downloaded) {
+            downloaded = await captureTargetImg(false);
+          }
+        } catch {}
+      }
   }
 
   // Step 2: UI download flow (direct button -> card three-dots menu -> click image lightbox -> lightbox download / three-dots menu)
-  if (!downloaded && allowDownloadButtonClick) {
+  if (!downloaded && allowDownloadButtonClick && !preferCdpCapture) {
     try {
       const countOpenMenuItems = async () => {
         return await page.evaluate(() => {
@@ -1096,6 +1257,38 @@ const downloadAssetToPath = async (mediaUrl, outputPath, allowDownloadButtonClic
                 }
               }
             }
+          }
+          if (!downloaded) {
+            try {
+              const lbClip = await page.evaluate(() => {
+                const imgs = [...document.querySelectorAll('[role="dialog"] img, .cdk-overlay-pane img, img')].filter((el) => {
+                  const st = getComputedStyle(el);
+                  const r = el.getBoundingClientRect();
+                  return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0" && r.width >= 150 && r.height >= 150;
+                });
+                imgs.sort((a, b) => {
+                  const ra = a.getBoundingClientRect();
+                  const rb = b.getBoundingClientRect();
+                  return (rb.width * rb.height) - (ra.width * ra.height);
+                });
+                const best = imgs[0];
+                if (!best) return null;
+                const r = best.getBoundingClientRect();
+                return { x: Math.max(0, r.left), y: Math.max(0, r.top), width: r.width, height: r.height };
+              }).catch(() => null);
+              if (lbClip && lbClip.width >= 150 && lbClip.height >= 150) {
+                const shot = await page.cdp("Page.captureScreenshot", {
+                  format: "png",
+                  clip: { x: lbClip.x, y: lbClip.y, width: lbClip.width, height: lbClip.height, scale: 2 },
+                }).catch(() => null);
+                if (shot && shot.data) {
+                  await fs.writeFile(outputPath, Buffer.from(shot.data, "base64"));
+                  if (await isValidSavedAsset(outputPath)) {
+                    downloaded = true;
+                  }
+                }
+              }
+            } catch {}
           }
           await page.keyboard.press("Escape").catch(() => {});
           await new Promise((r) => setTimeout(r, 300));
@@ -2273,7 +2466,7 @@ emitResult({
           : 'model-response, message-content, .model-response-text';
     const stopSelector =
       provider === 'chatgpt'
-        ? 'button[data-testid="stop-button"], button[aria-label*="Stop"]'
+        ? 'button[data-testid="stop-button"], button[aria-label*="Stop"], button[aria-label*="중지"]'
         : provider === 'muse-ai'
           ? 'button[aria-label*="중지"], button[aria-label*="Stop"], button[aria-label*="취소"], button[aria-label*="Cancel"]'
           : 'button[aria-label*="Stop"], button[aria-label*="중지"]';
@@ -2808,68 +3001,7 @@ if (hasSettingsTrigger) {
         await sleep(250);
       }
 
-      // 3) Aspect ratio (9:16 or 16:9): direct radio (video) OR dropdown (image)
-      await ensureSettingsPopoverOpen();
-      const ratioState = await page.evaluate((ratio) => {
-        document.querySelectorAll("[data-flowcut-flow-ratio], [data-flowcut-ratio-trigger]").forEach((el) => {
-          el.removeAttribute("data-flowcut-flow-ratio");
-          el.removeAttribute("data-flowcut-ratio-trigger");
-        });
-        const isVis = (el) => {
-          const st = getComputedStyle(el);
-          const r = el.getBoundingClientRect();
-          return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0" && r.width >= 8 && r.height >= 8;
-        };
-        const ratioRe = new RegExp("(^|\\\\b)" + ratio + "(\\\\b|$)");
-        const radios = [...document.querySelectorAll('button[role="radio"]')].filter(isVis);
-        for (const el of radios) {
-          const txt = ((el.innerText || "") + " " + (el.getAttribute("aria-label") || "")).trim();
-          if (ratioRe.test(txt)) {
-            if (el.getAttribute("aria-checked") === "true") return { kind: "already" };
-            el.setAttribute("data-flowcut-flow-ratio", "1");
-            return { kind: "radio", sel: '[data-flowcut-flow-ratio="1"]' };
-          }
-        }
-        const trig = [...document.querySelectorAll('button[aria-label*="가로세로 비율"], button[aria-label*="Aspect ratio"]')].find(isVis);
-        if (!trig) return { kind: "none" };
-        const trigText = ((trig.innerText || "") + " " + (trig.getAttribute("aria-label") || "")).trim();
-        if (trigText.includes(ratio)) return { kind: "already" };
-        trig.setAttribute("data-flowcut-ratio-trigger", "1");
-        return { kind: "dropdown", sel: '[data-flowcut-ratio-trigger="1"]' };
-      }, ${JSON.stringify(aspectRatio)});
-
-      if (ratioState.kind === "radio" && ratioState.sel) {
-        await page.click(ratioState.sel, { label: "select Flow video aspect ratio", timeout: 3000 });
-        await sleep(250);
-      } else if (ratioState.kind === "dropdown" && ratioState.sel) {
-        await page.click(ratioState.sel, { label: "open Flow aspect ratio menu", timeout: 3000 });
-        await sleep(450);
-        const optSel = await page.evaluate((ratio) => {
-          document.querySelectorAll("[data-flowcut-ratio-opt]").forEach((el) => el.removeAttribute("data-flowcut-ratio-opt"));
-          const re = new RegExp("(^|[^0-9])" + ratio + "([^0-9]|$)");
-          const els = [...document.querySelectorAll('[role="menuitemradio"], [role="option"], [role="menuitem"]')].filter((el) => {
-            const st = getComputedStyle(el);
-            const r = el.getBoundingClientRect();
-            return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0" && r.width >= 8 && r.height >= 8;
-          });
-          for (const el of els) {
-            const txt = (el.innerText || "").trim().replace(/\\s+/g, " ");
-            if (!re.test(txt)) continue;
-            el.setAttribute("data-flowcut-ratio-opt", "1");
-            return '[data-flowcut-ratio-opt="1"]';
-          }
-          return "";
-        }, ${JSON.stringify(aspectRatio)});
-        if (optSel) {
-          await page.click(optSel, { label: "select Flow image aspect ratio", timeout: 3000 });
-          await sleep(400);
-        } else {
-          await page.keyboard.press("Escape").catch(() => {});
-          await sleep(250);
-        }
-      }
-
-      // 4) Model selection (e.g. Nano Banana 2.1 / Omni 1.2 Flash)
+      // 3) Model selection first (so changing model never resets aspect ratio)
       await ensureSettingsPopoverOpen();
       const modelTrigState = await page.evaluate((targetModel) => {
         document.querySelectorAll("[data-flowcut-model-trigger]").forEach((el) => el.removeAttribute("data-flowcut-model-trigger"));
@@ -2912,6 +3044,90 @@ if (hasSettingsTrigger) {
         }, ${JSON.stringify(targetFlowModel)});
         if (modelOptSel) {
           await page.click(modelOptSel, { label: "select Flow model", timeout: 3000 });
+          await sleep(400);
+        } else {
+          await page.keyboard.press("Escape").catch(() => {});
+          await sleep(250);
+        }
+      }
+
+      // 4) Aspect ratio (9:16 or 16:9): direct radio (video) OR dropdown (image)
+      await ensureSettingsPopoverOpen();
+      const ratioState = await page.evaluate((ratio) => {
+        document.querySelectorAll("[data-flowcut-flow-ratio], [data-flowcut-ratio-trigger]").forEach((el) => {
+          el.removeAttribute("data-flowcut-flow-ratio");
+          el.removeAttribute("data-flowcut-ratio-trigger");
+        });
+        const isVis = (el) => {
+          const st = getComputedStyle(el);
+          const r = el.getBoundingClientRect();
+          return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0" && r.width >= 8 && r.height >= 8;
+        };
+        const isPortrait = ratio === "9:16";
+        const ratioRe = new RegExp("(^|[^0-9])" + ratio + "([^0-9]|$)");
+        const orientationRe = isPortrait ? /(?:세로|portrait|vertical|crop_portrait|crop_9_16)/i : /(?:가로|landscape|horizontal|crop_landscape|crop_16_9)/i;
+        const getFullMeta = (el) => {
+          const icons = [...el.querySelectorAll("mat-icon, .google-symbols, .material-icons, .material-symbols-outlined")]
+            .map((m) => (m.textContent || "").trim())
+            .join(" ");
+          return ((el.innerText || "") + " " + (el.getAttribute("aria-label") || "") + " " + icons).trim();
+        };
+        const radios = [...document.querySelectorAll('button[role="radio"]')].filter(isVis);
+        for (const el of radios) {
+          if (el.getAttribute("aria-haspopup")) continue;
+          const txt = getFullMeta(el);
+          if (ratioRe.test(txt) || orientationRe.test(txt)) {
+            if (el.getAttribute("aria-checked") === "true") return { kind: "already" };
+            el.setAttribute("data-flowcut-flow-ratio", "1");
+            return { kind: "radio", sel: '[data-flowcut-flow-ratio="1"]' };
+          }
+        }
+        let trig = [...document.querySelectorAll('button[aria-label*="가로세로 비율"], button[aria-label*="Aspect ratio"], button[aria-haspopup]')].filter(isVis).find((el) => {
+          const t = getFullMeta(el);
+          return /가로세로\\s*비율|aspect\\s*ratio|\\b(?:9:16|16:9)\\b/i.test(t);
+        });
+        if (!trig) {
+          trig = [...document.querySelectorAll("button")].filter(isVis).find((el) => {
+            const t = getFullMeta(el);
+            return /\\b(?:9:16|16:9)\\b/.test(t) && !el.closest('[role="menu"], [role="listbox"]');
+          });
+        }
+        if (!trig) return { kind: "none" };
+        const trigText = getFullMeta(trig);
+        if (ratioRe.test(trigText)) return { kind: "already" };
+        trig.setAttribute("data-flowcut-ratio-trigger", "1");
+        return { kind: "dropdown", sel: '[data-flowcut-ratio-trigger="1"]' };
+      }, ${JSON.stringify(aspectRatio)});
+
+      if (ratioState.kind === "radio" && ratioState.sel) {
+        await page.click(ratioState.sel, { label: "select Flow video aspect ratio", timeout: 3000 });
+        await sleep(250);
+      } else if (ratioState.kind === "dropdown" && ratioState.sel) {
+        await page.click(ratioState.sel, { label: "open Flow aspect ratio menu", timeout: 3000 });
+        await sleep(450);
+        const optSel = await page.evaluate((ratio) => {
+          document.querySelectorAll("[data-flowcut-ratio-opt]").forEach((el) => el.removeAttribute("data-flowcut-ratio-opt"));
+          const isPortrait = ratio === "9:16";
+          const re = new RegExp("(^|[^0-9])" + ratio + "([^0-9]|$)");
+          const orientationRe = isPortrait ? /(?:세로|portrait|vertical|crop_portrait|crop_9_16)/i : /(?:가로|landscape|horizontal|crop_landscape|crop_16_9)/i;
+          const els = [...document.querySelectorAll('[role="menuitemradio"], [role="option"], [role="menuitem"], [role="menu"] button, .cdk-overlay-pane button, .mat-mdc-menu-panel button, [role="listbox"] button')].filter((el) => {
+            const st = getComputedStyle(el);
+            const r = el.getBoundingClientRect();
+            return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0" && r.width >= 8 && r.height >= 8;
+          });
+          for (const el of els) {
+            const icons = [...el.querySelectorAll("mat-icon, .google-symbols, .material-icons, .material-symbols-outlined")]
+              .map((m) => (m.textContent || "").trim())
+              .join(" ");
+            const txt = ((el.innerText || "") + " " + (el.getAttribute("aria-label") || "") + " " + icons).trim().replace(/\\s+/g, " ");
+            if (!re.test(txt) && !orientationRe.test(txt)) continue;
+            el.setAttribute("data-flowcut-ratio-opt", "1");
+            return '[data-flowcut-ratio-opt="1"]';
+          }
+          return "";
+        }, ${JSON.stringify(aspectRatio)});
+        if (optSel) {
+          await page.click(optSel, { label: "select Flow image aspect ratio", timeout: 3000 });
           await sleep(400);
         } else {
           await page.keyboard.press("Escape").catch(() => {});
@@ -3157,12 +3373,60 @@ if (${isFlow ? 'flowAttachItems.length > 0' : 'refFiles.length > 0'}) {
   ${
     !isFlow
       ? `
-  const uploadSelectors = 'input[type="file"]';
-  for (const sel of uploadSelectors.split(",").map((s) => s.trim()).filter(Boolean)) {
+  const countComposerAttachments = () => page.evaluate(() => {
+    const selectors = [
+      'form img',
+      'form [style*="background-image"]',
+      'form [data-testid*="attachment"]',
+      'form button[aria-label*="Remove" i]',
+      'form button[aria-label*="삭제"]',
+      'form button[aria-label*="제거"]',
+      '.file-preview',
+      'rich-textarea ~ * img',
+      '.input-area img',
+      '[data-test-id*="image-preview"]',
+      'button[aria-label*="파일 제거"]',
+      'button[aria-label*="이미지 제거"]',
+    ];
+    return document.querySelectorAll(selectors.join(", ")).length;
+  }).catch(() => 0);
+
+  const beforeAttachCount = await countComposerAttachments();
+  const waitForComposerAttachment = async (timeoutMs = 2500) => {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      if ((await countComposerAttachments()) > beforeAttachCount) return true;
+      await sleep(250);
+    }
+    return false;
+  };
+
+  const taggedInputs = await page.evaluate(() => {
+    document.querySelectorAll("[data-flowcut-file-input]").forEach((el) => el.removeAttribute("data-flowcut-file-input"));
+    const all = [...document.querySelectorAll('input[type="file"]')];
+    const ordered = [
+      ...all.filter((el) => Boolean(el.closest("form"))),
+      ...all.filter((el) => !el.closest("form")),
+    ];
+    return ordered.map((el, idx) => {
+      el.setAttribute("data-flowcut-file-input", String(idx));
+      return '[data-flowcut-file-input="' + idx + '"]';
+    });
+  }).catch(() => []);
+
+  const uploadSelectors = taggedInputs.length > 0 ? taggedInputs : ['input[type="file"]'];
+  for (const sel of uploadSelectors) {
     try {
       await page.setInputFiles(sel, refFiles);
-      uploaded = true;
-      break;
+      if (${provider === 'chatgpt' || provider === 'gemini-web' ? 'true' : 'false'}) {
+        if (await waitForComposerAttachment(2000)) {
+          uploaded = true;
+          break;
+        }
+      } else {
+        uploaded = true;
+        break;
+      }
     } catch {}
   }
   ${
@@ -3180,7 +3444,147 @@ if (${isFlow ? 'flowAttachItems.length > 0' : 'refFiles.length > 0'}) {
     } catch {}
   }
   `
-      : ''
+      : provider === 'gemini-web'
+        ? `
+  if (!uploaded) {
+    try {
+      const triggerSel = await page.evaluate(() => {
+        document.querySelectorAll("[data-flowcut-gem-upload]").forEach((el) => el.removeAttribute("data-flowcut-gem-upload"));
+        const isVis = (el) => {
+          const st = getComputedStyle(el);
+          const r = el.getBoundingClientRect();
+          return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0" && r.width >= 8 && r.height >= 8;
+        };
+        const btn = [...document.querySelectorAll('button, [role="button"]')].filter(isVis).find((el) => {
+          const meta = ((el.getAttribute("aria-label") || "") + " " + (el.getAttribute("mattooltip") || "") + " " + (el.innerText || "")).trim();
+          return /파일 추가|파일 업로드|이미지 업로드|Upload|Add files|Add image|add_photo_alternate/i.test(meta);
+        });
+        if (!btn) return "";
+        btn.setAttribute("data-flowcut-gem-upload", "1");
+        return '[data-flowcut-gem-upload="1"]';
+      });
+      if (triggerSel) {
+        const directChooserPromise = page.waitForFileChooser({ timeout: 2500 }).catch(() => null);
+        await page.click(triggerSel, { label: "open Gemini upload menu", timeout: 3000 });
+        const directChooser = await directChooserPromise;
+        if (directChooser) {
+          await directChooser.setFiles(refFiles);
+          uploaded = true;
+        } else {
+          await sleep(350);
+          try {
+            await page.setInputFiles('input[type="file"]', refFiles);
+            if (await waitForComposerAttachment(1500)) uploaded = true;
+          } catch {}
+          if (!uploaded) {
+            const menuSel = await page.evaluate(() => {
+              document.querySelectorAll("[data-flowcut-gem-upopt]").forEach((el) => el.removeAttribute("data-flowcut-gem-upopt"));
+              const isVis = (el) => {
+                const st = getComputedStyle(el);
+                const r = el.getBoundingClientRect();
+                return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0" && r.width >= 8 && r.height >= 8;
+              };
+              const item = [...document.querySelectorAll('[role="menuitem"], [role="option"], .mat-mdc-menu-panel button, .cdk-overlay-pane button')].filter(isVis).find((el) => {
+                const meta = ((el.innerText || "") + " " + (el.getAttribute("aria-label") || "")).trim();
+                return /파일 업로드|이미지 업로드|컴퓨터에서|Upload file|Upload image|From computer/i.test(meta);
+              });
+              if (!item) return "";
+              item.setAttribute("data-flowcut-gem-upopt", "1");
+              return '[data-flowcut-gem-upopt="1"]';
+            });
+            if (menuSel) {
+              const menuChooserPromise = page.waitForFileChooser({ timeout: 5000 }).catch(() => null);
+              await page.click(menuSel, { label: "click Gemini upload files item", timeout: 3000 });
+              const menuChooser = await menuChooserPromise;
+              if (menuChooser) {
+                await menuChooser.setFiles(refFiles);
+                uploaded = true;
+              }
+            }
+          }
+        }
+      }
+    } catch {}
+  }
+  if (uploaded) {
+    await waitForComposerAttachment(4000);
+    await sleep(1200);
+  }
+  `
+        : provider === 'chatgpt'
+          ? `
+  if (!uploaded) {
+    try {
+      const plusSel = await page.evaluate(() => {
+        document.querySelectorAll("[data-flowcut-gpt-upload]").forEach((el) => el.removeAttribute("data-flowcut-gpt-upload"));
+        const isVis = (el) => {
+          const st = getComputedStyle(el);
+          const r = el.getBoundingClientRect();
+          return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0" && r.width >= 8 && r.height >= 8;
+        };
+        const btn = [...document.querySelectorAll('button, [role="button"]')].filter(isVis).find((el) => {
+          const meta = ((el.id || "") + " " + (el.getAttribute("data-testid") || "") + " " + (el.getAttribute("aria-label") || "")).trim();
+          return /composer-plus-btn|Attach|파일|사진|Add photos|Add files/i.test(meta);
+        });
+        if (!btn) return "";
+        btn.setAttribute("data-flowcut-gpt-upload", "1");
+        return '[data-flowcut-gpt-upload="1"]';
+      });
+      if (plusSel) {
+        const chooserPromise = page.waitForFileChooser({ timeout: 2000 }).catch(() => null);
+        await page.click(plusSel, { label: "open ChatGPT attach menu", timeout: 3000 });
+        const chooser = await chooserPromise;
+        if (chooser) {
+          await chooser.setFiles(refFiles);
+          uploaded = true;
+        } else {
+          await sleep(450);
+          const menuSel = await page.evaluate(() => {
+            document.querySelectorAll("[data-flowcut-gpt-upopt]").forEach((el) => el.removeAttribute("data-flowcut-gpt-upopt"));
+            const isVis = (el) => {
+              const st = getComputedStyle(el);
+              const r = el.getBoundingClientRect();
+              return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0" && r.width >= 8 && r.height >= 8;
+            };
+            const item = [...document.querySelectorAll('[role="menuitem"], [role="menuitemradio"], [role="option"], [role="menu"] button, [data-radix-popper-content-wrapper] button, [data-radix-popper-content-wrapper] [role="menuitem"]')].filter(isVis).find((el) => {
+              const meta = ((el.innerText || "") + " " + (el.getAttribute("aria-label") || "")).trim();
+              return /사진 및 파일 추가|파일 추가|이미지|Add photos|Add files|Upload/i.test(meta);
+            });
+            if (!item) return "";
+            item.setAttribute("data-flowcut-gpt-upopt", "1");
+            return '[data-flowcut-gpt-upopt="1"]';
+          });
+          if (menuSel) {
+            const menuChooserPromise = page.waitForFileChooser({ timeout: 5000 }).catch(() => null);
+            await page.click(menuSel, { label: "click ChatGPT add photos and files", timeout: 3000 });
+            const menuChooser = await menuChooserPromise;
+            if (menuChooser) {
+              await menuChooser.setFiles(refFiles);
+              uploaded = true;
+            }
+          }
+          if (!uploaded) {
+            try {
+              await page.setInputFiles('form input[type="file"]', refFiles);
+              if (await waitForComposerAttachment(1500)) uploaded = true;
+            } catch {}
+          }
+        }
+      }
+    } catch {}
+  }
+  if (uploaded) {
+    await waitForComposerAttachment(5000);
+    for (let w = 0; w < 16; w++) {
+      await sleep(500);
+      const stillUploading = await page.evaluate(() =>
+        Boolean(document.querySelector('form [role="progressbar"], form [aria-busy="true"]'))
+      ).catch(() => false);
+      if (!stillUploading && w >= 2) break;
+    }
+  }
+  `
+          : ''
   }
   `
       : `
@@ -3421,14 +3825,40 @@ const collectMediaNodes = ({ prevMsgIds = [], cutoffIndex = -1, forBaseline = fa
       return collected;
     }
 
-    const scopeRoot = chatLogRoot || document;
-    const nodes = (isFlowProvider || isMuseProvider) && isVideo
-      ? [...scopeRoot.querySelectorAll("video, video source, img")]
-      : [...scopeRoot.querySelectorAll(isVideo ? "video, video source" : "img")];
+    const isChatGptProvider = ${provider === 'chatgpt' ? 'true' : 'false'};
+    const isGeminiProvider = ${provider === 'gemini-web' ? 'true' : 'false'};
+    let scopeRoot = chatLogRoot || document;
+    if (isChatGptProvider) {
+      const assistantMsgs = [...document.querySelectorAll('[data-message-author-role="assistant"]')];
+      if (assistantMsgs.length > 0) {
+        scopeRoot = null;
+      }
+    } else if (isGeminiProvider) {
+      const modelResponses = [...document.querySelectorAll('model-response, message-content, generated-image, .model-response-text')];
+      if (modelResponses.length > 0) {
+        scopeRoot = null;
+      }
+    }
+    const nodes = isChatGptProvider && scopeRoot === null
+      ? [...document.querySelectorAll('[data-message-author-role="assistant"] img')]
+      : isGeminiProvider && scopeRoot === null
+        ? [...document.querySelectorAll('model-response img, message-content img, generated-image img, .model-response-text img')]
+        : (isFlowProvider || isMuseProvider) && isVideo
+          ? [...(scopeRoot || document).querySelectorAll("video, video source, img")]
+          : [...(scopeRoot || document).querySelectorAll(isVideo ? "video, video source" : "img")];
     return nodes
       .map((el) => {
         if (isMuseProvider && chatLogRoot && !chatLogRoot.contains(el)) {
           return null;
+        }
+        if ((isChatGptProvider || isGeminiProvider) && el.tagName === "IMG") {
+          if (el.closest('nav, header, aside, form, [data-testid="profile-button"], [data-message-author-role="user"], user-query, .query-content')) {
+            return null;
+          }
+          const alt = (el.getAttribute("alt") || "").trim();
+          if (/profile|avatar|프로필|아바타/i.test(alt)) {
+            return null;
+          }
         }
         if (isMuseProvider && !forBaseline && isVideo && el.tagName === "IMG" && !isMuseVideoTile(el)) {
           return null;
@@ -3445,7 +3875,7 @@ const collectMediaNodes = ({ prevMsgIds = [], cutoffIndex = -1, forBaseline = fa
         const src = el.getAttribute("src") || el.currentSrc || "";
         const w = el.naturalWidth || el.videoWidth || el.clientWidth || 0;
         const h = el.naturalHeight || el.videoHeight || el.clientHeight || 0;
-        const ready = forBaseline ? true : (el.tagName !== "IMG" || el.complete !== false);
+        const ready = forBaseline ? true : (el.tagName !== "IMG" || (el.complete === true && el.naturalWidth > 0));
         return { src, w, h, ready };
       })
       .filter((x) => {
@@ -3603,6 +4033,51 @@ while (Date.now() - startTime < timeoutMs) {
 
   const added = currentMedia.filter((m) => !beforeMediaSnapshot.includes(m.src));
   if (added.length > 0) {
+    if (${provider === 'chatgpt' || provider === 'gemini-web' ? 'true' : 'false'}) {
+      const stillGenerating = await page
+        .evaluate(({ stopSel, isChatGpt }) => {
+          if (document.querySelector(stopSel)) return true;
+          if (isChatGpt) {
+            const turns = [...document.querySelectorAll('[data-message-author-role="assistant"]')];
+            const last = turns[turns.length - 1];
+            if (last) {
+              if (last.querySelector('[aria-busy="true"], [role="progressbar"]')) return true;
+              const txt = (last.innerText || "").trim();
+              if (/이미지\\s*생성\\s*중|Creating\\s+image|Generating\\s+image/i.test(txt)) return true;
+            }
+          }
+          return false;
+        }, { stopSel: ${JSON.stringify(stopSelector)}, isChatGpt: ${provider === 'chatgpt' ? 'true' : 'false'} })
+        .catch(() => false);
+      if (stillGenerating) {
+        continue;
+      }
+      await sleep(1500);
+      const stillGeneratingAfterSettle = await page
+        .evaluate(({ stopSel, isChatGpt }) => {
+          if (document.querySelector(stopSel)) return true;
+          if (isChatGpt) {
+            const turns = [...document.querySelectorAll('[data-message-author-role="assistant"]')];
+            const last = turns[turns.length - 1];
+            if (last && /이미지\\s*생성\\s*중|Creating\\s+image|Generating\\s+image/i.test((last.innerText || "").trim())) {
+              return true;
+            }
+          }
+          return false;
+        }, { stopSel: ${JSON.stringify(stopSelector)}, isChatGpt: ${provider === 'chatgpt' ? 'true' : 'false'} })
+        .catch(() => false);
+      if (stillGeneratingAfterSettle) {
+        continue;
+      }
+      const refreshedMedia = await collectMediaNodes({
+        prevMsgIds: beforeMuseState.msgIds,
+        cutoffIndex: submittedMuseCutoffIndex,
+      });
+      const refreshedAdded = refreshedMedia.filter((m) => !beforeMediaSnapshot.includes(m.src));
+      newMediaUrl = (refreshedAdded.length > 0 ? refreshedAdded[refreshedAdded.length - 1] : added[added.length - 1]).src;
+      break;
+    }
+
     newMediaUrl = added[added.length - 1].src;
     await sleep(1500);
     if (!${isFlow ? 'true' : 'false'}) {
@@ -3623,15 +4098,13 @@ while (Date.now() - startTime < timeoutMs) {
         if (!stillBusy) break;
         await sleep(600);
       }
-      if (${isMuse ? 'true' : 'false'}) {
-        const refreshedMedia = await collectMediaNodes({
-          prevMsgIds: beforeMuseState.msgIds,
-          cutoffIndex: submittedMuseCutoffIndex,
-        });
-        const refreshedAdded = refreshedMedia.filter((m) => !beforeMediaSnapshot.includes(m.src));
-        if (refreshedAdded.length > 0) {
-          newMediaUrl = refreshedAdded[refreshedAdded.length - 1].src;
-        }
+      const refreshedMedia = await collectMediaNodes({
+        prevMsgIds: beforeMuseState.msgIds,
+        cutoffIndex: submittedMuseCutoffIndex,
+      });
+      const refreshedAdded = refreshedMedia.filter((m) => !beforeMediaSnapshot.includes(m.src));
+      if (refreshedAdded.length > 0) {
+        newMediaUrl = refreshedAdded[refreshedAdded.length - 1].src;
       }
     }
     break;
@@ -3792,7 +4265,12 @@ if (${isFlow && mode === 'video' ? 'true' : 'false'}) {
     await sleep(300);
   }
 } else {
-  ok = await downloadAssetToPath(newMediaUrl, outputPath, ${isFlow || provider === 'gemini-web' ? 'true' : 'false'});
+  ok = await downloadAssetToPath(
+    newMediaUrl,
+    outputPath,
+    ${isFlow || provider === 'gemini-web' || provider === 'chatgpt' ? 'true' : 'false'},
+    ${provider === 'gemini-web' && mode === 'image' ? 'true' : 'false'},
+  );
 }
 
 if (!ok) {
@@ -4146,7 +4624,7 @@ if (${provider === 'google-flow' && mode === 'video' ? 'true' : 'false'}) {
   ok = await downloadAssetToPath(modalVideoSrc, ${JSON.stringify(outputPath)}, false);
   await page.keyboard.press("Escape").catch(() => {});
 } else {
-  const pickResult = await page.evaluate(({ isVideo, isFlow, isMuse }) => {
+  const pickResult = await page.evaluate(({ isVideo, isFlow, isMuse, isChatGpt, isGemini }) => {
     const chatLogRoot = isMuse ? document.querySelector('[role="log"]') : null;
     const scopeRoot = isMuse
       ? (chatLogRoot ? null : document)
@@ -4155,14 +4633,25 @@ if (${provider === 'google-flow' && mode === 'video' ? 'true' : 'false'}) {
       ? [...chatLogRoot.querySelectorAll('[data-message-item="true"][data-message-role="assistant"]')].flatMap((item) =>
           [...item.querySelectorAll(isVideo ? "video, video source" : "img")]
         )
-      : [...(scopeRoot || document).querySelectorAll(isVideo ? "video, video source" : "img")];
+      : isChatGpt
+        ? [...document.querySelectorAll('[data-message-author-role="assistant"] img')]
+        : isGemini
+          ? [...document.querySelectorAll('model-response img, message-content img, generated-image img, .model-response-text img')]
+          : [...(scopeRoot || document).querySelectorAll(isVideo ? "video, video source" : "img")];
     const candidates = nodes
       .map((el) => {
         if (isMuse && chatLogRoot && !chatLogRoot.contains(el)) return null;
+        if ((isChatGpt || isGemini) && el.tagName === "IMG") {
+          if (el.closest('nav, header, aside, form, [data-testid="profile-button"], [data-message-author-role="user"], user-query, .query-content')) {
+            return null;
+          }
+          const alt = (el.getAttribute("alt") || "").trim();
+          if (/profile|avatar|프로필|아바타/i.test(alt)) return null;
+        }
         const src = el.getAttribute("src") || el.currentSrc || "";
         const w = el.naturalWidth || el.videoWidth || el.clientWidth || 0;
         const h = el.naturalHeight || el.videoHeight || el.clientHeight || 0;
-        const ready = isVideo || el.tagName !== "IMG" || el.complete !== false;
+        const ready = isVideo || el.tagName !== "IMG" || (el.complete === true && el.naturalWidth > 0);
         return { src, w, h, ready };
       })
       .filter((x) => {
@@ -4183,7 +4672,7 @@ if (${provider === 'google-flow' && mode === 'video' ? 'true' : 'false'}) {
       return pool[0];
     }
     return candidates[candidates.length - 1];
-  }, { isVideo: ${mode === 'video' ? 'true' : 'false'}, isFlow: ${provider === 'google-flow' ? 'true' : 'false'}, isMuse: ${provider === 'muse-ai' ? 'true' : 'false'} });
+  }, { isVideo: ${mode === 'video' ? 'true' : 'false'}, isFlow: ${provider === 'google-flow' ? 'true' : 'false'}, isMuse: ${provider === 'muse-ai' ? 'true' : 'false'}, isChatGpt: ${provider === 'chatgpt' ? 'true' : 'false'}, isGemini: ${provider === 'gemini-web' ? 'true' : 'false'} });
 
   if (!pickResult) {
     await finishKeepPage();
@@ -4196,9 +4685,14 @@ if (${provider === 'google-flow' && mode === 'video' ? 'true' : 'false'}) {
   }
 
   const allowEditImageDl =
-    ${provider === 'gemini-web' && mode === 'image' ? 'true' : 'false'} ||
+    ${provider === 'gemini-web' || provider === 'chatgpt' ? 'true' : 'false'} ||
     (${isFlow && mode === 'image' ? 'true' : 'false'} && await page.evaluate(() => location.href.includes("/edit/")).catch(() => false));
-  ok = await downloadAssetToPath(pickResult.src, ${JSON.stringify(outputPath)}, allowEditImageDl);
+  ok = await downloadAssetToPath(
+    pickResult.src,
+    ${JSON.stringify(outputPath)},
+    allowEditImageDl,
+    ${provider === 'gemini-web' && mode === 'image' ? 'true' : 'false'},
+  );
 }
 if (!ok) {
   await finishKeepPage();

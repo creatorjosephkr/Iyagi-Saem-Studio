@@ -17,6 +17,8 @@ import {
   ZoomIn,
   ZoomOut,
   FolderOpen,
+  Languages,
+  Loader2,
 } from 'lucide-react';
 import {
   DEFAULT_THUMBNAIL_COLOR_GRADING,
@@ -33,7 +35,7 @@ import {
   parseRgbaColor,
 } from '../../shared/timelineUtils';
 import type {
-  ImageGenerationProvider,
+  ThumbnailGenerationProvider,
   ThumbnailScaleProgression,
   ThumbnailStrokeStyle,
   ThumbnailTextLayer,
@@ -42,6 +44,7 @@ import type {
 import { useAppStore } from '../store/useAppStore';
 import { toMediaUrl } from '../utils/mediaUrl';
 import { FontSelector, ensureFreeFontsLoaded } from './FontSelector';
+import { EgoProfileSelector } from './EgoProfileSelector';
 
 const THUMBNAIL_BG_DEFAULT_STORAGE_KEY = 'iyagi:thumbnailBgDefault';
 const THUMBNAIL_SAVE_DIR_STORAGE_KEY = 'iyagi:thumbnailSaveDir';
@@ -122,14 +125,21 @@ export const ThumbnailView: React.FC = () => {
   } = useAppStore();
 
   const [showSafeZone, setShowSafeZone] = useState(true);
+  const [modeTab, setModeTab] = useState<'ai' | 'manual'>('ai');
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageContainerRef = useRef<HTMLDivElement | null>(null);
   const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
+  const [aiPromptKo, setAiPromptKo] = useState(project?.plan.thumbnailPlan.visualPromptKo || '');
   const [aiPrompt, setAiPrompt] = useState(project?.plan.thumbnailPlan.visualPrompt || '');
+  const [isPromptKoDirty, setIsPromptKoDirty] = useState(false);
+  const [translatingPrompt, setTranslatingPrompt] = useState(false);
   const [generatingBg, setGeneratingBg] = useState(false);
-  const [bgProvider, setBgProvider] = useState<ImageGenerationProvider>(
+  const [bgProvider, setBgProvider] = useState<ThumbnailGenerationProvider>(
     settings?.imageProvider ?? 'browser-flow',
+  );
+  const [aiAspectRatio, setAiAspectRatio] = useState<'9:16' | '16:9'>(
+    project?.format === 'shorts' ? '9:16' : '16:9',
   );
   const [pausedMsg, setPausedMsg] = useState<string | null>(null);
   const [previewThumbDataUrl, setPreviewThumbDataUrl] = useState<string>('');
@@ -146,11 +156,18 @@ export const ThumbnailView: React.FC = () => {
   const width = spec.thumbnailWidth;
   const height = spec.thumbnailHeight;
 
+  const syncedProjectIdRef = useRef<string | null>(project?.id ?? null);
+
   useEffect(() => {
-    if (project?.plan.thumbnailPlan.visualPrompt && !aiPrompt) {
-      setAiPrompt(project.plan.thumbnailPlan.visualPrompt);
+    if (!project) return;
+    if (syncedProjectIdRef.current !== project.id) {
+      syncedProjectIdRef.current = project.id;
+      setAiPrompt(project.plan.thumbnailPlan.visualPrompt || '');
+      setAiPromptKo(project.plan.thumbnailPlan.visualPromptKo || '');
+      setAiAspectRatio(project.format === 'shorts' ? '9:16' : '16:9');
+      setIsPromptKoDirty(false);
     }
-  }, [project?.plan.thumbnailPlan.visualPrompt, aiPrompt]);
+  }, [project]);
 
   useEffect(() => {
     if (!thumb) return;
@@ -192,6 +209,7 @@ export const ThumbnailView: React.FC = () => {
     ctx.fillStyle = vig;
     ctx.fillRect(0, 0, width, height);
 
+    if (thumb.showTextLayers !== false) {
     for (const layer of thumb.layers) {
       ctx.save();
       const lines = layer.text.split(/\r?\n/);
@@ -378,6 +396,7 @@ export const ThumbnailView: React.FC = () => {
       }
       ctx.restore();
     }
+    }
 
     setPreviewThumbDataUrl(canvas.toDataURL('image/jpeg', 0.82));
   };
@@ -483,10 +502,57 @@ export const ThumbnailView: React.FC = () => {
     );
   };
 
+  const handleTranslateThumbnailPrompt = async (): Promise<string | null> => {
+    const trimmed = aiPromptKo.trim();
+    if (!trimmed) {
+      setToast('먼저 번역할 한글 프롬프트를 입력해주세요.');
+      return null;
+    }
+    setTranslatingPrompt(true);
+    try {
+      const res = await window.flowcut.translatePrompt({
+        koreanText: trimmed,
+        kind: 'thumbnail',
+        format: project.format,
+      });
+      setAiPrompt(res.englishPrompt);
+      setIsPromptKoDirty(false);
+      updateProject((p) => ({
+        ...p,
+        plan: {
+          ...p.plan,
+          thumbnailPlan: {
+            ...p.plan.thumbnailPlan,
+            visualPromptKo: trimmed,
+            visualPrompt: res.englishPrompt,
+          },
+        },
+      }));
+      setToast('한글 프롬프트를 영문 프롬프트로 번역해 반영했습니다.');
+      return res.englishPrompt;
+    } catch (err) {
+      setToast(`영문 번역 실패: ${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    } finally {
+      setTranslatingPrompt(false);
+    }
+  };
+
   const handleGenerateAiBg = async (resumeFromUser = false) => {
     if (bgProvider === 'gemini-api') {
       if (!settings?.hasGeminiApiKey) {
         setToast('유료 Google API 키를 입력하거나 Google Flow를 선택해주세요.');
+        setSettingsOpen(true);
+        return;
+      }
+    } else if (bgProvider === 'cli-muse') {
+      if (!diagnostics?.museCli?.found) {
+        setToast('Muse CLI가 설치되어 있지 않습니다. 환경 설정에서 설치해주세요.');
+        setSettingsOpen(true);
+        return;
+      }
+      if (!diagnostics?.museCli?.hasCookies) {
+        setToast('Muse CLI 로그인 쿠키가 필요합니다. 환경 설정에서 쿠키를 연동해주세요.');
         setSettingsOpen(true);
         return;
       }
@@ -495,20 +561,42 @@ export const ThumbnailView: React.FC = () => {
       return;
     }
 
+    let effectivePrompt = aiPrompt.trim();
+    if (aiPromptKo.trim() && (isPromptKoDirty || !effectivePrompt)) {
+      const translated = await handleTranslateThumbnailPrompt();
+      if (!translated) {
+        return;
+      }
+      effectivePrompt = translated.trim();
+    }
+
+    const basePrompt = (effectivePrompt || aiPromptKo.trim() || project.plan.topic || project.name).trim();
+
     setGeneratingBg(true);
     setPausedMsg(null);
     try {
       const res = await window.flowcut.generateThumbnailBgUnified({
         project,
-        prompt: aiPrompt || project.plan.topic || project.name,
+        prompt: basePrompt,
         provider: bgProvider,
+        aspectRatio: aiAspectRatio,
+        referenceImagePath: thumb.baseImagePath,
+        includeText: true,
+        egoProfileId: settings?.egoBrowserProfileId,
         resumeFromUser,
       });
       if (
         (typeof res.taskSpaceId === 'number' || res.museChatUrl || res.museCliThreadId) &&
         bgProvider !== 'gemini-api'
       ) {
-        const webP: WebAiProvider = bgProvider === 'browser-muse' ? 'muse-ai' : 'google-flow';
+        const webP: WebAiProvider =
+          bgProvider === 'browser-muse'
+            ? 'muse-ai'
+            : bgProvider === 'browser-gemini'
+              ? 'gemini-web'
+              : bgProvider === 'browser-chatgpt'
+                ? 'chatgpt'
+                : 'google-flow';
         const ts = res.taskSpaceId;
         const nextMuseUrl = res.museChatUrl;
         const nextCliThread = res.museCliThreadId;
@@ -530,14 +618,14 @@ export const ThumbnailView: React.FC = () => {
         const savedPath = res.filePath;
         updateProject((p) => ({
           ...p,
-          thumbnail: { ...p.thumbnail, baseImagePath: savedPath },
+          thumbnail: { ...p.thumbnail, baseImagePath: savedPath, showTextLayers: false },
         }));
-        setToast('썸네일 배경 이미지가 생성되었습니다!');
+        setToast('AI 썸네일이 생성되었습니다! (중복 방지를 위해 문구 오버레이가 꺼졌습니다)');
       } else {
-        setToast(`배경 생성 실패: ${res.message}`);
+        setToast(`썸네일 생성 실패: ${res.message}`);
       }
     } catch (err) {
-      setToast(`배경 생성 실패: ${err instanceof Error ? err.message : String(err)}`);
+      setToast(`썸네일 생성 실패: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setGeneratingBg(false);
     }
@@ -545,10 +633,17 @@ export const ThumbnailView: React.FC = () => {
 
   const handleGrabBrowserBg = async () => {
     if (bgProvider === 'gemini-api' || bgProvider === 'cli-muse') {
-      setToast('Google Flow 또는 Muse AI(Ego 브라우저)를 선택한 뒤 눌러주세요.');
+      setToast('웹 브라우저 기반 AI 서비스를 선택한 뒤 눌러주세요.');
       return;
     }
-    const webP: WebAiProvider = bgProvider === 'browser-muse' ? 'muse-ai' : 'google-flow';
+    const webP: WebAiProvider =
+      bgProvider === 'browser-muse'
+        ? 'muse-ai'
+        : bgProvider === 'browser-gemini'
+          ? 'gemini-web'
+          : bgProvider === 'browser-chatgpt'
+            ? 'chatgpt'
+            : 'google-flow';
     setGeneratingBg(true);
     try {
       const res = await window.flowcut.grabLatestWebAiMedia({
@@ -849,9 +944,39 @@ export const ThumbnailView: React.FC = () => {
 
       {/* Right Controls */}
       <div className="col-span-12 lg:col-span-5 space-y-4">
-        {/* Background Sources */}
+        {/* Mode Tabs */}
+        <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-zinc-900 border border-zinc-800">
+          <button
+            type="button"
+            onClick={() => setModeTab('ai')}
+            className={`py-2 px-3 rounded-lg text-sm font-bold flex items-center justify-center gap-1.5 cursor-pointer transition ${
+              modeTab === 'ai'
+                ? 'bg-indigo-600 text-white shadow'
+                : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/60'
+            }`}
+          >
+            <Wand2 className="w-4 h-4" />
+            AI로 생성하기
+          </button>
+          <button
+            type="button"
+            onClick={() => setModeTab('manual')}
+            className={`py-2 px-3 rounded-lg text-sm font-bold flex items-center justify-center gap-1.5 cursor-pointer transition ${
+              modeTab === 'manual'
+                ? 'bg-indigo-600 text-white shadow'
+                : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/60'
+            }`}
+          >
+            <ImageIcon className="w-4 h-4" />
+            직접 만들기
+          </button>
+        </div>
+
+        {/* Background / Reference Sources */}
         <div className="p-4 rounded-2xl bg-zinc-900/80 border border-zinc-800 space-y-3">
-          <div className="text-sm font-bold text-white">배경 이미지 선택 / 생성</div>
+          <div className="text-sm font-bold text-white">
+            {modeTab === 'ai' ? '레퍼런스 이미지 선택 (선택)' : '배경 이미지 선택'}
+          </div>
           <div className="flex gap-2">
             <button
               onClick={() => void handleCaptureFrame()}
@@ -882,7 +1007,11 @@ export const ThumbnailView: React.FC = () => {
                         thumbnail: { ...p.thumbnail, baseImagePath: sc.imagePath },
                       }))
                     }
-                    className="w-16 h-16 rounded-lg overflow-hidden border border-zinc-700 hover:border-indigo-400 shrink-0 cursor-pointer"
+                    className={`w-16 h-16 rounded-lg overflow-hidden border shrink-0 cursor-pointer ${
+                      thumb.baseImagePath === sc.imagePath
+                        ? 'border-indigo-400 ring-2 ring-indigo-400/60'
+                        : 'border-zinc-700 hover:border-indigo-400'
+                    }`}
                   >
                     <img src={toMediaUrl(sc.imagePath)} alt={sc.title} className="w-full h-full object-cover" />
                   </button>
@@ -891,27 +1020,129 @@ export const ThumbnailView: React.FC = () => {
             </div>
           )}
 
+          {modeTab === 'ai' && (
           <div className="pt-2 border-t border-zinc-800 space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-zinc-300">AI 배경 생성 서비스</span>
+              <span className="text-xs font-semibold text-zinc-300">AI 썸네일 생성 서비스</span>
               <select
                 value={bgProvider}
-                onChange={(e) => setBgProvider(e.target.value as ImageGenerationProvider)}
+                onChange={(e) => setBgProvider(e.target.value as ThumbnailGenerationProvider)}
                 className="px-2.5 py-1 rounded-lg bg-zinc-950 border border-zinc-700 text-xs text-white"
               >
                 <option value="browser-flow">Google Flow (무료/유료)</option>
+                <option value="browser-gemini">Gemini 웹 (무료 Google 계정)</option>
+                <option value="browser-chatgpt">ChatGPT 웹 (무료 OpenAI 계정)</option>
                 <option value="browser-muse">Muse AI (Ego 브라우저)</option>
                 <option value="cli-muse">Muse CLI (고속·브라우저 없음)</option>
                 <option value="gemini-api">Google API (유료)</option>
               </select>
             </div>
-            <textarea
-              rows={2}
-              value={aiPrompt}
-              onChange={(e) => setAiPrompt(e.target.value)}
-              placeholder="AI로 생성할 썸네일 배경 설명 (영문 권장)..."
-              className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-sm text-white"
-            />
+            {bgProvider !== 'gemini-api' && bgProvider !== 'cli-muse' && (
+              <EgoProfileSelector
+                layout="row"
+                label="Ego 브라우저 프로필"
+                disabled={generatingBg}
+              />
+            )}
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-zinc-300">화면 비율</span>
+              <div className="flex items-center gap-1.5">
+                {(
+                  [
+                    { value: '9:16', label: '9:16 세로 (쇼츠)' },
+                    { value: '16:9', label: '16:9 가로 (롱폼)' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => setAiAspectRatio(opt.value)}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold border cursor-pointer transition ${
+                      aiAspectRatio === opt.value
+                        ? 'bg-indigo-600 border-indigo-400 text-white'
+                        : 'bg-zinc-950 border-zinc-700 text-zinc-300 hover:border-zinc-500'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs text-zinc-400">썸네일 프롬프트 (한글)</label>
+                <button
+                  type="button"
+                  disabled={translatingPrompt || generatingBg || !aiPromptKo.trim()}
+                  onClick={() => void handleTranslateThumbnailPrompt()}
+                  className={`flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium cursor-pointer disabled:opacity-40 transition ${
+                    isPromptKoDirty
+                      ? 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                      : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200'
+                  }`}
+                >
+                  {translatingPrompt ? (
+                    <>
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                      번역 중...
+                    </>
+                  ) : (
+                    <>
+                      <Languages className="w-3 h-3" />
+                      {isPromptKoDirty ? '완료 · 영문 번역' : '영문 번역'}
+                    </>
+                  )}
+                </button>
+              </div>
+              <textarea
+                rows={2}
+                value={aiPromptKo}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setAiPromptKo(val);
+                  setAiPrompt('');
+                  setIsPromptKoDirty(true);
+                  updateProject((p) => ({
+                    ...p,
+                    plan: {
+                      ...p.plan,
+                      thumbnailPlan: {
+                        ...p.plan.thumbnailPlan,
+                        visualPromptKo: val,
+                        visualPrompt: '',
+                      },
+                    },
+                  }));
+                }}
+                placeholder="한글로 썸네일 설명을 입력한 뒤 [완료 · 영문 번역] 버튼을 누르면 아래 영문 프롬프트에 반영됩니다..."
+                className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-xs text-white"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="block text-xs text-zinc-400">썸네일 프롬프트 (영문)</label>
+              <textarea
+                rows={2}
+                value={aiPrompt}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setAiPrompt(val);
+                  updateProject((p) => ({
+                    ...p,
+                    plan: {
+                      ...p.plan,
+                      thumbnailPlan: { ...p.plan.thumbnailPlan, visualPrompt: val },
+                    },
+                  }));
+                }}
+                placeholder="AI로 생성할 썸네일 영문 프롬프트 (문구·배경·분위기 포함)..."
+                className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-xs text-white"
+              />
+            </div>
+            {thumb.baseImagePath && (
+              <div className="text-[11px] text-emerald-300">
+                ✓ 현재 선택된 이미지를 레퍼런스로 전달하여 텍스트 포함 전체 썸네일을 생성합니다.
+              </div>
+            )}
             {pausedMsg && (
               <div className="p-2.5 rounded-lg bg-amber-500/15 border border-amber-500/40 text-xs text-amber-200 space-y-2">
                 <div>{pausedMsg}</div>
@@ -936,10 +1167,10 @@ export const ThumbnailView: React.FC = () => {
               >
                 <span className="relative z-10 flex items-center justify-center gap-1.5">
                   <Wand2 className={`w-4 h-4 ${generatingBg ? 'animate-pulse' : ''}`} />
-                  {generatingBg ? 'AI 배경 생성 중...' : 'AI 배경 생성'}
+                  {generatingBg ? 'AI로 생성 중...' : 'AI로 생성하기'}
                 </span>
               </button>
-              {bgProvider !== 'gemini-api' && (
+              {bgProvider !== 'gemini-api' && bgProvider !== 'cli-muse' && (
                 <button
                   type="button"
                   disabled={generatingBg}
@@ -952,8 +1183,11 @@ export const ThumbnailView: React.FC = () => {
               )}
             </div>
           </div>
+          )}
         </div>
 
+        {modeTab === 'manual' && (
+        <>
         {/* Color Grading */}
         <div className="p-4 rounded-2xl bg-zinc-900/80 border border-zinc-800 space-y-2.5">
           <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -1061,49 +1295,80 @@ export const ThumbnailView: React.FC = () => {
 
         {/* Text Layers */}
         <div className="p-4 rounded-2xl bg-zinc-900/80 border border-zinc-800 space-y-3">
-          <div className="flex items-center justify-between">
-            <span className="text-sm font-bold text-white">썸네일 카피 텍스트</span>
-            <button
-              onClick={() => {
-                const newId = uuidv4();
-                updateProject((p) => ({
-                  ...p,
-                  thumbnail: {
-                    ...p.thumbnail,
-                    layers: [
-                      ...p.thumbnail.layers,
-                      {
-                        id: newId,
-                        text: '새 문구',
-                        xPercent: 50,
-                        yPercent: 60,
-                        fontSize: 82,
-                        color: '#FFFFFF',
-                        strokeColor: '#000000',
-                        strokeWidth: 14,
-                        strokeStyle: 'solid',
-                        bgColor: 'transparent',
-                        bgOpacity: 80,
-                        bgRadius: 16,
-                        fontFamily: DEFAULT_THUMBNAIL_FONT_FAMILY,
-                        rotation: 0,
-                        italicDeg: 0,
-                        scaleProgression: 'none',
-                        scaleStepPercent: 35,
-                        align: 'center',
-                        bold: true,
-                      },
-                    ],
-                  },
-                }));
-                setSelectedLayerId(newId);
-              }}
-              className="flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-xs text-white cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" /> 문구 추가
-            </button>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="text-sm font-bold text-white">썸네일 문구 설정</span>
+              <button
+                type="button"
+                onClick={() =>
+                  updateProject((p) => ({
+                    ...p,
+                    thumbnail: {
+                      ...p.thumbnail,
+                      showTextLayers: p.thumbnail.showTextLayers === false,
+                    },
+                  }))
+                }
+                className={`px-2 py-0.5 rounded-full text-xs font-semibold border cursor-pointer transition ${
+                  thumb.showTextLayers !== false
+                    ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
+                    : 'bg-zinc-800 border-zinc-700 text-zinc-400 hover:text-zinc-200'
+                }`}
+                title="썸네일 위 문구 오버레이 표시 켜기/끄기"
+              >
+                {thumb.showTextLayers !== false ? '켜짐' : '꺼짐'}
+              </button>
+            </div>
+            {thumb.showTextLayers !== false && (
+              <button
+                onClick={() => {
+                  const newId = uuidv4();
+                  updateProject((p) => ({
+                    ...p,
+                    thumbnail: {
+                      ...p.thumbnail,
+                      layers: [
+                        ...p.thumbnail.layers,
+                        {
+                          id: newId,
+                          text: '새 문구',
+                          xPercent: 50,
+                          yPercent: 60,
+                          fontSize: 82,
+                          color: '#FFFFFF',
+                          strokeColor: '#000000',
+                          strokeWidth: 14,
+                          strokeStyle: 'solid',
+                          bgColor: 'transparent',
+                          bgOpacity: 80,
+                          bgRadius: 16,
+                          fontFamily: DEFAULT_THUMBNAIL_FONT_FAMILY,
+                          rotation: 0,
+                          italicDeg: 0,
+                          scaleProgression: 'none',
+                          scaleStepPercent: 35,
+                          align: 'center',
+                          bold: true,
+                        },
+                      ],
+                    },
+                  }));
+                  setSelectedLayerId(newId);
+                }}
+                className="flex items-center gap-1 px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-xs text-white cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" /> 문구 추가
+              </button>
+            )}
           </div>
 
+          {thumb.showTextLayers === false ? (
+            <p className="text-xs text-zinc-400">
+              썸네일 문구 오버레이가 꺼져 있습니다. AI가 생성한 썸네일을 그대로 저장하거나, 위{' '}
+              <span className="font-semibold text-zinc-200">꺼짐</span> 버튼을 눌러 직접 문구를 얹을 수 있습니다.
+            </p>
+          ) : (
+            <>
           <div className="flex flex-wrap gap-1.5">
             {thumb.layers.map((l, i) => (
               <button
@@ -1775,7 +2040,11 @@ export const ThumbnailView: React.FC = () => {
               </div>
             </div>
           )}
+            </>
+          )}
         </div>
+        </>
+        )}
 
         <button
           onClick={async () => {

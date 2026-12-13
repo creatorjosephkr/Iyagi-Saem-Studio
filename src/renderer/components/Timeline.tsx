@@ -61,6 +61,7 @@ import { useAppStore } from '../store/useAppStore';
 import { AudioWaveform } from './AudioWaveform';
 import { AudioLevelMeter } from './AudioLevelMeter';
 import { BgmGeneratorModal } from './BgmGeneratorModal';
+import { SfxGeneratorModal } from './SfxGeneratorModal';
 import { ClipThumbnail } from './ClipThumbnail';
 import { toMediaUrl } from '../utils/mediaUrl';
 import type { AudioClip, PipClip } from '../../shared/types';
@@ -164,6 +165,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
   const [smoothConnecting, setSmoothConnecting] = useState(false);
   const [ttsGenerating, setTtsGenerating] = useState(false);
   const [bgmModalOpen, setBgmModalOpen] = useState(false);
+  const [sfxModalOpen, setSfxModalOpen] = useState(false);
   const [snapEnabled, setSnapEnabled] = useState(true);
   const [activeSnapSec, setActiveSnapSec] = useState<number | null>(null);
   const [tracksClientWidth, setTracksClientWidth] = useState(1044);
@@ -2000,8 +2002,8 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
       className="flex flex-col h-full bg-zinc-900/90 border border-zinc-800 rounded-2xl overflow-hidden select-none outline-none"
     >
       {/* Toolbar */}
-      <div className="h-7 px-2 border-b border-zinc-800 flex flex-nowrap items-center justify-between gap-2 bg-zinc-950/60 overflow-x-auto shrink-0">
-        <div className="flex items-center gap-1.5 shrink-0">
+      <div className="min-h-7 px-2 py-1 border-b border-zinc-800 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 bg-zinc-950/60 overflow-hidden shrink-0">
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
           {onOpenShortcuts && (
             <>
               <button
@@ -2230,7 +2232,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
           </button>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
           <button
             onClick={() => void handleImportClip()}
             className="flex items-center gap-1 px-0.5 py-0 text-[11.5px] text-zinc-200 hover:text-zinc-100 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
@@ -2253,6 +2255,15 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
           >
             <Volume2 className="w-3.5 h-3.5 text-amber-400" />
             효과음 추가
+          </button>
+          <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
+          <button
+            onClick={() => setSfxModalOpen(true)}
+            className="flex items-center gap-1 px-0.5 py-0 text-[11.5px] font-medium text-amber-300 hover:text-amber-200 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+            title="로컬 AI(SA3 Small SFX)로 효과음을 생성해 A4 트랙에 추가합니다"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+            AI 효과음
           </button>
           <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
           <button
@@ -2426,6 +2437,8 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
           {/* AI 표시제 Dedicated Track */}
           <div className="h-7 flex border-b border-zinc-800/70">
             <div
+              data-timeline-track-header="ai-disclosure"
+              data-selected={selectedAiDisclosure ? 'true' : undefined}
               onMouseDown={(e) => e.stopPropagation()}
               onClick={() => selectAiDisclosure(true)}
               className={`w-[204px] shrink-0 border-r border-zinc-800 px-2 flex items-center justify-between gap-1 sticky left-0 z-40 cursor-pointer ${
@@ -3501,6 +3514,14 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                 >
                   + 파일
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setSfxModalOpen(true)}
+                  className="px-1.5 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/30 border border-amber-500/30 text-[11px] text-amber-200 cursor-pointer shrink-0"
+                  title="로컬 AI(SA3 Small SFX)로 효과음 생성"
+                >
+                  + AI
+                </button>
               </div>
             </div>
             <div
@@ -3710,6 +3731,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
       )}
 
       <BgmGeneratorModal open={bgmModalOpen} onClose={() => setBgmModalOpen(false)} />
+      <SfxGeneratorModal open={sfxModalOpen} onClose={() => setSfxModalOpen(false)} />
 
       {sceneClipPickerPos && (
         <div

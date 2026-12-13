@@ -196,33 +196,33 @@ export const BgmGeneratorModal: React.FC<BgmGeneratorModalProps> = ({ open, onCl
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
       <div
         {...dragProps}
-        className={`w-full max-w-2xl bg-zinc-900 border border-zinc-700 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh] ${
+        className={`w-full max-w-4xl bg-zinc-900 border border-zinc-700 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh] ${
           isDragging ? 'select-none cursor-grabbing' : ''
         }`}
       >
-        <div className="px-6 py-4 border-b border-zinc-800 flex items-center justify-between shrink-0">
-          <h3 className="text-lg font-bold text-white flex items-center gap-2">
-            <Music className="w-5 h-5 text-emerald-400" />
+        <div className="px-5 py-3 border-b border-zinc-800 flex items-center justify-between shrink-0">
+          <h3 className="text-base font-bold text-white flex items-center gap-2">
+            <Music className="w-4.5 h-4.5 text-emerald-400" />
             AI 배경음악(BGM) 생성
           </h3>
           <button
             type="button"
             disabled={generating || isInstallingSa3}
             onClick={onClose}
-            className="p-1.5 rounded-lg hover:bg-zinc-800 text-zinc-400 disabled:opacity-40 cursor-pointer"
+            className="p-1 rounded-lg hover:bg-zinc-800 text-zinc-400 disabled:opacity-40 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="p-6 overflow-y-auto space-y-5">
+        <div className="p-4 overflow-y-auto space-y-3">
           {/* 1. Engine Selection */}
-          <section className="space-y-2.5">
-            <div className="text-sm font-semibold text-zinc-200">1. 생성 엔진 선택</div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <section className="space-y-1.5">
+            <div className="text-xs font-semibold text-zinc-200">1. 생성 엔진 선택</div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <div
                 onClick={() => handleSelectProvider('sa3-local')}
-                className={`p-3 rounded-xl border cursor-pointer transition space-y-1.5 ${
+                className={`p-2.5 rounded-xl border cursor-pointer transition space-y-1 ${
                   provider === 'sa3-local'
                     ? 'bg-emerald-500/15 border-emerald-500 ring-1 ring-emerald-500/40'
                     : 'bg-zinc-950 border-zinc-800 hover:border-zinc-600'
@@ -292,7 +292,7 @@ export const BgmGeneratorModal: React.FC<BgmGeneratorModalProps> = ({ open, onCl
 
               <div
                 onClick={() => handleSelectProvider('gemini-lyria')}
-                className={`p-3 rounded-xl border cursor-pointer transition space-y-1.5 ${
+                className={`p-2.5 rounded-xl border cursor-pointer transition space-y-1 ${
                   provider === 'gemini-lyria'
                     ? 'bg-indigo-500/15 border-indigo-500 ring-1 ring-indigo-500/40'
                     : 'bg-zinc-950 border-zinc-800 hover:border-zinc-600'
@@ -321,11 +321,11 @@ export const BgmGeneratorModal: React.FC<BgmGeneratorModalProps> = ({ open, onCl
           </section>
 
           {/* 2. Style Preset */}
-          <section className="space-y-2.5">
+          <section className="space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-sm font-semibold text-zinc-200">2. 배경음악 스타일 프리셋</span>
+              <span className="text-xs font-semibold text-zinc-200">2. 배경음악 스타일 프리셋</span>
               {selectedPresetId === 'auto-video' && (
-                <span className="text-xs text-emerald-300 truncate max-w-sm">
+                <span className="text-xs text-emerald-300 truncate max-w-md">
                   감지된 영상 정보:{' '}
                   {[project.plan.topic, ...Array.from(new Set(sceneMoods)).slice(0, 2)]
                     .filter(Boolean)
@@ -333,7 +333,7 @@ export const BgmGeneratorModal: React.FC<BgmGeneratorModalProps> = ({ open, onCl
                 </span>
               )}
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
               {BGM_STYLE_PRESETS.map((preset) => {
                 const active = selectedPresetId === preset.id;
                 return (
@@ -341,14 +341,14 @@ export const BgmGeneratorModal: React.FC<BgmGeneratorModalProps> = ({ open, onCl
                     key={preset.id}
                     type="button"
                     onClick={() => setSelectedPresetId(preset.id)}
-                    className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${
+                    className={`p-2 rounded-lg border text-left transition cursor-pointer ${
                       active
                         ? 'bg-emerald-500/15 border-emerald-500 text-white'
                         : 'bg-zinc-950 border-zinc-800 text-zinc-300 hover:border-zinc-600'
                     }`}
                   >
                     <div className="text-xs font-bold truncate">{preset.name}</div>
-                    <div className="text-xs text-zinc-400 line-clamp-2 mt-0.5">
+                    <div className="text-[11px] text-zinc-400 line-clamp-1 mt-0.5">
                       {preset.description}
                     </div>
                   </button>
@@ -358,49 +358,49 @@ export const BgmGeneratorModal: React.FC<BgmGeneratorModalProps> = ({ open, onCl
           </section>
 
           {/* 3. Custom Prompt & Duration */}
-          <section className="space-y-3">
-            <div>
-              <label className="block text-sm font-semibold text-zinc-200 mb-1">
-                3. 직접 프롬프트 입력 (선택 · 비워 두면 프리셋/영상 맞춤 자동 적용)
-              </label>
-              <textarea
-                rows={2}
-                value={customPrompt}
-                onChange={(e) => setCustomPrompt(e.target.value)}
-                placeholder="예: 따뜻한 어쿠스틱 기타와 잔잔한 피아노가 어우러진 브이로그 배경음악, 보컬 없음"
-                className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-700 text-sm text-white focus:outline-none focus:border-emerald-500"
-              />
-            </div>
-
-            <div className="p-2.5 rounded-xl bg-zinc-950/70 border border-zinc-800 text-xs text-zinc-400">
-              <span className="font-semibold text-zinc-300">적용될 생성 프롬프트: </span>
-              {finalPrompt}
-            </div>
-
-            <div className="flex flex-wrap items-end justify-between gap-3">
-              <div>
-                <label className="block text-sm font-semibold text-zinc-200 mb-1 flex items-center gap-1.5">
-                  <Clock className="w-4 h-4 text-emerald-400" />
-                  음악 길이 (초 · 기본값: 현재 영상 길이 {videoDurationSec}초)
+          <section className="space-y-2">
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
+              <div className="md:col-span-8">
+                <label className="block text-xs font-semibold text-zinc-200 mb-1">
+                  3. 직접 프롬프트 입력 (선택 · 비워 두면 프리셋/영상 맞춤 자동 적용)
                 </label>
-                <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={customPrompt}
+                  onChange={(e) => setCustomPrompt(e.target.value)}
+                  placeholder="예: 따뜻한 어쿠스틱 기타와 잔잔한 피아노가 어우러진 브이로그 배경음악, 보컬 없음"
+                  className="w-full px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-700 text-xs text-white focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              <div className="md:col-span-4">
+                <label className="block text-xs font-semibold text-zinc-200 mb-1 flex items-center gap-1">
+                  <Clock className="w-3.5 h-3.5 text-emerald-400" />
+                  음악 길이 (기본 {videoDurationSec}초)
+                </label>
+                <div className="flex items-center gap-1.5">
                   <input
                     type="text"
                     inputMode="numeric"
                     value={durationDraft}
                     onChange={(e) => setDurationDraft(e.target.value.replace(/[^0-9]/g, ''))}
                     onBlur={() => setDurationDraft(String(effectiveDurationSec))}
-                    className="w-28 px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-700 text-sm text-white focus:outline-none focus:border-emerald-500"
+                    className="w-20 px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-700 text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
                   />
                   <button
                     type="button"
                     onClick={() => setDurationDraft(String(videoDurationSec))}
-                    className="px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 cursor-pointer"
+                    className="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 cursor-pointer whitespace-nowrap"
                   >
-                    영상 길이에 맞추기 ({videoDurationSec}초)
+                    영상 맞춤 ({videoDurationSec}초)
                   </button>
                 </div>
               </div>
+            </div>
+
+            <div className="px-3 py-2 rounded-lg bg-zinc-950/70 border border-zinc-800 text-xs text-zinc-400 leading-relaxed whitespace-pre-wrap break-words">
+              <span className="font-semibold text-zinc-300">적용될 생성 프롬프트: </span>
+              {finalPrompt}
             </div>
           </section>
 
@@ -438,12 +438,12 @@ export const BgmGeneratorModal: React.FC<BgmGeneratorModalProps> = ({ open, onCl
           )}
         </div>
 
-        <div className="px-6 py-4 border-t border-zinc-800 bg-zinc-950/60 flex items-center justify-end gap-2 shrink-0">
+        <div className="px-5 py-3 border-t border-zinc-800 bg-zinc-950/60 flex items-center justify-end gap-2 shrink-0">
           <button
             type="button"
             disabled={generating || isInstallingSa3}
             onClick={onClose}
-            className="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-sm text-zinc-200 cursor-pointer"
+            className="px-3.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-xs text-zinc-200 cursor-pointer"
           >
             닫기
           </button>
@@ -451,7 +451,7 @@ export const BgmGeneratorModal: React.FC<BgmGeneratorModalProps> = ({ open, onCl
             type="button"
             disabled={generating || isInstallingSa3}
             onClick={() => void handleGenerate()}
-            className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-sm font-bold text-white flex items-center gap-2 cursor-pointer"
+            className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer"
           >
             {isInstallingSa3 ? (
               <>

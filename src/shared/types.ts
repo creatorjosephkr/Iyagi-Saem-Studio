@@ -20,6 +20,11 @@ export type PlanProvider = 'browser-gemini' | 'browser-chatgpt' | 'gemini-api';
 
 export type ImageGenerationProvider = 'browser-flow' | 'browser-muse' | 'cli-muse' | 'gemini-api';
 
+export type ThumbnailGenerationProvider =
+  | ImageGenerationProvider
+  | 'browser-gemini'
+  | 'browser-chatgpt';
+
 export type VideoGenerationProvider = 'browser-flow' | 'browser-muse' | 'cli-muse' | 'ken-burns-local' | 'gemini-api';
 
 export type AssetStatus = 'pending' | 'running' | 'completed' | 'failed';
@@ -106,6 +111,7 @@ export interface ContentPlan {
     copyText: string;
     subText: string;
     visualPrompt: string;
+    visualPromptKo?: string;
   };
   youtubeMeta: {
     title: string;
@@ -355,6 +361,7 @@ export interface ThumbnailProject {
   brightness: number; // 50 ~ 150
   contrast: number; // 50 ~ 150
   saturation: number; // 50 ~ 150
+  showTextLayers?: boolean; // default true
   layers: ThumbnailTextLayer[];
   outputPath?: string;
 }
@@ -461,6 +468,12 @@ export interface CustomArtStyle {
   previewScenePrompt: string;
 }
 
+export interface EgoBrowserProfile {
+  id: string;
+  name: string;
+  isDefault: boolean;
+}
+
 export interface AppSettings {
   hasGeminiApiKey: boolean;
   maskedGeminiApiKey: string;
@@ -482,6 +495,7 @@ export interface AppSettings {
   customSa3Path: string;
   customFfmpegPath: string;
   customEgoBrowserPath: string;
+  egoBrowserProfileId?: string;
   customWhisperPath: string;
   customMuseCliPath: string;
   projectsRootDir: string;

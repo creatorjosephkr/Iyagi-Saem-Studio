@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import type { EgoBrowserProfile } from '../../shared/types';
 
 const execFileAsync = promisify(execFile);
 
@@ -727,5 +728,36 @@ export async function forceRestartEgoBrowserOnWindows(
   } catch (err) {
     onLog?.(`[restart-error] ${err instanceof Error ? err.message : String(err)}`);
     return false;
+  }
+}
+
+export async function listEgoBrowserProfiles(
+  customPath?: string,
+): Promise<EgoBrowserProfile[]> {
+  const runner = new EgoBrowserRunner();
+  try {
+    const res = await runner.runScript<{ profiles?: EgoBrowserProfile[] }>(
+      `
+const res = typeof listProfiles === "function"
+  ? await listProfiles()
+  : typeof profiles === "function"
+    ? await profiles()
+    : { profiles: [] };
+const list = Array.isArray(res?.profiles) ? res.profiles : Array.isArray(res) ? res : [];
+console.log("__FLOWCUT_RESULT__:" + JSON.stringify({ profiles: list }));
+`,
+      { customPath, timeoutMs: 8000 },
+    );
+    const raw = res.data?.profiles;
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .filter((p): p is EgoBrowserProfile => Boolean(p && typeof p.id === 'string' && p.id.trim()))
+      .map((p) => ({
+        id: p.id.trim(),
+        name: typeof p.name === 'string' && p.name.trim() ? p.name.trim() : p.id.trim(),
+        isDefault: Boolean(p.isDefault),
+      }));
+  } catch {
+    return [];
   }
 }

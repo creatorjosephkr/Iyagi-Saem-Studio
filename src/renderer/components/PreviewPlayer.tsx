@@ -842,20 +842,25 @@ export const PreviewPlayer: React.FC = () => {
       activeSubs.some((s) => (s.words && s.words.length > 0) || Boolean(s.fadeInSec) || Boolean(s.fadeOutSec)) ||
       activeTexts.some((t) => Boolean(t.fadeInSec) || Boolean(t.fadeOutSec));
 
+    const baseOverlayKey = [
+      project.id,
+      project.updatedAt,
+      canvas.width,
+      canvas.height,
+      showSafeZone ? 1 : 0,
+      selectedTextId ?? '',
+      selectedAiDisclosure ? 1 : 0,
+      fontsReadyVersion,
+      aiActive
+        ? `${aiCfg.text}:${aiCfg.xPercent}:${aiCfg.yPercent}:${aiCfg.fontSize}:${aiCfg.fontFamily ?? ''}:${aiCfg.color}:${aiCfg.bgColor}:${aiCfg.bold !== false ? 1 : 0}:${aiCfg.animation ?? ''}:${aiCfg.animationDurationSec ?? ''}:${aiCfg.startSec}:${aiCfg.durationSec}`
+        : '',
+      activeSubs.map((s) => `${s.id}:${s.text}:${s.presetId}`).join(','),
+      activeTexts.map((t) => `${t.id}:${t.text}:${t.xPercent}:${t.yPercent}`).join(','),
+    ].join('|');
+
     const staticOverlayKey = hasTimeVaryingOverlay
-      ? `dyn:${currentTimeSec}`
-      : [
-          project.id,
-          project.updatedAt,
-          canvas.width,
-          canvas.height,
-          showSafeZone ? 1 : 0,
-          selectedTextId ?? '',
-          selectedAiDisclosure ? 1 : 0,
-          fontsReadyVersion,
-          activeSubs.map((s) => `${s.id}:${s.text}:${s.presetId}`).join(','),
-          activeTexts.map((t) => `${t.id}:${t.text}`).join(','),
-        ].join('|');
+      ? `dyn:${currentTimeSec}|${baseOverlayKey}`
+      : baseOverlayKey;
 
     const drawOverlay = () => {
       const backingW = canvas.width || spec.width;

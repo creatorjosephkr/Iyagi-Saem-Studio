@@ -27,6 +27,7 @@ import type {
 import { useAppStore, type SettingsTabId } from '../store/useAppStore';
 import { toMediaUrl } from '../utils/mediaUrl';
 import { useDraggableModal } from '../utils/useDraggableModal';
+import { EgoProfileSelector } from './EgoProfileSelector';
 
 const SETTINGS_TABS: Array<{ id: SettingsTabId; label: string }> = [
   { id: 'general', label: '기본 · 환경 진단' },
@@ -54,6 +55,7 @@ export const SettingsModal: React.FC = () => {
     museCliInstalling,
     updateSettings,
     refreshDiagnostics,
+    refreshEgoProfiles,
     installFfmpeg,
     cancelFfmpegInstall,
     installMuseCli,
@@ -71,6 +73,7 @@ export const SettingsModal: React.FC = () => {
   const [planProvider, setPlanProvider] = useState<PlanProvider>('browser-gemini');
   const [imageProvider, setImageProvider] = useState<ImageGenerationProvider>('browser-flow');
   const [videoProvider, setVideoProvider] = useState<VideoGenerationProvider>('browser-flow');
+  const [egoBrowserProfileId, setEgoBrowserProfileId] = useState('');
   const [planningModel, setPlanningModel] = useState<'gemini-4-hydrogen' | 'gemini-3.5-flash-lite' | 'gemini-4-neon'>('gemini-4-hydrogen');
   const [ttsModel, setTtsModel] = useState<'gemini-3.8-flash-tts' | 'gemini-3.8-flash-lite-tts'>('gemini-3.8-flash-tts');
   const [ttsVoice, setTtsVoice] = useState('Kore');
@@ -133,6 +136,7 @@ export const SettingsModal: React.FC = () => {
       setSttProvider(settings.sttProvider);
       setFfmpegPath(settings.customFfmpegPath);
       setEgoPath(settings.customEgoBrowserPath);
+      setEgoBrowserProfileId(settings.egoBrowserProfileId || '');
       setWhisperPath(settings.customWhisperPath);
       setSa3Path(settings.customSa3Path || '');
       setMuseCliPath(settings.customMuseCliPath || '');
@@ -144,8 +148,9 @@ export const SettingsModal: React.FC = () => {
       setYtClientSecret('');
       setKeyTestResult(null);
       void refreshDiagnostics();
+      void refreshEgoProfiles();
     }
-  }, [settings, settingsOpen, refreshDiagnostics]);
+  }, [settings, settingsOpen, refreshDiagnostics, refreshEgoProfiles]);
 
   const stopTtsPreviewAudio = () => {
     if (ttsAudioRef.current) {
@@ -254,6 +259,7 @@ export const SettingsModal: React.FC = () => {
       sttProvider,
       customFfmpegPath: ffmpegPath,
       customEgoBrowserPath: egoPath,
+      egoBrowserProfileId,
       customWhisperPath: whisperPath,
       customSa3Path: sa3Path,
       customMuseCliPath: museCliPath,
@@ -404,7 +410,8 @@ export const SettingsModal: React.FC = () => {
                     !diagnostics.whisperCli.found ||
                     !diagnostics.whisperCli.hasModel ||
                     !diagnostics.sa3Cli?.found ||
-                    (diagnostics.sa3Cli.installedModels?.length ?? 0) === 0) && (
+                    !(diagnostics.sa3Cli.installedModels ?? []).some((m) => m !== 'small-sfx') ||
+                    !(diagnostics.sa3Cli.installedModels ?? []).includes('small-sfx')) && (
                     <button
                       type="button"
                       disabled={ffmpegInstalling || museCliInstalling || whisperInstalling || sa3Installing}
@@ -423,7 +430,7 @@ export const SettingsModal: React.FC = () => {
                 </button>
               </div>
             </div>
-            <div className="grid grid-cols-2 lg:grid-cols-5 gap-2.5 text-sm">
+            <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5 text-sm">
               <div className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800 flex flex-col justify-between gap-2">
                 <div>
                   <div className="text-zinc-400 text-xs">FFmpeg & HW 인코더</div>
@@ -580,23 +587,25 @@ export const SettingsModal: React.FC = () => {
                 <div>
                   <div className="text-zinc-400 text-xs">SA3 CLI (로컬 BGM)</div>
                   <div className="mt-1 font-medium flex items-center gap-1.5">
-                    {diagnostics?.sa3Cli?.found && (diagnostics.sa3Cli.installedModels?.length ?? 0) > 0 ? (
+                    {diagnostics?.sa3Cli?.found &&
+                    (diagnostics.sa3Cli.installedModels ?? []).some((m) => m !== 'small-sfx') ? (
                       <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                    ) : sa3Installing ? (
+                    ) : sa3Installing && sa3InstallProgress?.variant !== 'small-sfx' ? (
                       <Loader2 className="w-4 h-4 text-emerald-400 shrink-0 animate-spin" />
                     ) : (
                       <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
                     )}
                     <span className="truncate">
-                      {diagnostics?.sa3Cli?.found && (diagnostics.sa3Cli.installedModels?.length ?? 0) > 0
+                      {diagnostics?.sa3Cli?.found &&
+                      (diagnostics.sa3Cli.installedModels ?? []).some((m) => m !== 'small-sfx')
                         ? '설치됨 (모델 준비됨)'
-                        : sa3Installing
+                        : sa3Installing && sa3InstallProgress?.variant !== 'small-sfx'
                           ? `설치 중 (${sa3InstallProgress?.percent ?? 0}%)`
                           : '미설치'}
                     </span>
                   </div>
                 </div>
-                {sa3Installing ? (
+                {sa3Installing && sa3InstallProgress?.variant !== 'small-sfx' ? (
                   <button
                     type="button"
                     onClick={() => void cancelSa3Install()}
@@ -604,14 +613,70 @@ export const SettingsModal: React.FC = () => {
                   >
                     설치 취소
                   </button>
-                ) : !(diagnostics?.sa3Cli?.found && (diagnostics.sa3Cli.installedModels?.length ?? 0) > 0) ? (
+                ) : !(
+                    diagnostics?.sa3Cli?.found &&
+                    (diagnostics.sa3Cli.installedModels ?? []).some((m) => m !== 'small-sfx')
+                  ) ? (
                   <button
                     type="button"
-                    onClick={() => void installSa3(settings.sa3Model ?? 'small-music')}
-                    className="w-full py-1 px-2 rounded bg-emerald-600 hover:bg-emerald-500 text-xs font-semibold text-white flex items-center justify-center gap-1 cursor-pointer"
+                    disabled={sa3Installing}
+                    onClick={() =>
+                      void installSa3(
+                        settings.sa3Model && settings.sa3Model !== 'small-sfx'
+                          ? settings.sa3Model
+                          : 'small-music',
+                      )
+                    }
+                    className="w-full py-1 px-2 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-semibold text-white flex items-center justify-center gap-1 cursor-pointer"
                   >
                     <Download className="w-3 h-3" />
-                    SA3 설치하기
+                    SA3 BGM 설치하기
+                  </button>
+                ) : null}
+              </div>
+
+              <div className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800 flex flex-col justify-between gap-2">
+                <div>
+                  <div className="text-zinc-400 text-xs">SA3 CLI (로컬 효과음)</div>
+                  <div className="mt-1 font-medium flex items-center gap-1.5">
+                    {diagnostics?.sa3Cli?.found &&
+                    (diagnostics.sa3Cli.installedModels ?? []).includes('small-sfx') ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    ) : sa3Installing && sa3InstallProgress?.variant === 'small-sfx' ? (
+                      <Loader2 className="w-4 h-4 text-amber-400 shrink-0 animate-spin" />
+                    ) : (
+                      <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                    )}
+                    <span className="truncate">
+                      {diagnostics?.sa3Cli?.found &&
+                      (diagnostics.sa3Cli.installedModels ?? []).includes('small-sfx')
+                        ? '설치됨 (모델 준비됨)'
+                        : sa3Installing && sa3InstallProgress?.variant === 'small-sfx'
+                          ? `설치 중 (${sa3InstallProgress?.percent ?? 0}%)`
+                          : '미설치'}
+                    </span>
+                  </div>
+                </div>
+                {sa3Installing && sa3InstallProgress?.variant === 'small-sfx' ? (
+                  <button
+                    type="button"
+                    onClick={() => void cancelSa3Install()}
+                    className="w-full py-1 px-2 rounded bg-zinc-800 hover:bg-zinc-700 text-xs text-red-300 cursor-pointer"
+                  >
+                    설치 취소
+                  </button>
+                ) : !(
+                    diagnostics?.sa3Cli?.found &&
+                    (diagnostics.sa3Cli.installedModels ?? []).includes('small-sfx')
+                  ) ? (
+                  <button
+                    type="button"
+                    disabled={sa3Installing}
+                    onClick={() => void installSa3('small-sfx')}
+                    className="w-full py-1 px-2 rounded bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-xs font-semibold text-white flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <Download className="w-3 h-3" />
+                    SA3 효과음 설치하기
                   </button>
                 ) : null}
               </div>
@@ -733,6 +798,17 @@ export const SettingsModal: React.FC = () => {
                   <option value="gemini-api">Google API (유료)</option>
                 </select>
               </div>
+            </div>
+            <div className="pt-2 border-t border-indigo-500/20">
+              <EgoProfileSelector
+                layout="stacked"
+                label="4) Ego 브라우저 프로필 (다중 Google · ChatGPT 계정 전환)"
+                value={egoBrowserProfileId}
+                onChange={setEgoBrowserProfileId}
+              />
+              <p className="text-[11px] text-zinc-400 mt-1">
+                Ego 브라우저에 여러 프로필을 만들어 두면 ChatGPT·Gemini·Google Flow 작업 시 원하는 프로필(계정)로 바로 전환할 수 있습니다.
+              </p>
             </div>
           </section>
 
