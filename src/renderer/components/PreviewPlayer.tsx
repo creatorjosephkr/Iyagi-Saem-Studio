@@ -657,7 +657,7 @@ export const PreviewPlayer: React.FC = () => {
       ((activeWindow && !activeWindow.clip.muted && activeWindow.clip.hasAudio) ||
         project.timeline.audioClips.some(
           (a) =>
-            a.track !== 'bgm' &&
+            a.track === 'tts' &&
             currentTimeSec >= a.startSec &&
             currentTimeSec <= a.startSec + (a.trimEndSec - a.trimStartSec),
         ));
@@ -679,17 +679,18 @@ export const PreviewPlayer: React.FC = () => {
         el.src = toMediaUrl(ac.filePath);
       }
       el.dataset.srcPath = ac.filePath;
-      el.loop = ac.loop && ac.track === 'bgm';
+      const isLoopableTrack = ac.track === 'bgm' || ac.track === 'sfx';
+      el.loop = ac.loop && isLoopableTrack;
 
       const sourceSegDur = Math.max(0.1, ac.trimEndSec - ac.trimStartSec);
       const hasExplicitLoopDur =
-        ac.track === 'bgm' &&
+        isLoopableTrack &&
         ac.loop &&
         typeof ac.durationSec === 'number' &&
         Number.isFinite(ac.durationSec) &&
         ac.durationSec > 0;
       const playbackDur = hasExplicitLoopDur ? Math.max(0.3, ac.durationSec!) : sourceSegDur;
-      const unboundedLoop = ac.loop && !hasExplicitLoopDur;
+      const unboundedLoop = ac.loop && isLoopableTrack && !hasExplicitLoopDur;
       const local = currentTimeSec - ac.startSec;
       const inRange = local >= 0 && (unboundedLoop || local <= playbackDur);
 
@@ -697,7 +698,9 @@ export const PreviewPlayer: React.FC = () => {
         const master =
           ac.track === 'bgm'
             ? project.timeline.audioMix.bgmMasterVolume
-            : project.timeline.audioMix.ttsMasterVolume;
+            : ac.track === 'sfx'
+              ? (project.timeline.audioMix.sfxMasterVolume ?? 1)
+              : project.timeline.audioMix.ttsMasterVolume;
         let vol = getActiveAudioVolumeFactor(ac, currentTimeSec) * master;
         if (ac.track === 'bgm' && hasActiveVoice) {
           const duckLinear = Math.pow(10, (project.timeline.audioMix.duckingAmountDb || -12) / 20);

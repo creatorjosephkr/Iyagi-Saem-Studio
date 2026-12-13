@@ -713,10 +713,11 @@ export function buildExportFilterGraph(
     }
   }
 
-  // Audio track inputs (TTS + BGM/SFX)
+  // Audio track inputs (TTS + BGM + SFX)
   let nextInputIdx = clips.length;
   const ttsStreams: string[] = [];
   const bgmStreams: string[] = [];
+  const sfxStreams: string[] = [];
 
   for (let idx = 0; idx < project.timeline.audioClips.length; idx++) {
     const ac = project.timeline.audioClips[idx];
@@ -728,32 +729,36 @@ export function buildExportFilterGraph(
     const clipDur = trimEnd - trimStart;
     const delayMs = Math.max(0, Math.round(ac.startSec * 1000));
     const isBgm = ac.track === 'bgm';
+    const isSfx = ac.track === 'sfx';
+    const isLoopable = isBgm || isSfx;
     const masterVol = isBgm
       ? project.timeline.audioMix.bgmMasterVolume
-      : project.timeline.audioMix.ttsMasterVolume;
+      : isSfx
+        ? (project.timeline.audioMix.sfxMasterVolume ?? 1.0)
+        : project.timeline.audioMix.ttsMasterVolume;
     const effectiveVol = Math.max(0, ac.volume * masterVol);
 
     const hasExplicitLoopDur =
-      isBgm &&
+      isLoopable &&
       ac.loop &&
       typeof ac.durationSec === 'number' &&
       Number.isFinite(ac.durationSec) &&
       ac.durationSec > 0;
     const maxPlayableDur = Math.max(0.1, totalDurationSec - Math.max(0, ac.startSec));
-    const targetBgmDur = hasExplicitLoopDur
+    const targetLoopDur = hasExplicitLoopDur
       ? Math.min(maxPlayableDur, Math.max(0.3, ac.durationSec!))
       : maxPlayableDur;
 
     const chain: string[] = [];
-    if (ac.loop && isBgm) {
+    if (ac.loop && isLoopable) {
       chain.push(`atrim=start=${trimStart.toFixed(3)}:end=${trimEnd.toFixed(3)}`, 'asetpts=PTS-STARTPTS');
-      const loopTarget = Math.max(clipDur, targetBgmDur);
+      const loopTarget = Math.max(clipDur, targetLoopDur);
       const loopsNeeded = Math.max(0, Math.ceil(loopTarget / clipDur) - 1);
       if (loopsNeeded > 0) {
         const samples = Math.max(1, Math.round(clipDur * 48000));
         chain.push(`aresample=48000`, `aloop=loop=${loopsNeeded}:size=${samples}`);
       }
-      chain.push(`atrim=duration=${targetBgmDur.toFixed(3)}`);
+      chain.push(`atrim=duration=${targetLoopDur.toFixed(3)}`);
     } else {
       chain.push(`atrim=start=${trimStart.toFixed(3)}:end=${trimEnd.toFixed(3)}`, 'asetpts=PTS-STARTPTS');
     }
@@ -763,7 +768,7 @@ export function buildExportFilterGraph(
     if (ac.fadeInSec > 0) {
       chain.push(`afade=t=in:st=0:d=${ac.fadeInSec.toFixed(3)}`);
     }
-    const effectiveAudioLen = ac.loop && isBgm ? targetBgmDur : clipDur;
+    const effectiveAudioLen = ac.loop && isLoopable ? targetLoopDur : clipDur;
     if (ac.fadeOutSec > 0 && effectiveAudioLen > ac.fadeOutSec) {
       const fadeStart = Math.max(0, effectiveAudioLen - ac.fadeOutSec);
       chain.push(`afade=t=out:st=${fadeStart.toFixed(3)}:d=${ac.fadeOutSec.toFixed(3)}`);
@@ -779,6 +784,7 @@ export function buildExportFilterGraph(
     filterParts.push(`[${inputIdx}:a]${chain.join(',')}[${label}]`);
 
     if (isBgm) bgmStreams.push(`[${label}]`);
+    else if (isSfx) sfxStreams.push(`[${label}]`);
     else ttsStreams.push(`[${label}]`);
   }
 
@@ -819,6 +825,15 @@ export function buildExportFilterGraph(
       );
       finalAudioLabel = 'a_final';
     }
+  }
+
+  // Mix SFX streams into final audio (not ducked by voice, does not duck BGM)
+  if (sfxStreams.length > 0) {
+    const sfxMixInputs = [`[${finalAudioLabel}]`, ...sfxStreams];
+    filterParts.push(
+      `${sfxMixInputs.join('')}amix=inputs=${sfxMixInputs.length}:duration=first:normalize=0[a_final_sfx]`,
+    );
+    finalAudioLabel = 'a_final_sfx';
   }
 
   // Trim final audio cleanly to totalDurationSec

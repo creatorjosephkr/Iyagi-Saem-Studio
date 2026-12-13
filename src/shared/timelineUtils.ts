@@ -363,8 +363,9 @@ export function getAudioClipTimelineDuration(
   clip: AudioClip,
   fallbackLoopDurationSec?: number,
 ): number {
+  const isLoopable = clip.track === 'bgm' || clip.track === 'sfx';
   if (
-    clip.track === 'bgm' &&
+    isLoopable &&
     clip.loop &&
     typeof clip.durationSec === 'number' &&
     Number.isFinite(clip.durationSec) &&
@@ -373,7 +374,7 @@ export function getAudioClipTimelineDuration(
     return Math.max(0.3, clip.durationSec);
   }
   if (
-    clip.track === 'bgm' &&
+    isLoopable &&
     clip.loop &&
     typeof fallbackLoopDurationSec === 'number' &&
     Number.isFinite(fallbackLoopDurationSec)
@@ -405,7 +406,7 @@ export function computeExportDurationSec(timeline: TimelineState): number {
   const nonLoopBgmAudioEnd = timeline.audioClips.reduce((max, a) => {
     const hasExplicitDur =
       typeof a.durationSec === 'number' && Number.isFinite(a.durationSec) && a.durationSec > 0;
-    if (a.track === 'bgm' && a.loop && !hasExplicitDur) return max;
+    if ((a.track === 'bgm' || a.track === 'sfx') && a.loop && !hasExplicitDur) return max;
     const dur = getAudioClipTimelineDuration(a);
     return Math.max(max, a.startSec + dur);
   }, 0);
@@ -586,7 +587,7 @@ export function deleteVideoTimelineGap(
   };
 }
 
-export type TimelineGapTrack = 'video' | 'tts' | 'bgm' | 'subtitle' | 'text';
+export type TimelineGapTrack = 'video' | 'tts' | 'bgm' | 'sfx' | 'subtitle' | 'text';
 
 export interface TimelineTrackGap {
   id: string;
@@ -660,10 +661,9 @@ export function deleteTimelineTrackGap(
     };
   }
 
-  if (track === 'tts' || track === 'bgm') {
+  if (track === 'tts' || track === 'bgm' || track === 'sfx') {
     const fallbackEnd = Math.max(10, computeTotalTimelineDuration(timeline));
-    const isBgm = track === 'bgm';
-    const trackClips = timeline.audioClips.filter((ac) => (isBgm ? ac.track === 'bgm' : ac.track !== 'bgm'));
+    const trackClips = timeline.audioClips.filter((ac) => ac.track === track);
     const spans = trackClips.map((ac) => ({
       id: ac.id,
       startSec: ac.startSec,
@@ -673,7 +673,7 @@ export function deleteTimelineTrackGap(
     if (!gap) return { timeline, deletedGapSec: 0 };
 
     const audioClips = timeline.audioClips.map((ac) => {
-      const matchesTrack = isBgm ? ac.track === 'bgm' : ac.track !== 'bgm';
+      const matchesTrack = ac.track === track;
       if (!matchesTrack || ac.startSec < gap.endSec - 0.02) return ac;
       return {
         ...ac,
@@ -939,7 +939,7 @@ export function getActiveAudioVolumeFactor(
   timeSec: number,
 ): number {
   const hasExplicitLoopDur =
-    clip.track === 'bgm' &&
+    (clip.track === 'bgm' || clip.track === 'sfx') &&
     clip.loop &&
     typeof clip.durationSec === 'number' &&
     Number.isFinite(clip.durationSec) &&
@@ -2296,7 +2296,7 @@ export function trimSelectedTimelineItemsAtPlayhead(
     }
     didTrim = true;
     trimmedNonVideoCount++;
-    if (ac.loop && ac.track === 'bgm') {
+    if (ac.loop && (ac.track === 'bgm' || ac.track === 'sfx')) {
       if (side === 'left') {
         const nextStart = Number(playheadSec.toFixed(2));
         const nextDur = Number(Math.max(0.3, clipEnd - playheadSec).toFixed(2));
@@ -2413,7 +2413,7 @@ export function computeThumbnailLayerCenterY(
   return minCenter + ((yPercent - 20) / 50) * (maxCenter - minCenter);
 }
 
-export type SourceTargetTrack = 'video' | 'pip' | 'tts' | 'bgm';
+export type SourceTargetTrack = 'video' | 'pip' | 'tts' | 'bgm' | 'sfx';
 
 export function getTargetTrackForSourceKind(kind: MediaSourceKind): SourceTargetTrack {
   if (kind === 'image' || kind === 'video') return 'video';
@@ -2428,14 +2428,15 @@ export function isSourceAllowedOnTrack(
   if (kind === 'image' || kind === 'video') {
     return track === 'video' || track === 'pip';
   }
-  if (kind === 'voice') return track === 'tts';
-  return track === 'bgm';
+  if (kind === 'voice') return track === 'tts' || track === 'sfx';
+  return track === 'bgm' || track === 'sfx';
 }
 
 export function getTargetTrackLabel(track: SourceTargetTrack): string {
   if (track === 'video') return 'V1 영상 클립';
   if (track === 'pip') return 'V2 PIP';
   if (track === 'tts') return 'A2 TTS';
+  if (track === 'sfx') return 'A4 효과음';
   return 'A3 배경음악';
 }
 
@@ -2480,13 +2481,11 @@ export function findOverlappingTrackItems(
   }
 
   const totalDur = computeTotalTimelineDuration(timeline);
-  const matchingClips = timeline.audioClips.filter((ac) =>
-    targetTrack === 'bgm' ? ac.track === 'bgm' : ac.track !== 'bgm',
-  );
+  const matchingClips = timeline.audioClips.filter((ac) => ac.track === targetTrack);
   return matchingClips
     .map((ac) => {
       const dur =
-        targetTrack === 'bgm'
+        targetTrack === 'bgm' || targetTrack === 'sfx'
           ? getAudioClipTimelineDuration(ac, Math.max(10, totalDur - ac.startSec))
           : Math.max(0.2, ac.trimEndSec - ac.trimStartSec);
       return {

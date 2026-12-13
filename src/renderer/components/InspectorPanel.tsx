@@ -3472,6 +3472,21 @@ export const InspectorPanel: React.FC = () => {
                   {Math.round(project.timeline.audioMix.bgmMasterVolume * 100)}%
                 </span>
               </div>
+              <div className="flex items-center gap-3">
+                <span className="w-24 shrink-0 whitespace-nowrap">효과음 볼륨</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={2}
+                  step={0.05}
+                  value={project.timeline.audioMix.sfxMasterVolume ?? 1}
+                  onChange={(e) => updateAudioMix({ sfxMasterVolume: Number(e.target.value) })}
+                  className="flex-1 thumb-slim-range"
+                />
+                <span className="w-14 text-right font-mono shrink-0">
+                  {Math.round((project.timeline.audioMix.sfxMasterVolume ?? 1) * 100)}%
+                </span>
+              </div>
 
               <label className="flex items-center justify-between pt-1 text-xs text-zinc-200 cursor-pointer">
                 <span>대사/내레이션 시 BGM 자동 줄임 (오토 덕킹)</span>
@@ -3490,13 +3505,30 @@ export const InspectorPanel: React.FC = () => {
                 ref={selectedAudioSectionRef}
                 className="p-3 rounded-xl bg-zinc-950 border border-emerald-500/40 space-y-2.5 text-xs text-zinc-400"
               >
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-bold text-emerald-300 truncate">
-                    {selectedAudio.name}
-                  </span>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0 ${
+                        selectedAudio.track === 'bgm'
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : selectedAudio.track === 'sfx'
+                            ? 'bg-amber-500/20 text-amber-300'
+                            : 'bg-violet-500/20 text-violet-300'
+                      }`}
+                    >
+                      {selectedAudio.track === 'bgm'
+                        ? 'A3 BGM'
+                        : selectedAudio.track === 'sfx'
+                          ? 'A4 효과음'
+                          : 'A2 TTS'}
+                    </span>
+                    <span className="text-sm font-bold text-emerald-300 truncate">
+                      {selectedAudio.name}
+                    </span>
+                  </div>
                   <button
                     onClick={() => deleteAudioClip(selectedAudio.id)}
-                    className="text-sm text-red-400 hover:underline cursor-pointer"
+                    className="text-sm text-red-400 hover:underline cursor-pointer shrink-0"
                   >
                     삭제
                   </button>
@@ -3556,6 +3588,24 @@ export const InspectorPanel: React.FC = () => {
                     <span className="w-10 text-right text-zinc-400 shrink-0">초</span>
                   </div>
                 </div>
+                {(selectedAudio.track === 'bgm' || selectedAudio.track === 'sfx') && (
+                  <label className="flex items-center justify-between pt-1 text-xs text-zinc-200 cursor-pointer">
+                    <span>반복 재생 (루프)</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(selectedAudio.loop)}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        const segDur = Math.max(0.3, selectedAudio.trimEndSec - selectedAudio.trimStartSec);
+                        updateAudioClip(selectedAudio.id, {
+                          loop: checked,
+                          durationSec: checked ? selectedAudio.durationSec || segDur : undefined,
+                        });
+                      }}
+                      className="accent-emerald-500 cursor-pointer"
+                    />
+                  </label>
+                )}
               </div>
             )}
 

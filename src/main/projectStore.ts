@@ -80,6 +80,7 @@ export function createEmptyProject(
         clipMasterVolume: 1.0,
         ttsMasterVolume: 1.0,
         bgmMasterVolume: 0.35,
+        sfxMasterVolume: 1.0,
         autoDucking: true,
         duckingAmountDb: -12,
       },

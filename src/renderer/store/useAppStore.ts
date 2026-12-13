@@ -2731,15 +2731,16 @@ export const useAppStore = create<AppState>((set, get) => ({
     for (const ac of project.timeline.audioClips) {
       if (!ac.filePath) continue;
       const isBgm = ac.track === 'bgm';
+      const isSfx = ac.track === 'sfx';
       const isAi =
         Boolean(ac.sceneId) ||
         /tts_|bgm_ai|sa3|lyria|gemini/i.test(ac.filePath) ||
         ac.name.includes('AI') ||
         ac.name.includes('내레이션');
       maybeAdd({
-        name: ac.name || (isBgm ? '배경음악' : '음성'),
+        name: ac.name || (isBgm ? '배경음악' : isSfx ? '효과음' : '음성'),
         origin: isAi ? 'ai' : 'user',
-        kind: isBgm ? 'music' : 'voice',
+        kind: isBgm || isSfx ? 'music' : 'voice',
         filePath: ac.filePath,
         durationSec: ac.sourceDurationSec || 5,
         hasAudio: true,
@@ -3035,16 +3036,17 @@ export const useAppStore = create<AppState>((set, get) => ({
 
       const newAudioId = uuidv4();
       const isBgm = targetTrack === 'bgm';
+      const isSfx = targetTrack === 'sfx';
       get().addAudioClip({
         id: newAudioId,
-        track: isBgm ? 'bgm' : 'tts',
+        track: isBgm ? 'bgm' : isSfx ? 'sfx' : 'tts',
         name: source.name,
         filePath: source.filePath,
         sourceDurationSec: audioDur,
         startSec: safeTime,
         trimStartSec: 0,
         trimEndSec: audioDur,
-        durationSec: isBgm ? audioDur : undefined,
+        durationSec: isBgm || isSfx ? audioDur : undefined,
         volume: 1,
         fadeInSec: isBgm ? 0.5 : 0,
         fadeOutSec: isBgm ? 1.0 : 0,

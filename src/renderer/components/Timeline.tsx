@@ -192,7 +192,8 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
     a1: number;
     a2: number;
     a3: number;
-  }>({ a1: 32, a2: 30, a3: 30 });
+    a4: number;
+  }>({ a1: 32, a2: 30, a3: 30, a4: 30 });
   const [marqueeBox, setMarqueeBox] = useState<{
     left: number;
     top: number;
@@ -623,7 +624,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
         ? computeSpanTrackGaps(
             'tts',
             projectTimeline.audioClips
-              .filter((a) => a.track !== 'bgm')
+              .filter((a) => a.track === 'tts')
               .map((a) => ({
                 id: a.id,
                 startSec: a.startSec,
@@ -640,6 +641,24 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
             'bgm',
             projectTimeline.audioClips
               .filter((a) => a.track === 'bgm')
+              .map((a) => ({
+                id: a.id,
+                startSec: a.startSec,
+                endSec:
+                  a.startSec +
+                  getAudioClipTimelineDuration(a, Math.max(10, totalDur - a.startSec)),
+              })),
+          )
+        : [],
+    [projectTimeline, totalDur],
+  );
+  const sfxGaps = useMemo(
+    () =>
+      projectTimeline
+        ? computeSpanTrackGaps(
+            'sfx',
+            projectTimeline.audioClips
+              .filter((a) => a.track === 'sfx')
               .map((a) => ({
                 id: a.id,
                 startSec: a.startSec,
@@ -897,7 +916,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
 
   const startAudioTrackResize = (
     e: React.MouseEvent,
-    trackKey: 'a1' | 'a2' | 'a3',
+    trackKey: 'a1' | 'a2' | 'a3' | 'a4',
   ) => {
     if (e.button !== 0) return;
     e.preventDefault();
@@ -918,7 +937,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
     window.addEventListener('mouseup', onUp);
   };
 
-  const toggleAudioTrackExpand = (trackKey: 'a1' | 'a2' | 'a3') => {
+  const toggleAudioTrackExpand = (trackKey: 'a1' | 'a2' | 'a3' | 'a4') => {
     const defaultH = trackKey === 'a1' ? 32 : 30;
     setAudioTrackHeights((prev) => ({
       ...prev,
@@ -1195,6 +1214,38 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
       loop: true,
     });
     setToast('배경음악이 트랙 A3에 추가되었습니다.');
+  };
+
+  const handleImportSfx = async () => {
+    const picked = await window.flowcut.pickFile({
+      title: '효과음(SFX) 가져오기',
+      filters: [{ name: 'Audio', extensions: ['mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac'] }],
+    });
+    if (!picked) return;
+    const res = await window.flowcut.importAsset({
+      projectId: project.id,
+      sourcePath: picked,
+      subdir: 'assets/audio',
+    });
+    const name = picked.split(/[\\/]/).pop() || '효과음';
+    const dur = Math.max(0.3, res.durationSec || 3);
+    const newId = uuidv4();
+    addAudioClip({
+      id: newId,
+      track: 'sfx',
+      name,
+      filePath: res.filePath,
+      sourceDurationSec: dur,
+      startSec: Math.max(0, Number(currentTimeSec.toFixed(2))),
+      trimStartSec: 0,
+      trimEndSec: dur,
+      volume: 1,
+      fadeInSec: 0,
+      fadeOutSec: 0,
+      loop: false,
+    });
+    selectAudio(newId);
+    setToast('효과음이 트랙 A4에 추가되었습니다.');
   };
 
   const startTrimDrag = (
@@ -2194,6 +2245,14 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
           >
             <Music className="w-3.5 h-3.5 text-emerald-400" />
             BGM 추가
+          </button>
+          <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
+          <button
+            onClick={() => void handleImportSfx()}
+            className="flex items-center gap-1 px-0.5 py-0 text-[11.5px] text-zinc-200 hover:text-zinc-100 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+          >
+            <Volume2 className="w-3.5 h-3.5 text-amber-400" />
+            효과음 추가
           </button>
           <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
           <button
@@ -3263,7 +3322,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
               {renderSourceDropIndicator('tts')}
               {renderTrackGaps(ttsGaps)}
               {timeline.audioClips
-                .filter((a) => a.track !== 'bgm')
+                .filter((a) => a.track === 'tts')
                 .map((ac) => {
                   const dur = Math.max(0.2, ac.trimEndSec - ac.trimStartSec);
                   return (
@@ -3319,7 +3378,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
           {/* A3: BGM */}
           <div
             style={{ height: `${audioTrackHeights.a3}px` }}
-            className="flex relative"
+            className="flex border-b border-zinc-800/70 relative"
           >
             <div
               onMouseDown={(e) => e.stopPropagation()}
@@ -3412,6 +3471,105 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
               onMouseDown={(e) => startAudioTrackResize(e, 'a3')}
               title="드래그하여 배경음악 트랙 높이 조절"
               className="absolute left-0 right-0 bottom-0 h-1.5 cursor-ns-resize z-40 hover:bg-emerald-400/40"
+            />
+          </div>
+
+          {/* A4: SFX */}
+          <div
+            style={{ height: `${audioTrackHeights.a4}px` }}
+            className="flex relative"
+          >
+            <div
+              onMouseDown={(e) => e.stopPropagation()}
+              className="w-[204px] shrink-0 border-r border-zinc-800 px-2 flex items-center justify-between gap-1 text-[11.5px] font-medium text-amber-300 bg-zinc-900 sticky left-0 z-40"
+            >
+              <span className="truncate">A4 효과음</span>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => toggleAudioTrackExpand('a4')}
+                  className="px-1 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/30 border border-amber-500/30 text-[11px] text-amber-200 cursor-pointer"
+                  title="효과음 트랙 높이 확장/축소 (아래 경계선 드래그로도 조절 가능)"
+                >
+                  {audioTrackHeights.a4 > 64 ? '축소' : '확장'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleImportSfx()}
+                  className="px-1.5 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/30 border border-amber-500/30 text-[11px] text-amber-200 cursor-pointer shrink-0"
+                  title="효과음 파일 가져오기"
+                >
+                  + 파일
+                </button>
+              </div>
+            </div>
+            <div
+              {...getTrackDropHandlers('sfx')}
+              className={`relative flex-1 bg-zinc-950/30 transition-colors ${getTrackDropHighlightClass('sfx')}`}
+            >
+              {renderSourceDropIndicator('sfx')}
+              {renderTrackGaps(sfxGaps)}
+              {timeline.audioClips
+                .filter((a) => a.track === 'sfx')
+                .map((ac) => {
+                  const visDur = getAudioClipTimelineDuration(
+                    ac,
+                    Math.max(10, computeTotalTimelineDuration(timeline) - ac.startSec),
+                  );
+                  return (
+                    <div
+                      key={ac.id}
+                      data-timeline-item-kind="audio"
+                      data-timeline-item-id={ac.id}
+                      onMouseDown={(e) => startAudioMoveDrag(e, ac.id, ac.startSec, visDur)}
+                      onContextMenu={(e) => openItemContextMenu(e, 'audio', ac.id, ac.name)}
+                      style={{
+                        left: `${ac.startSec * timelineZoom}px`,
+                        width: `${Math.max(24, visDur * timelineZoom)}px`,
+                      }}
+                      title="드래그하여 효과음 위치 이동 (앞/뒤 끝 드래그로 길이 조절)"
+                      className={`group absolute top-1 bottom-1 rounded overflow-hidden cursor-grab active:cursor-grabbing border ${
+                        selectedAudioIds.includes(ac.id) || selectedAudioId === ac.id
+                          ? 'bg-amber-950/75 border-amber-300 ring-1 ring-amber-400/60 text-white'
+                          : 'bg-amber-950/45 border-amber-500/40 text-amber-200'
+                      }`}
+                    >
+                      <div
+                        onMouseDown={(e) => startBgmResizeDrag(e, ac, 'left', visDur)}
+                        title="드래그하여 효과음 앞부분 길이 조절"
+                        className="z-20 absolute left-0 top-0 bottom-0 w-2.5 cursor-ew-resize rounded-l bg-amber-300/0 hover:bg-amber-300/75"
+                      />
+                      <AudioWaveform
+                        filePath={ac.filePath}
+                        sourceDurationSec={ac.sourceDurationSec}
+                        trimStartSec={ac.trimStartSec}
+                        trimEndSec={ac.trimEndSec}
+                        color="#fcd34d"
+                        loop={ac.loop}
+                        displayDurationSec={visDur}
+                        volume={ac.volume}
+                      />
+                      <div className="relative z-10 px-2.5 py-0.5 text-[11px] truncate flex items-center justify-between pointer-events-none drop-shadow">
+                        <span className="truncate">
+                          {ac.name} {ac.loop ? '(반복)' : ''}
+                        </span>
+                        <span className="text-[10px] opacity-75 ml-2 shrink-0">
+                          {visDur.toFixed(1)}s · 볼륨 {Math.round(ac.volume * 100)}%
+                        </span>
+                      </div>
+                      <div
+                        onMouseDown={(e) => startBgmResizeDrag(e, ac, 'right', visDur)}
+                        title="드래그하여 효과음 뒷부분 길이 조절"
+                        className="z-20 absolute right-0 top-0 bottom-0 w-2.5 cursor-ew-resize rounded-r bg-amber-300/0 hover:bg-amber-300/75"
+                      />
+                    </div>
+                  );
+                })}
+            </div>
+            <div
+              onMouseDown={(e) => startAudioTrackResize(e, 'a4')}
+              title="드래그하여 효과음 트랙 높이 조절"
+              className="absolute left-0 right-0 bottom-0 h-1.5 cursor-ns-resize z-40 hover:bg-amber-400/40"
             />
           </div>
         </div>

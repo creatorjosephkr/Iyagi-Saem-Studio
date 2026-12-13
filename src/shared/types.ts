@@ -275,6 +275,7 @@ export interface AudioMixSettings {
   clipMasterVolume: number; // 0 ~ 2.0
   ttsMasterVolume: number; // 0 ~ 2.0
   bgmMasterVolume: number; // 0 ~ 2.0
+  sfxMasterVolume?: number; // 0 ~ 2.0 (default 1.0)
   autoDucking: boolean;
   duckingAmountDb: number; // e.g. -12
 }

@@ -1544,4 +1544,67 @@ describe('timelineUtils', () => {
     expect(wins[1].timelineStartSec).toBe(4.5);
     expect(wins[1].transitionInSec).toBe(0);
   });
+
+  it('handles A4 sfx clips independently for gap deletion, playhead trim, and track drop allowlist', () => {
+    const project = createEmptyProject('sfx-track-test', 'shorts');
+    project.timeline.audioClips = [
+      {
+        id: 'tts1',
+        track: 'tts',
+        name: 'TTS 1',
+        filePath: '/tmp/tts1.wav',
+        sourceDurationSec: 2,
+        startSec: 1,
+        trimStartSec: 0,
+        trimEndSec: 2,
+        volume: 1,
+        fadeInSec: 0,
+        fadeOutSec: 0,
+        loop: false,
+      },
+      {
+        id: 'sfx1',
+        track: 'sfx',
+        name: 'Whoosh',
+        filePath: '/tmp/whoosh.wav',
+        sourceDurationSec: 4,
+        startSec: 2,
+        trimStartSec: 0,
+        trimEndSec: 4,
+        volume: 0.8,
+        fadeInSec: 0.1,
+        fadeOutSec: 0.2,
+        loop: false,
+      },
+      {
+        id: 'sfx2',
+        track: 'sfx',
+        name: 'Ding',
+        filePath: '/tmp/ding.wav',
+        sourceDurationSec: 2,
+        startSec: 8,
+        trimStartSec: 0,
+        trimEndSec: 2,
+        volume: 1,
+        fadeInSec: 0,
+        fadeOutSec: 0,
+        loop: false,
+      },
+    ];
+
+    const gapRes = deleteTimelineTrackGap(project.timeline, 'sfx', 'sfx2');
+    expect(gapRes.deletedGapSec).toBe(2);
+    expect(gapRes.timeline.audioClips.find((a) => a.id === 'sfx2')?.startSec).toBe(6);
+    // TTS clip on A2 must remain untouched
+    expect(gapRes.timeline.audioClips.find((a) => a.id === 'tts1')?.startSec).toBe(1);
+
+    const trimRes = trimSelectedTimelineItemsAtPlayhead(
+      gapRes.timeline,
+      { clipIds: [], audioIds: ['sfx1'], subtitleIds: [], textIds: [], aiDisclosure: false },
+      3.5,
+      'right',
+    );
+    expect(trimRes.didTrim).toBe(true);
+    expect(trimRes.timeline.audioClips.find((a) => a.id === 'sfx1')?.trimEndSec).toBe(1.5);
+  });
 });
