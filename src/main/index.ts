@@ -595,13 +595,30 @@ function registerIpcHandlers(): void {
       options: {
         title: string;
         defaultPath?: string;
+        projectId?: string;
+        defaultFileName?: string;
         filters?: Array<{ name: string; extensions: string[] }>;
       },
     ) => {
       if (!mainWindow) return null;
+      let resolvedDefaultPath = options.defaultPath
+        ? path.normalize(options.defaultPath)
+        : undefined;
+      if (options.projectId) {
+        try {
+          const projectDir = await projectStore.getProjectDir(options.projectId);
+          await fsp.mkdir(projectDir, { recursive: true });
+          const baseName =
+            options.defaultFileName ||
+            (resolvedDefaultPath ? path.basename(resolvedDefaultPath) : '');
+          resolvedDefaultPath = baseName ? path.join(projectDir, baseName) : projectDir;
+        } catch {
+          // fallback to options.defaultPath
+        }
+      }
       const res = await dialog.showSaveDialog(mainWindow, {
         title: options.title,
-        defaultPath: options.defaultPath,
+        defaultPath: resolvedDefaultPath,
         filters: options.filters,
       });
       return res.canceled ? null : res.filePath ?? null;

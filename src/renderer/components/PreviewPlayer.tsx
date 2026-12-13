@@ -814,11 +814,11 @@ export const PreviewPlayer: React.FC = () => {
     };
   }, [projectIdForCanvas, projectFormatForCanvas, previewQuality, qualityScale]);
 
-  // Draw live WYSIWYG overlay canvas (desynchronized GPU-friendly context + skip static duplicate frames)
+  // Draw live WYSIWYG overlay canvas (skip static duplicate frames during playback)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !project) return;
-    const ctx = canvas.getContext('2d', { alpha: true, desynchronized: true });
+    const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
     const activeSubs = project.timeline.subtitles.filter(

@@ -51,6 +51,8 @@ export interface FlowCutApi {
   pickSaveFile: (options: {
     title: string;
     defaultPath?: string;
+    projectId?: string;
+    defaultFileName?: string;
     filters?: Array<{ name: string; extensions: string[] }>;
   }) => Promise<string | null>;
 

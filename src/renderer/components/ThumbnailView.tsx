@@ -119,9 +119,9 @@ export const ThumbnailView: React.FC = () => {
     setSettingsOpen,
     capturePlayheadAsThumbnailBg,
     setToast,
-    showSafeZone,
-    setShowSafeZone,
   } = useAppStore();
+
+  const [showSafeZone, setShowSafeZone] = useState(true);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageContainerRef = useRef<HTMLDivElement | null>(null);
@@ -285,32 +285,49 @@ export const ThumbnailView: React.FC = () => {
           const shadowBlur = Math.max(0, layer.shadowBlur ?? 16);
           const shadowOffsetX = layer.shadowOffsetX ?? 0;
           const shadowOffsetY = layer.shadowOffsetY ?? 6;
-          ctx.shadowColor = shadowEnabled
-            ? formatRgbaColor(shadowColorHex, shadowOpacity / 100)
-            : 'transparent';
-          ctx.shadowBlur = shadowEnabled ? shadowBlur : 0;
-          ctx.shadowOffsetX = shadowEnabled ? shadowOffsetX : 0;
-          ctx.shadowOffsetY = shadowEnabled ? shadowOffsetY : 0;
+          const userShadowRgba = formatRgbaColor(shadowColorHex, shadowOpacity / 100);
+          const applyUserShadow = () => {
+            ctx.shadowColor = shadowEnabled ? userShadowRgba : 'transparent';
+            ctx.shadowBlur = shadowEnabled ? shadowBlur : 0;
+            ctx.shadowOffsetX = shadowEnabled ? shadowOffsetX : 0;
+            ctx.shadowOffsetY = shadowEnabled ? shadowOffsetY : 0;
+          };
+          const clearShadow = () => {
+            ctx.shadowColor = 'transparent';
+            ctx.shadowBlur = 0;
+            ctx.shadowOffsetX = 0;
+            ctx.shadowOffsetY = 0;
+          };
+
           const scaledStrokeW = layer.strokeWidth * glyph.scale;
           const strokeStyle = layer.strokeStyle ?? 'solid';
-          if (scaledStrokeW > 0 && layer.strokeColor !== 'transparent') {
+          const hasStroke = scaledStrokeW > 0 && layer.strokeColor !== 'transparent';
+
+          if (hasStroke) {
             ctx.lineJoin = 'round';
             ctx.miterLimit = 2;
+
             if (strokeStyle === 'double') {
               const outerContrast =
                 layer.strokeColor.toUpperCase() === '#FFFFFF' ? '#000000' : '#FFFFFF';
+              applyUserShadow();
               ctx.strokeStyle = outerContrast;
               ctx.lineWidth = scaledStrokeW * 1.65;
               ctx.strokeText(glyph.ch, 0, 0);
 
-              ctx.shadowColor = 'transparent';
-              ctx.shadowBlur = 0;
-              ctx.shadowOffsetX = 0;
-              ctx.shadowOffsetY = 0;
+              clearShadow();
               ctx.strokeStyle = layer.strokeColor;
               ctx.lineWidth = scaledStrokeW;
               ctx.strokeText(glyph.ch, 0, 0);
             } else if (strokeStyle === 'neon') {
+              // First render user drop shadow behind the full glyph+stroke silhouette
+              if (shadowEnabled) {
+                applyUserShadow();
+                ctx.strokeStyle = layer.strokeColor;
+                ctx.lineWidth = scaledStrokeW * 1.15;
+                ctx.strokeText(glyph.ch, 0, 0);
+              }
+              // Then render neon outer glow & core stroke on top
               ctx.shadowColor = layer.strokeColor;
               ctx.shadowBlur = Math.max(18, scaledStrokeW * 2.2);
               ctx.shadowOffsetX = 0;
@@ -324,33 +341,38 @@ export const ThumbnailView: React.FC = () => {
               ctx.strokeText(glyph.ch, 0, 0);
             } else if (strokeStyle === 'shadow3d') {
               const depthSteps = Math.max(4, Math.round(scaledStrokeW * 0.65));
-              ctx.shadowColor = 'transparent';
-              ctx.shadowBlur = 0;
-              ctx.shadowOffsetX = 0;
-              ctx.shadowOffsetY = 0;
               ctx.strokeStyle = layer.strokeColor;
               ctx.fillStyle = layer.strokeColor;
               ctx.lineWidth = Math.max(2, scaledStrokeW * 0.7);
               for (let step = depthSteps; step >= 1; step--) {
+                // Cast user drop shadow from the deepest 3D extrusion layer
+                if (step === depthSteps) {
+                  applyUserShadow();
+                } else {
+                  clearShadow();
+                }
                 const dx = step * 0.8;
                 const dy = step * 0.9;
                 ctx.strokeText(glyph.ch, dx, dy);
                 ctx.fillText(glyph.ch, dx, dy);
               }
+              clearShadow();
               ctx.lineWidth = scaledStrokeW;
               ctx.strokeText(glyph.ch, 0, 0);
             } else {
+              applyUserShadow();
               ctx.strokeStyle = layer.strokeColor;
               ctx.lineWidth = scaledStrokeW;
               ctx.strokeText(glyph.ch, 0, 0);
             }
-            ctx.shadowColor = 'transparent';
-            ctx.shadowBlur = 0;
-            ctx.shadowOffsetX = 0;
-            ctx.shadowOffsetY = 0;
+            clearShadow();
+            ctx.fillStyle = layer.color;
+            ctx.fillText(glyph.ch, 0, 0);
+          } else {
+            applyUserShadow();
+            ctx.fillStyle = layer.color;
+            ctx.fillText(glyph.ch, 0, 0);
           }
-          ctx.fillStyle = layer.color;
-          ctx.fillText(glyph.ch, 0, 0);
           ctx.restore();
         }
       }
@@ -602,6 +624,8 @@ export const ThumbnailView: React.FC = () => {
     try {
       const pickedPath = await window.flowcut.pickSaveFile({
         title: '썸네일 JPG 저장',
+        projectId: project.id,
+        defaultFileName: defaultFilename,
         defaultPath,
         filters: [{ name: 'JPEG 이미지', extensions: ['jpg', 'jpeg'] }],
       });
