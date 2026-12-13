@@ -2635,17 +2635,18 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                       onSelect: () => selectSubtitle(sub.id),
                       onUpdate: (nextStart, nextEnd, recordUndo) =>
                         updateSubtitle(sub.id, { startSec: nextStart, endSec: nextEnd }, recordUndo),
-                      onClickWithoutDrag: () => {
-                        selectSubtitle(sub.id, true);
-                      },
                     })
                   }
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    selectSubtitle(sub.id, true);
+                  }}
                   onContextMenu={(e) => openItemContextMenu(e, 'subtitle', sub.id, sub.text || '자막')}
                   style={{
                     left: `${sub.startSec * timelineZoom}px`,
                     width: `${subWidthPx}px`,
                   }}
-                  title="드래그: 이동 · 좌우 끝 클릭: 페이드 인/아웃 · 좌우 끝 드래그: 길이 조절"
+                  title="클릭: 선택 (Backspace/Delete 삭제) · 더블클릭: 텍스트 편집 · 드래그: 이동"
                   className={`absolute top-1 bottom-1 rounded px-1.5 text-[11px] flex items-center cursor-grab active:cursor-grabbing border overflow-hidden ${
                     selectedSubtitleIds.includes(sub.id) || selectedSubtitleId === sub.id
                       ? 'bg-amber-500/50 border-amber-200 ring-1 ring-amber-300/60 text-white'
@@ -3276,13 +3277,18 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                         left: `${ac.startSec * timelineZoom}px`,
                         width: `${Math.max(24, dur * timelineZoom)}px`,
                       }}
-                      title="드래그하여 내레이션 위치 이동 (재생헤드에 스냅)"
-                      className={`absolute top-1 bottom-1 rounded overflow-hidden cursor-grab active:cursor-grabbing border ${
+                      title="드래그하여 내레이션 위치 이동 (앞/뒤 끝 드래그로 길이 조절)"
+                      className={`group absolute top-1 bottom-1 rounded overflow-hidden cursor-grab active:cursor-grabbing border ${
                         selectedAudioIds.includes(ac.id) || selectedAudioId === ac.id
                           ? 'bg-violet-950/75 border-violet-300 ring-1 ring-violet-400/60 text-white'
                           : 'bg-violet-950/45 border-violet-500/40 text-violet-200'
                       }`}
                     >
+                      <div
+                        onMouseDown={(e) => startBgmResizeDrag(e, ac, 'left', dur)}
+                        title="드래그하여 음성 앞부분 길이 조절"
+                        className="z-20 absolute left-0 top-0 bottom-0 w-2.5 cursor-ew-resize rounded-l bg-violet-300/0 hover:bg-violet-300/75"
+                      />
                       <AudioWaveform
                         filePath={ac.filePath}
                         sourceDurationSec={ac.sourceDurationSec}
@@ -3291,9 +3297,14 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                         color="#c4b5fd"
                         volume={ac.volume}
                       />
-                      <div className="relative z-10 px-2 py-0.5 text-[11px] truncate pointer-events-none drop-shadow">
+                      <div className="relative z-10 px-2.5 py-0.5 text-[11px] truncate pointer-events-none drop-shadow">
                         {ac.name}
                       </div>
+                      <div
+                        onMouseDown={(e) => startBgmResizeDrag(e, ac, 'right', dur)}
+                        title="드래그하여 음성 뒷부분 길이 조절"
+                        className="z-20 absolute right-0 top-0 bottom-0 w-2.5 cursor-ew-resize rounded-r bg-violet-300/0 hover:bg-violet-300/75"
+                      />
                     </div>
                   );
                 })}

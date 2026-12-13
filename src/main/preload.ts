@@ -148,7 +148,7 @@ export interface FlowCutApi {
   getAudioWaveform: (params: {
     filePath: string;
     buckets?: number;
-  }) => Promise<{ peaks: number[]; hasAudio: boolean }>;
+  }) => Promise<{ peaks: number[]; hasAudio: boolean; durationSec?: number }>;
   installFfmpeg: () => Promise<{ ffmpegPath: string; ffprobePath: string }>;
   cancelFfmpegInstall: () => Promise<void>;
   installWhisper: () => Promise<{ binPath: string; modelPath: string }>;

@@ -1332,7 +1332,8 @@ export async function convertImageToKenBurnsClip(options: {
     : new Error(`이미지를 영상 클립으로 변환하지 못했습니다: ${String(lastErr)}`);
 }
 
-const waveformCache = new Map<string, { peaks: number[]; hasAudio: boolean }>();
+const WAVEFORM_SAMPLE_RATE = 8000;
+const waveformCache = new Map<string, { peaks: number[]; hasAudio: boolean; durationSec: number }>();
 
 export function computePcmPeaks(pcm: Buffer, buckets: number): number[] {
   const safeBuckets = Math.max(1, Math.min(2000, Math.floor(buckets)));
@@ -1356,17 +1357,17 @@ export function computePcmPeaks(pcm: Buffer, buckets: number): number[] {
 
 export async function extractAudioWaveformPeaks(
   filePath: string,
-  buckets = 320,
+  buckets = 480,
   customFfmpegPath?: string,
-): Promise<{ peaks: number[]; hasAudio: boolean }> {
+): Promise<{ peaks: number[]; hasAudio: boolean; durationSec: number }> {
   if (!filePath || !fs.existsSync(filePath)) {
-    return { peaks: [], hasAudio: false };
+    return { peaks: [], hasAudio: false, durationSec: 0 };
   }
   let mtimeMs = 0;
   try {
     mtimeMs = (await fsp.stat(filePath)).mtimeMs;
   } catch {
-    return { peaks: [], hasAudio: false };
+    return { peaks: [], hasAudio: false, durationSec: 0 };
   }
   const cacheKey = `${filePath}:${mtimeMs}:${buckets}`;
   const cached = waveformCache.get(cacheKey);
@@ -1374,18 +1375,31 @@ export async function extractAudioWaveformPeaks(
 
   const ffmpegPath = await resolveBinaryPath('ffmpeg', customFfmpegPath);
   if (!ffmpegPath) {
-    return { peaks: [], hasAudio: false };
+    return { peaks: [], hasAudio: false, durationSec: 0 };
   }
 
   return new Promise((resolve) => {
-    const args = ['-v', 'error', '-i', filePath, '-vn', '-ac', '1', '-ar', '4000', '-f', 's16le', 'pipe:1'];
+    const args = [
+      '-v',
+      'error',
+      '-i',
+      filePath,
+      '-vn',
+      '-ac',
+      '1',
+      '-ar',
+      String(WAVEFORM_SAMPLE_RATE),
+      '-f',
+      's16le',
+      'pipe:1',
+    ];
     const proc = spawn(ffmpegPath, args, { windowsHide: true });
     const chunks: Buffer[] = [];
     let totalBytes = 0;
-    const MAX_PCM_BYTES = 16 * 1024 * 1024;
+    const MAX_PCM_BYTES = 32 * 1024 * 1024;
     let settled = false;
 
-    const finish = (res: { peaks: number[]; hasAudio: boolean }) => {
+    const finish = (res: { peaks: number[]; hasAudio: boolean; durationSec: number }) => {
       if (settled) return;
       settled = true;
       waveformCache.set(cacheKey, res);
@@ -1398,7 +1412,7 @@ export async function extractAudioWaveformPeaks(
       } catch {
         // ignore
       }
-      finish({ peaks: [], hasAudio: false });
+      finish({ peaks: [], hasAudio: false, durationSec: 0 });
     }, 15000);
 
     proc.stdout.on('data', (chunk: Buffer) => {
@@ -1410,18 +1424,19 @@ export async function extractAudioWaveformPeaks(
 
     proc.on('error', () => {
       clearTimeout(timer);
-      finish({ peaks: [], hasAudio: false });
+      finish({ peaks: [], hasAudio: false, durationSec: 0 });
     });
 
     proc.on('close', (code) => {
       clearTimeout(timer);
       if (code !== 0 || totalBytes < 2) {
-        finish({ peaks: [], hasAudio: false });
+        finish({ peaks: [], hasAudio: false, durationSec: 0 });
         return;
       }
       const buf = Buffer.concat(chunks, totalBytes);
       const peaks = computePcmPeaks(buf, buckets);
-      finish({ peaks, hasAudio: peaks.length > 0 });
+      const durationSec = Math.floor(totalBytes / 2) / WAVEFORM_SAMPLE_RATE;
+      finish({ peaks, hasAudio: peaks.length > 0, durationSec });
     });
   });
 }
