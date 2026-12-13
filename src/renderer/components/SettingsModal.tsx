@@ -15,6 +15,7 @@ import {
   Volume2,
   Square,
   Loader2,
+  Trash2,
 } from 'lucide-react';
 import { GEMINI_TTS_VOICES } from '../../shared/presets';
 import type {
@@ -93,12 +94,16 @@ export const SettingsModal: React.FC = () => {
   const [connectingYt, setConnectingYt] = useState(false);
   const [previewingTts, setPreviewingTts] = useState(false);
   const [playingTts, setPlayingTts] = useState(false);
+  const [uninstallingTools, setUninstallingTools] = useState(false);
+  const [confirmUninstallTools, setConfirmUninstallTools] = useState(false);
   const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
   const { dragProps, isDragging } = useDraggableModal(settingsOpen);
 
   useEffect(() => {
     if (settingsOpen) {
       setActiveTab(settingsInitialTab);
+    } else {
+      setConfirmUninstallTools(false);
     }
   }, [settingsOpen, settingsInitialTab]);
 
@@ -299,6 +304,20 @@ export const SettingsModal: React.FC = () => {
     const updated = await window.flowcut.getSettings();
     useAppStore.setState({ settings: updated });
     setToast('YouTube 연결이 해제되었습니다.');
+  };
+
+  const handleUninstallAllManagedTools = async () => {
+    setUninstallingTools(true);
+    try {
+      const res = await window.flowcut.uninstallAllManagedTools();
+      await refreshDiagnostics();
+      setToast(res.message);
+    } catch (err) {
+      setToast(`추가 설치 제거 실패: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setUninstallingTools(false);
+      setConfirmUninstallTools(false);
+    }
   };
 
   return (
@@ -595,6 +614,63 @@ export const SettingsModal: React.FC = () => {
                     SA3 설치하기
                   </button>
                 ) : null}
+              </div>
+            </div>
+          </section>
+
+          {/* Uninstall all app-managed optional dependencies */}
+          <section className="p-4 rounded-xl bg-red-500/5 border border-red-500/25 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-2 text-sm font-semibold text-red-200">
+                  <Trash2 className="w-4 h-4 text-red-400 shrink-0" />
+                  추가 설치 항목 모두 제거
+                </div>
+                <p className="text-xs text-zinc-400">
+                  앱에서 설치한 FFmpeg · Whisper · Muse CLI · SA3 런타임과 모델 파일을 모두 삭제합니다. (프로젝트 파일과 설정은 유지되며, 시스템에 별도 설치된 도구는 삭제하지 않습니다.)
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {confirmUninstallTools ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={uninstallingTools}
+                      onClick={() => setConfirmUninstallTools(false)}
+                      className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 cursor-pointer disabled:opacity-50"
+                    >
+                      취소
+                    </button>
+                    <button
+                      type="button"
+                      disabled={uninstallingTools}
+                      onClick={() => void handleUninstallAllManagedTools()}
+                      className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      {uninstallingTools ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          제거 중...
+                        </>
+                      ) : (
+                        <>
+                          <Trash2 className="w-3.5 h-3.5" />
+                          정말 모두 제거
+                        </>
+                      )}
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={uninstallingTools}
+                    onClick={() => setConfirmUninstallTools(true)}
+                    className="px-3 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/35 text-xs font-semibold text-red-200 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    추가 설치 모두 제거
+                  </button>
+                )}
               </div>
             </div>
           </section>

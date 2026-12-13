@@ -157,6 +157,11 @@ export interface FlowCutApi {
   cancelWhisperInstall: () => Promise<void>;
   installMuseCli: () => Promise<{ binPath: string; version?: string }>;
   cancelMuseCliInstall: () => Promise<void>;
+  uninstallAllManagedTools: () => Promise<{
+    ok: boolean;
+    removed: string[];
+    message: string;
+  }>;
 
   // Ego Browser + Google Flow
   openFlowWorkspace: (project: ProjectData) => Promise<number | null>;
@@ -382,6 +387,7 @@ const api: FlowCutApi = {
   cancelWhisperInstall: () => ipcRenderer.invoke('whisper:cancelInstall'),
   installMuseCli: () => ipcRenderer.invoke('museCli:install'),
   cancelMuseCliInstall: () => ipcRenderer.invoke('museCli:cancelInstall'),
+  uninstallAllManagedTools: () => ipcRenderer.invoke('system:uninstallAllManagedTools'),
 
   openFlowWorkspace: (project) => ipcRenderer.invoke('flow:openWorkspace', project),
   runFlowStage: (params) => ipcRenderer.invoke('flow:runStage', params),

@@ -39,6 +39,7 @@ import {
   checkMuseCliStatus,
   exportMuseCliCookiesFromBrowser,
   installMuseCli,
+  uninstallMuseCli,
   saveMuseCliCookiesFromJar,
   saveMuseCliCookiesManual,
 } from './services/museCliService';
@@ -1000,6 +1001,43 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('ffmpeg:cancelInstall', () => {
     activeFfmpegInstallAbort?.abort();
+  });
+
+  ipcMain.handle('system:uninstallAllManagedTools', async () => {
+    activeFfmpegInstallAbort?.abort();
+    activeWhisperInstallAbort?.abort();
+    activeMuseCliInstallAbort?.abort();
+    activeSa3InstallAbort?.abort();
+
+    const removed: string[] = [];
+    const managedTargets: Array<{ label: string; dir: string }> = [
+      { label: 'FFmpeg', dir: path.join(app.getPath('userData'), 'ffmpeg') },
+      { label: 'Whisper', dir: getManagedWhisperRootDir() },
+      { label: 'SA3', dir: getManagedSa3RootDir() },
+    ];
+
+    for (const target of managedTargets) {
+      if (fs.existsSync(target.dir)) {
+        try {
+          await fsp.rm(target.dir, { recursive: true, force: true });
+          removed.push(target.label);
+        } catch (err) {
+          console.warn(`Failed to remove ${target.label}:`, err);
+        }
+      }
+    }
+
+    const removedMuse = await uninstallMuseCli().catch(() => false);
+    if (removedMuse) {
+      removed.push('Muse CLI');
+    }
+
+    const message =
+      removed.length > 0
+        ? `추가 설치 항목(${removed.join(', ')})을 모두 제거했습니다.`
+        : '앱에서 설치된 추가 구성요소가 없거나 이미 제거된 상태입니다.';
+
+    return { ok: true, removed, message };
   });
 
   ipcMain.handle(

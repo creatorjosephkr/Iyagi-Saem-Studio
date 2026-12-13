@@ -734,6 +734,61 @@ export async function installMuseCli(options: {
   }
 }
 
+export async function uninstallMuseCli(): Promise<boolean> {
+  let removedAny = false;
+  const env = buildEnrichedEnv();
+
+  const uvPath = await resolveUvPath();
+  if (uvPath) {
+    try {
+      const res = await runCommandWithSignal(uvPath, ['tool', 'uninstall', 'muse-cli'], {
+        env,
+        timeoutMs: 30_000,
+      });
+      if (res.exitCode === 0) {
+        removedAny = true;
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const isWin = process.platform === 'win32';
+  const binCandidates = isWin
+    ? [
+        path.join(os.homedir(), '.local', 'bin', 'muse-cli.exe'),
+        path.join(
+          process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'),
+          'Programs',
+          'muse-cli',
+        ),
+      ]
+    : [path.join(os.homedir(), '.local', 'bin', 'muse-cli')];
+
+  for (const cand of binCandidates) {
+    if (fsSync.existsSync(cand)) {
+      try {
+        await fs.rm(cand, { recursive: true, force: true });
+        removedAny = true;
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  const configDir = path.dirname(getMuseCliCookiesPath());
+  if (fsSync.existsSync(configDir)) {
+    try {
+      await fs.rm(configDir, { recursive: true, force: true });
+      removedAny = true;
+    } catch {
+      // ignore
+    }
+  }
+
+  return removedAny;
+}
+
 export class MuseCliService {
   private activeChild: ReturnType<typeof spawn> | null = null;
   private cancelled = false;
