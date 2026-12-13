@@ -8,6 +8,14 @@ import { promisify } from 'node:util';
 import { createGunzip } from 'node:zlib';
 import { FORMAT_SPECS } from '../../shared/presets';
 import {
+  DEFAULT_PIP_ANIMATION_DURATION_SEC,
+  DEFAULT_PIP_WAVE_DISTANCE_PX,
+  DEFAULT_PIP_WAVE_PERIOD_SEC,
+  DEFAULT_PIP_WOBBLE_ANGLE_DEG,
+  DEFAULT_PIP_WOBBLE_PERIOD_SEC,
+  getPipSlideDistance,
+} from '../../shared/pipAnimation';
+import {
   computeClipWindows,
   computeExportDurationSec,
   computeTotalVideoDuration,
@@ -190,12 +198,12 @@ export async function probeMedia(
       '-v',
       'error',
       '-show_entries',
-      'format=duration:stream=codec_type,width,height,r_frame_rate',
+      'format=duration:stream=codec_type,width,height,r_frame_rate,duration',
       '-of',
       'json',
       filePath,
     ],
-    { timeout: 15000 },
+    { timeout: 45000 },
   );
 
   const parsed = JSON.parse(stdout) as {
@@ -205,6 +213,7 @@ export async function probeMedia(
       width?: number;
       height?: number;
       r_frame_rate?: string;
+      duration?: string;
     }>;
   };
 
@@ -217,8 +226,14 @@ export async function probeMedia(
     if (n > 0 && d > 0) fps = Math.round(n / d);
   }
 
+  const rawDuration =
+    Number(parsed.format?.duration) ||
+    Number(videoStream?.duration) ||
+    Number(audioStream?.duration) ||
+    0;
+
   return {
-    durationSec: Number(parsed.format?.duration || 0),
+    durationSec: Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : 0,
     width: videoStream?.width ?? 0,
     height: videoStream?.height ?? 0,
     hasAudio: Boolean(audioStream),
@@ -808,6 +823,159 @@ export function buildExportFilterGraph(
 
   // Trim final audio cleanly to totalDurationSec
   filterParts.push(`[${finalAudioLabel}]atrim=duration=${totalDurationSec.toFixed(3)}[aout]`);
+
+  // Composite V2 PIP clips above V1 video (and below subtitle/text overlay pipe)
+  const pipClips = project.timeline.pipClips ?? [];
+  for (let i = 0; i < pipClips.length; i++) {
+    const pip = pipClips[i];
+    if (!pip.filePath) continue;
+    const pipIdx = nextInputIdx++;
+    inputFiles.push(pip.filePath);
+
+    const startSec = Math.max(0, pip.startSec);
+    const dur = Math.max(0.2, pip.durationSec);
+    const endSec = startSec + dur;
+    const rawW = Math.max(16, Math.round((width * Math.max(5, Math.min(100, pip.widthPercent))) / 100));
+    const pipW = rawW % 2 === 0 ? rawW : rawW + 1;
+    const cx = Math.round((width * pip.xPercent) / 100);
+    const cy = Math.round((height * pip.yPercent) / 100);
+    const opacity = Math.max(0, Math.min(1, pip.opacity ?? 1));
+    const fadeIn = Math.max(0, Math.min(dur / 2, pip.fadeInSec ?? 0));
+    const fadeOut = Math.max(0, Math.min(dur / 2, pip.fadeOutSec ?? 0));
+    const rotDeg = pip.rotation ?? 0;
+    const entrance = pip.entranceAnimation ?? 'none';
+    const exit = pip.exitAnimation ?? 'none';
+    const animDur = Math.max(
+      0.15,
+      Math.min(dur, pip.animationDurationSec ?? DEFAULT_PIP_ANIMATION_DURATION_SEC),
+    );
+    const exitDur = Math.max(
+      0.15,
+      Math.min(dur, pip.exitAnimationDurationSec ?? DEFAULT_PIP_ANIMATION_DURATION_SEC),
+    );
+    const animDurStr = animDur.toFixed(3);
+    const exitDurStr = exitDur.toFixed(3);
+    const exitLocalStartStr = Math.max(0, dur - exitDur).toFixed(3);
+    const exitGlobalStartStr = Math.max(startSec, endSec - exitDur).toFixed(3);
+    const startSecStr = startSec.toFixed(3);
+
+    const pipFilters: string[] = [];
+    if (pip.kind === 'image') {
+      pipFilters.push(
+        `loop=loop=-1:size=1:start=0`,
+        `fps=${fps}`,
+        `trim=duration=${dur.toFixed(3)}`,
+        `setpts=PTS-STARTPTS`,
+      );
+    } else {
+      const trimStart = Math.max(0, pip.trimStartSec || 0);
+      const trimEnd = Math.max(trimStart + 0.2, trimStart + dur);
+      pipFilters.push(
+        `trim=start=${trimStart.toFixed(3)}:end=${trimEnd.toFixed(3)}`,
+        `setpts=PTS-STARTPTS`,
+        `fps=${fps}`,
+      );
+    }
+
+    pipFilters.push(`scale=${pipW}:-2:flags=lanczos`, `setsar=1`, `format=rgba`);
+
+    const scaleTerms: string[] = [];
+    if (entrance === 'zoom-in' || entrance === 'zoom-out' || entrance === 'pop') {
+      const pExpr = `min(1,max(0,t/${animDurStr}))`;
+      if (entrance === 'zoom-in') {
+        scaleTerms.push(`(0.35+0.65*(1-pow(1-${pExpr},3)))`);
+      } else if (entrance === 'zoom-out') {
+        scaleTerms.push(`(1.55-0.55*(1-pow(1-${pExpr},3)))`);
+      } else {
+        scaleTerms.push(`max(0.05,1+2.70158*pow(${pExpr}-1,3)+1.70158*pow(${pExpr}-1,2))`);
+      }
+    }
+    if (exit === 'zoom-in' || exit === 'zoom-out' || exit === 'pop') {
+      const qExpr = `min(1,max(0,(t-${exitLocalStartStr})/${exitDurStr}))`;
+      if (exit === 'zoom-in') {
+        scaleTerms.push(`(1+0.55*pow(${qExpr},3))`);
+      } else if (exit === 'zoom-out') {
+        scaleTerms.push(`(1-0.65*pow(${qExpr},3))`);
+      } else {
+        scaleTerms.push(`max(0.05,1-(2.70158*pow(${qExpr},3)-1.70158*pow(${qExpr},2)))`);
+      }
+    }
+    if (scaleTerms.length > 0) {
+      const combinedScale = scaleTerms.join('*');
+      pipFilters.push(
+        `scale=w='max(2,trunc(iw*(${combinedScale})/2)*2)':h='max(2,trunc(ih*(${combinedScale})/2)*2)':eval=frame`,
+      );
+    }
+
+    if (opacity < 0.999) {
+      pipFilters.push(`colorchannelmixer=aa=${opacity.toFixed(3)}`);
+    }
+    if (fadeIn > 0.01) {
+      pipFilters.push(`fade=t=in:st=0:d=${fadeIn.toFixed(3)}:alpha=1`);
+    } else if (entrance !== 'none') {
+      pipFilters.push(`fade=t=in:st=0:d=${(animDur * 0.35).toFixed(3)}:alpha=1`);
+    }
+    if (fadeOut > 0.01) {
+      pipFilters.push(
+        `fade=t=out:st=${Math.max(0, dur - fadeOut).toFixed(3)}:d=${fadeOut.toFixed(3)}:alpha=1`,
+      );
+    } else if (exit !== 'none') {
+      const exitFadeDur = exitDur * 0.4;
+      pipFilters.push(
+        `fade=t=out:st=${Math.max(0, dur - exitFadeDur).toFixed(3)}:d=${exitFadeDur.toFixed(3)}:alpha=1`,
+      );
+    }
+    if (pip.wobbleEnabled) {
+      const baseRad = (rotDeg * Math.PI) / 180;
+      const wobbleRad =
+        (Math.max(0, pip.wobbleAngleDeg ?? DEFAULT_PIP_WOBBLE_ANGLE_DEG) * Math.PI) / 180;
+      const wobblePeriod = Math.max(0.2, pip.wobblePeriodSec ?? DEFAULT_PIP_WOBBLE_PERIOD_SEC);
+      pipFilters.push(
+        `rotate=a='${baseRad.toFixed(5)}+sin(2*PI*t/${wobblePeriod.toFixed(3)})*${wobbleRad.toFixed(5)}':c=none:ow='hypot(iw,ih)':oh='hypot(iw,ih)'`,
+      );
+    } else if (Math.abs(rotDeg) > 0.5) {
+      const rad = (rotDeg * Math.PI) / 180;
+      pipFilters.push(`rotate=${rad.toFixed(5)}:c=none:ow=rotw(iw):oh=roth(ih)`);
+    }
+    pipFilters.push(`setpts=PTS+${startSecStr}/TB`);
+
+    const slideDist = getPipSlideDistance(width, height);
+    const invEaseExpr = `pow(1-min(1,max(0,(t-${startSecStr})/${animDurStr})),3)`;
+    const exitEaseExpr = `pow(min(1,max(0,(t-${exitGlobalStartStr})/${exitDurStr})),3)`;
+    let xExpr = `${cx}-overlay_w/2`;
+    let yExpr = `${cy}-overlay_h/2`;
+    if (entrance === 'slide-right') {
+      xExpr += `-${invEaseExpr}*${slideDist.x.toFixed(1)}`;
+    } else if (entrance === 'slide-left') {
+      xExpr += `+${invEaseExpr}*${slideDist.x.toFixed(1)}`;
+    } else if (entrance === 'slide-up') {
+      yExpr += `+${invEaseExpr}*${slideDist.y.toFixed(1)}`;
+    } else if (entrance === 'slide-down') {
+      yExpr += `-${invEaseExpr}*${slideDist.y.toFixed(1)}`;
+    }
+    if (exit === 'slide-right') {
+      xExpr += `+${exitEaseExpr}*${slideDist.x.toFixed(1)}`;
+    } else if (exit === 'slide-left') {
+      xExpr += `-${exitEaseExpr}*${slideDist.x.toFixed(1)}`;
+    } else if (exit === 'slide-up') {
+      yExpr += `-${exitEaseExpr}*${slideDist.y.toFixed(1)}`;
+    } else if (exit === 'slide-down') {
+      yExpr += `+${exitEaseExpr}*${slideDist.y.toFixed(1)}`;
+    }
+    if (pip.waveEnabled) {
+      const waveDistPx =
+        Math.max(0, pip.waveDistancePx ?? DEFAULT_PIP_WAVE_DISTANCE_PX) * (width / 1080);
+      const wavePeriod = Math.max(0.2, pip.wavePeriodSec ?? DEFAULT_PIP_WAVE_PERIOD_SEC);
+      yExpr += `+sin(2*PI*(t-${startSecStr})/${wavePeriod.toFixed(3)})*${waveDistPx.toFixed(2)}`;
+    }
+
+    filterParts.push(`[${pipIdx}:v]${pipFilters.join(',')}[pip_v_${i}]`);
+    const nextV = `vpip_${i}`;
+    filterParts.push(
+      `[${currentV}][pip_v_${i}]overlay=x='${xExpr}':y='${yExpr}':eof_action=pass:enable='between(t,${startSecStr},${endSec.toFixed(3)})',format=yuv420p[${nextV}]`,
+    );
+    currentV = nextV;
+  }
 
   // Overlay pipe input if needed (placed as last input index)
   let finalVideoLabel = currentV;

@@ -48,6 +48,16 @@ export function getEditorShortcuts(os: ShortcutOs): ShortcutItem[] {
       description: '모든 트랙 소스의 앞 · 뒤 · 연결 부분에 자석처럼 맞춰 이동',
     },
     {
+      category: '재생 / 탐색',
+      keys: ['마우스 휠'],
+      description: '타임라인 상하 스크롤',
+    },
+    {
+      category: '재생 / 탐색',
+      keys: ['Shift', '+', '마우스 휠'],
+      description: '타임라인 좌우 스크롤',
+    },
+    {
       category: '편집 / 선택',
       keys: [mod, '+', 'A'],
       description: '타임라인의 모든 클립 전체 선택',

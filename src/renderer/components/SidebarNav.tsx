@@ -9,11 +9,16 @@ import {
   Pencil,
   Check,
   X,
+  ShieldCheck,
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import type { ProjectSummary, VideoFormat } from '../../shared/types';
 
-export const SidebarNav: React.FC = () => {
+interface SidebarNavProps {
+  onOpenPrivacy: () => void;
+}
+
+export const SidebarNav: React.FC<SidebarNavProps> = ({ onOpenPrivacy }) => {
   const {
     projects,
     project,
@@ -465,6 +470,15 @@ export const SidebarNav: React.FC = () => {
             </span>
           </div>
         </div>
+
+        <button
+          type="button"
+          onClick={onOpenPrivacy}
+          className="w-full flex items-center justify-center gap-2 py-1.5 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 hover:text-zinc-100 text-xs font-medium transition cursor-pointer"
+        >
+          <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+          개인정보처리방침
+        </button>
 
         <button
           onClick={() => setSettingsOpen(true)}

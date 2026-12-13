@@ -36,11 +36,21 @@ export type TransitionType =
   | 'dissolve';
 
 export type SubtitlePresetId =
+  | 'none'
   | 'shorts-karaoke'
   | 'classic-youtube'
   | 'variety-korean'
   | 'cinematic'
   | 'pill-box';
+
+export interface CustomSubtitleStyle {
+  id: string;
+  name: string;
+  basePresetId: SubtitlePresetId;
+  fontFamily?: string;
+  styleOverride: SubtitleStyleOverride;
+  createdAt: string;
+}
 
 export type TextAnimation = 'none' | 'fade' | 'pop' | 'slide-up';
 
@@ -120,6 +130,54 @@ export interface VideoClip {
   hasAudio: boolean;
   fadeInSec?: number;
   fadeOutSec?: number;
+}
+
+export type PipEntranceAnimation =
+  | 'none'
+  | 'zoom-in'
+  | 'zoom-out'
+  | 'pop'
+  | 'slide-up'
+  | 'slide-down'
+  | 'slide-right'
+  | 'slide-left';
+
+export type PipExitAnimation = PipEntranceAnimation;
+
+export interface PipClip {
+  id: string;
+  name: string;
+  kind: 'image' | 'video';
+  filePath: string;
+  startSec: number;
+  durationSec: number;
+  sourceDurationSec: number;
+  trimStartSec: number;
+  trimEndSec: number;
+  xPercent: number; // 0 ~ 100 (center X)
+  yPercent: number; // 0 ~ 100 (center Y)
+  widthPercent: number; // 5 ~ 100 (% of canvas width)
+  opacity: number; // 0 ~ 1
+  borderRadius: number; // px on 1080 base
+  borderEnabled?: boolean;
+  borderColor?: string;
+  borderWidth?: number; // px on 1080 base
+  rotation?: number; // degrees (-180 ~ 180)
+  volume?: number; // 0 ~ 2.0 (video PIP)
+  muted?: boolean;
+  hasAudio?: boolean;
+  fadeInSec?: number;
+  fadeOutSec?: number;
+  entranceAnimation?: PipEntranceAnimation;
+  animationDurationSec?: number; // 0.15 ~ 3.0 (default 0.5)
+  exitAnimation?: PipExitAnimation;
+  exitAnimationDurationSec?: number; // 0.15 ~ 3.0 (default 0.5)
+  waveEnabled?: boolean;
+  waveDistancePx?: number; // 2 ~ 100 (px on 1080 base, default 18)
+  wavePeriodSec?: number; // 0.2 ~ 6.0 (seconds per cycle, default 1.6)
+  wobbleEnabled?: boolean;
+  wobbleAngleDeg?: number; // 1 ~ 45 (degrees, default 8)
+  wobblePeriodSec?: number; // 0.2 ~ 6.0 (seconds per cycle, default 1.0)
 }
 
 export interface TransitionItem {
@@ -247,6 +305,7 @@ export interface AiDisclosureConfig {
 export interface TimelineState {
   fps: number;
   videoClips: VideoClip[];
+  pipClips?: PipClip[];
   transitions: Record<string, TransitionItem>; // keyed by afterClipId
   audioClips: AudioClip[];
   subtitles: SubtitleSegment[];
@@ -315,6 +374,23 @@ export interface YouTubeUploadConfig {
   lastChannelUrl?: string;
 }
 
+export type MediaSourceOrigin = 'ai' | 'user';
+export type MediaSourceKind = 'image' | 'video' | 'voice' | 'music';
+
+export interface MediaSourceItem {
+  id: string;
+  name: string;
+  origin: MediaSourceOrigin;
+  kind: MediaSourceKind;
+  filePath: string;
+  isVector?: boolean;
+  vectorSvgPath?: string;
+  durationSec?: number;
+  hasAudio?: boolean;
+  createdAt: string;
+  linkedKey?: string;
+}
+
 export interface ProjectData {
   id: string;
   name: string;
@@ -326,6 +402,8 @@ export interface ProjectData {
   timeline: TimelineState;
   thumbnail: ThumbnailProject;
   upload: YouTubeUploadConfig;
+  mediaSources?: MediaSourceItem[];
+  dismissedSourceKeys?: string[];
   exportedVideoPath?: string;
   flowTaskSpaceId?: number | null;
   flowProjectUrl?: string;
@@ -415,6 +493,7 @@ export interface AppSettings {
   };
   flowSelectors: FlowSelectorConfig;
   customArtStyles: CustomArtStyle[];
+  customSubtitleStyles?: CustomSubtitleStyle[];
   theme: ThemeMode;
 }
 

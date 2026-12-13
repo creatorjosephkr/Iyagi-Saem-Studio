@@ -89,6 +89,28 @@ export const KOREAN_FONT_FAMILY =
   '"Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif';
 
 export const SUBTITLE_PRESETS: Record<SubtitlePresetId, SubtitlePresetSpec> = {
+  none: {
+    id: 'none',
+    name: '스타일 없음',
+    description: '외곽선·배경·그림자 없는 기본 텍스트',
+    fontFamily: KOREAN_FONT_FAMILY,
+    fontSizeShorts: 54,
+    fontSizeLongform: 48,
+    textColor: '#FFFFFF',
+    highlightColor: '#FFFFFF',
+    strokeColor: 'transparent',
+    strokeWidth: 0,
+    bgColor: 'transparent',
+    bgPaddingX: 0,
+    bgPaddingY: 0,
+    bgRadius: 0,
+    shadowColor: 'transparent',
+    shadowBlur: 0,
+    yPercentShorts: 74,
+    yPercentLongform: 86,
+    karaoke: false,
+    bold: false,
+  },
   'shorts-karaoke': {
     id: 'shorts-karaoke',
     name: '쇼츠 카라오케 (추천)',

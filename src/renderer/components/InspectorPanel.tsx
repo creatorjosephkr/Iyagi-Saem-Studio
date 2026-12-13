@@ -16,6 +16,7 @@ import {
   ShieldAlert,
   RotateCcw,
   ChevronDown,
+  FolderOpen,
 } from 'lucide-react';
 import {
   DEFAULT_THUMBNAIL_FONT_FAMILY,
@@ -39,8 +40,21 @@ import {
 import { useAppStore } from '../store/useAppStore';
 import { toMediaUrl } from '../utils/mediaUrl';
 import { FontSelector } from './FontSelector';
+import { SourcePanel } from './SourcePanel';
+import {
+  DEFAULT_PIP_ANIMATION_DURATION_SEC,
+  DEFAULT_PIP_WAVE_DISTANCE_PX,
+  DEFAULT_PIP_WAVE_PERIOD_SEC,
+  DEFAULT_PIP_WOBBLE_ANGLE_DEG,
+  DEFAULT_PIP_WOBBLE_PERIOD_SEC,
+  PIP_ENTRANCE_OPTIONS,
+  PIP_EXIT_OPTIONS,
+} from '../../shared/pipAnimation';
 import type {
   AiDisclosureAnimation,
+  PipEntranceAnimation,
+  PipExitAnimation,
+  CustomSubtitleStyle,
   SubtitlePresetId,
   TextAnimation,
   TextBorderStyle,
@@ -49,7 +63,125 @@ import type {
   VideoClip,
 } from '../../shared/types';
 
-type InspectorTab = 'clip' | 'subtitle' | 'text' | 'audio' | 'ai-disclosure';
+type InspectorTab = 'sources' | 'clip' | 'subtitle' | 'text' | 'audio' | 'ai-disclosure';
+
+const NumericDraftInput: React.FC<{
+  value: number;
+  min?: number;
+  max?: number;
+  step?: number;
+  className?: string;
+  onCommit: (nextValue: number) => void;
+}> = ({ value, min = 0, max, step = 0.1, className, onCommit }) => {
+  const formatVal = (n: number) => String(Number(n.toFixed(2)));
+  const [draft, setDraft] = useState<string>(() => formatVal(value));
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) {
+      setDraft(formatVal(value));
+    }
+  }, [value, focused]);
+
+  const clampVal = (n: number) => {
+    let v = Math.max(min, n);
+    if (max !== undefined) v = Math.min(max, v);
+    return Number(v.toFixed(2));
+  };
+
+  const commitDraft = () => {
+    const trimmed = draft.trim();
+    if (trimmed === '') {
+      setDraft(formatVal(value));
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) {
+      setDraft(formatVal(value));
+      return;
+    }
+    const clamped = clampVal(parsed);
+    onCommit(clamped);
+    setDraft(formatVal(clamped));
+  };
+
+  const nudge = (dir: 1 | -1) => {
+    const cur = Number.isFinite(Number(draft)) && draft.trim() !== '' ? Number(draft) : value;
+    const next = clampVal(cur + dir * step);
+    onCommit(next);
+    setDraft(formatVal(next));
+  };
+
+  return (
+    <div
+      className={`flex items-stretch bg-zinc-950 border border-zinc-800 rounded overflow-hidden focus-within:border-indigo-500 ${className || ''}`}
+    >
+      <input
+        type="text"
+        inputMode="decimal"
+        value={draft}
+        onFocus={() => setFocused(true)}
+        onBlur={() => {
+          setFocused(false);
+          commitDraft();
+        }}
+        onChange={(e) => {
+          const raw = e.target.value;
+          if (raw !== '' && !/^\d*\.?\d*$/.test(raw)) return;
+          setDraft(raw);
+          if (raw !== '' && !raw.endsWith('.')) {
+            const parsed = Number(raw);
+            if (
+              Number.isFinite(parsed) &&
+              parsed >= min &&
+              (max === undefined || parsed <= max)
+            ) {
+              onCommit(Number(parsed.toFixed(2)));
+            }
+          }
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.currentTarget.blur();
+          } else if (e.key === 'Escape') {
+            setDraft(formatVal(value));
+            e.currentTarget.blur();
+          } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+            e.preventDefault();
+            nudge(e.key === 'ArrowUp' ? 1 : -1);
+          }
+        }}
+        className="flex-1 min-w-0 bg-transparent border-0 outline-none px-1.5 py-1 text-xs text-white font-mono text-right"
+      />
+      <div className="flex flex-col border-l border-zinc-800/80 shrink-0 w-4">
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label="증가"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => nudge(1)}
+          className="flex-1 flex items-center justify-center text-zinc-400 hover:text-white hover:bg-zinc-800/70 bg-transparent border-0 cursor-pointer leading-none"
+        >
+          <svg width="8" height="5" viewBox="0 0 8 5" fill="none" aria-hidden="true">
+            <path d="M1 4L4 1L7 4" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label="감소"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => nudge(-1)}
+          className="flex-1 flex items-center justify-center text-zinc-400 hover:text-white hover:bg-zinc-800/70 bg-transparent border-0 border-t border-zinc-800/80 cursor-pointer leading-none"
+        >
+          <svg width="8" height="5" viewBox="0 0 8 5" fill="none" aria-hidden="true">
+            <path d="M1 1L4 4L7 1" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+      </div>
+    </div>
+  );
+};
 
 export const InspectorPanel: React.FC = () => {
   const {
@@ -57,6 +189,7 @@ export const InspectorPanel: React.FC = () => {
     settings,
     currentTimeSec,
     selectedClipId,
+    selectedPipId,
     selectedAudioId,
     selectedSubtitleId,
     selectedTextId,
@@ -67,6 +200,9 @@ export const InspectorPanel: React.FC = () => {
     fadeFocusRequest,
     flowLivePreview,
     updateClip,
+    addPipClip,
+    updatePipClip,
+    deletePipClip,
     setTransition,
     insertBridgeClipBetween,
     setSubtitles,
@@ -74,8 +210,10 @@ export const InspectorPanel: React.FC = () => {
     deleteSubtitle,
     selectSubtitle,
     applyPresetToAllSubtitles,
+    applyCustomSubtitleStyle,
     applyFontToAllSubtitles,
     applyStyleToAllSubtitles,
+    updateSettings,
     addTextOverlay,
     updateTextOverlay,
     deleteTextOverlay,
@@ -90,9 +228,13 @@ export const InspectorPanel: React.FC = () => {
     setToast,
   } = useAppStore();
 
-  const [tab, setTab] = useState<InspectorTab>('clip');
+  const [tab, setTab] = useState<InspectorTab>('sources');
   const [sttSource, setSttSource] = useState<'clips' | 'tts'>('clips');
   const [sttLoading, setSttLoading] = useState(false);
+  const [subtitleStyleTab, setSubtitleStyleTab] = useState<'builtin' | 'custom'>('builtin');
+  const [newCustomStyleName, setNewCustomStyleName] = useState('');
+  const [activeCustomStyleId, setActiveCustomStyleId] = useState<string | null>(null);
+  const customStyleNameInputRef = useRef<HTMLInputElement | null>(null);
   const [ttsText, setTtsText] = useState('');
   const [ttsVoice, setTtsVoice] = useState(settings?.ttsVoice || 'Kore');
   const [ttsLoading, setTtsLoading] = useState(false);
@@ -103,6 +245,7 @@ export const InspectorPanel: React.FC = () => {
   const lastBridgeNonceRef = useRef<number>(0);
   const fadeSectionRef = useRef<HTMLDivElement | null>(null);
   const lastFadeNonceRef = useRef<number>(0);
+  const lastHandledSelectionNonceRef = useRef<number>(selectionNonce);
   const selectedAudioSectionRef = useRef<HTMLDivElement | null>(null);
   const [bridgeStartFramePath, setBridgeStartFramePath] = useState<string | null>(null);
   const [bridgeEndFramePath, setBridgeEndFramePath] = useState<string | null>(null);
@@ -118,6 +261,44 @@ export const InspectorPanel: React.FC = () => {
 
   const projectId = project?.id;
   const selectedClip = project?.timeline.videoClips.find((c) => c.id === selectedClipId) || null;
+  const selectedPip = (project?.timeline.pipClips ?? []).find((p) => p.id === selectedPipId) || null;
+  const [selectedPipAspect, setSelectedPipAspect] = useState<number>(1); // height / width
+
+  useEffect(() => {
+    if (!selectedPip?.filePath) {
+      setSelectedPipAspect(1);
+      return;
+    }
+    let cancelled = false;
+    const url = toMediaUrl(selectedPip.filePath);
+    if (selectedPip.kind === 'video') {
+      const video = document.createElement('video');
+      video.preload = 'metadata';
+      video.onloadedmetadata = () => {
+        if (!cancelled && video.videoWidth > 0 && video.videoHeight > 0) {
+          setSelectedPipAspect(video.videoHeight / video.videoWidth);
+        }
+      };
+      video.onerror = () => {
+        if (!cancelled) setSelectedPipAspect(9 / 16);
+      };
+      video.src = url;
+    } else {
+      const img = new Image();
+      img.onload = () => {
+        if (!cancelled && img.naturalWidth > 0 && img.naturalHeight > 0) {
+          setSelectedPipAspect(img.naturalHeight / img.naturalWidth);
+        }
+      };
+      img.onerror = () => {
+        if (!cancelled) setSelectedPipAspect(1);
+      };
+      img.src = url;
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedPip?.filePath, selectedPip?.kind]);
   const clipIndex =
     project && selectedClip
       ? project.timeline.videoClips.findIndex((c) => c.id === selectedClip.id)
@@ -246,6 +427,12 @@ export const InspectorPanel: React.FC = () => {
   }, [fadeFocusRequest]);
 
   useEffect(() => {
+    setTab('sources');
+  }, [projectId]);
+
+  useEffect(() => {
+    if (selectionNonce === lastHandledSelectionNonceRef.current) return;
+    lastHandledSelectionNonceRef.current = selectionNonce;
     if (selectedAudioId) {
       setTab('audio');
       requestAnimationFrame(() => {
@@ -257,12 +444,15 @@ export const InspectorPanel: React.FC = () => {
       setTab('subtitle');
     } else if (selectedAiDisclosure) {
       setTab('ai-disclosure');
+    } else if (selectedPipId) {
+      setTab('clip');
     } else if (selectedClipId) {
       setTab('clip');
     }
   }, [
     selectionNonce,
     selectedClipId,
+    selectedPipId,
     selectedAudioId,
     selectedSubtitleId,
     selectedTextId,
@@ -697,8 +887,9 @@ export const InspectorPanel: React.FC = () => {
   return (
     <div className="flex flex-col h-full bg-zinc-900/90 border border-zinc-800 rounded-2xl overflow-hidden">
       {/* Tabs */}
-      <div className="grid grid-cols-5 border-b border-zinc-800 bg-zinc-950/60">
+      <div className="grid grid-cols-6 border-b border-zinc-800 bg-zinc-950/60">
         {[
+          { id: 'sources' as const, label: '소스', icon: FolderOpen },
           { id: 'clip' as const, label: '클립/전환', icon: Sliders },
           { id: 'subtitle' as const, label: '자막/STT', icon: Captions },
           { id: 'text' as const, label: '자유텍스트', icon: Type },
@@ -711,7 +902,7 @@ export const InspectorPanel: React.FC = () => {
             <button
               key={t.id}
               onClick={() => setTab(t.id)}
-              className={`py-2.5 flex flex-col items-center gap-1 text-xs font-medium border-b-2 transition cursor-pointer ${
+              className={`py-2.5 flex flex-col items-center gap-1 text-xs font-medium border-b-2 transition cursor-pointer whitespace-nowrap ${
                 active
                   ? 'border-indigo-500 text-white bg-zinc-900'
                   : 'border-transparent text-zinc-400 hover:text-zinc-200'
@@ -725,13 +916,728 @@ export const InspectorPanel: React.FC = () => {
       </div>
 
       {/* Content */}
+      {tab === 'sources' ? (
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          <SourcePanel />
+        </div>
+      ) : (
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
         {/* TAB 1: CLIP & TRANSITION */}
         {tab === 'clip' && (
           <>
-            {!selectedClip ? (
+            {selectedPip ? (
+              <div className="space-y-4">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 mb-0.5">
+                      <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 text-[10px] font-semibold">
+                        V2 PIP · {selectedPip.kind === 'image' ? '이미지' : '영상'}
+                      </span>
+                    </div>
+                    <div className="text-sm font-bold text-white truncate">{selectedPip.name}</div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const copy = {
+                          ...selectedPip,
+                          id: uuidv4(),
+                          name: `${selectedPip.name} 사본`,
+                          startSec: Number((selectedPip.startSec + 0.5).toFixed(2)),
+                          xPercent: Math.min(92, selectedPip.xPercent + 4),
+                          yPercent: Math.min(92, selectedPip.yPercent + 4),
+                        };
+                        addPipClip(copy);
+                        setToast('V2 PIP 클립을 복제했습니다.');
+                      }}
+                      className="text-xs text-zinc-400 hover:text-white bg-transparent border-0 cursor-pointer"
+                    >
+                      복제
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        deletePipClip(selectedPip.id);
+                        setToast('V2 PIP 클립을 삭제했습니다.');
+                      }}
+                      className="text-xs text-rose-400 hover:text-rose-300 bg-transparent border-0 cursor-pointer"
+                    >
+                      삭제
+                    </button>
+                  </div>
+                </div>
+
+                {/* Timing (Left 50%) + Quick Position 16:9 Canvas (Right 50%) */}
+                <div className="grid grid-cols-2 items-stretch gap-3 text-xs text-zinc-400 border-t border-zinc-800/80 pt-3">
+                  <div className="min-w-0 flex items-start gap-3">
+                    <div className="text-[11px] font-semibold text-zinc-300 whitespace-nowrap shrink-0 pt-1">
+                      타이밍
+                    </div>
+                    <div className="flex-1 min-w-0 flex flex-col gap-1.5">
+                      <label className="flex items-center justify-between gap-2">
+                        <span className="text-zinc-400 whitespace-nowrap shrink-0">
+                          시작 시간 (초)
+                        </span>
+                        <NumericDraftInput
+                          key={`pip-start-${selectedPip.id}`}
+                          min={0}
+                          step={0.1}
+                          value={selectedPip.startSec}
+                          onCommit={(nextStart) =>
+                            updatePipClip(selectedPip.id, { startSec: nextStart }, true)
+                          }
+                          className="w-20"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between gap-2">
+                        <span className="text-zinc-400 whitespace-nowrap shrink-0">
+                          재생 길이 (초)
+                        </span>
+                        <NumericDraftInput
+                          key={`pip-dur-${selectedPip.id}`}
+                          min={0.2}
+                          max={
+                            selectedPip.kind === 'video'
+                              ? Math.max(0.2, selectedPip.sourceDurationSec - selectedPip.trimStartSec)
+                              : 3600
+                          }
+                          step={0.1}
+                          value={selectedPip.durationSec}
+                          onCommit={(clamped) =>
+                            updatePipClip(
+                              selectedPip.id,
+                              {
+                                durationSec: clamped,
+                                trimEndSec:
+                                  selectedPip.kind === 'video'
+                                    ? Math.min(
+                                        selectedPip.sourceDurationSec,
+                                        selectedPip.trimStartSec + clamped,
+                                      )
+                                    : clamped,
+                              },
+                              true,
+                            )
+                          }
+                          className="w-20"
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="min-w-0 pl-3 border-l border-zinc-800/70 flex items-stretch gap-3">
+                    <div className="text-[11px] font-semibold text-zinc-300 whitespace-nowrap shrink-0 pt-1">
+                      빠른 위치
+                    </div>
+                    <div className="flex-1 min-w-0 flex">
+                      <div className="h-full w-[124px] max-w-full rounded-lg border border-zinc-800/80 bg-zinc-950/40 px-1 py-0.5 grid grid-cols-3 grid-rows-3 items-center justify-items-center">
+                        {(() => {
+                          const canvasRatio = project.format === 'shorts' ? 9 / 16 : 16 / 9;
+                          const wPct = Math.max(5, Math.min(100, selectedPip.widthPercent));
+                          const hPct = Math.max(
+                            2,
+                            Math.min(100, wPct * canvasRatio * selectedPipAspect),
+                          );
+                          const edgeMargin = 4;
+                          const leftX = Number(Math.min(50, wPct / 2 + edgeMargin).toFixed(1));
+                          const rightX = Number((100 - leftX).toFixed(1));
+                          const topY = Number(Math.min(50, hPct / 2 + edgeMargin).toFixed(1));
+                          const bottomY = Number((100 - topY).toFixed(1));
+
+                          return [
+                            { label: '좌상', x: leftX, y: topY, col: 0, row: 0 },
+                            { label: '중상', x: 50, y: topY, col: 1, row: 0 },
+                            { label: '우상', x: rightX, y: topY, col: 2, row: 0 },
+                            { label: '좌중', x: leftX, y: 50, col: 0, row: 1 },
+                            { label: '중앙', x: 50, y: 50, col: 1, row: 1 },
+                            { label: '우중', x: rightX, y: 50, col: 2, row: 1 },
+                            { label: '좌하', x: leftX, y: bottomY, col: 0, row: 2 },
+                            { label: '중하', x: 50, y: bottomY, col: 1, row: 2 },
+                            { label: '우하', x: rightX, y: bottomY, col: 2, row: 2 },
+                          ];
+                        })().map((pos) => {
+                          const isActive =
+                            Math.abs(selectedPip.xPercent - pos.x) <= 2.5 &&
+                            Math.abs(selectedPip.yPercent - pos.y) <= 2.5;
+                          const dotX = pos.col === 0 ? 3 : pos.col === 1 ? 8.5 : 14;
+                          const dotY = pos.row === 0 ? 2.75 : pos.row === 1 ? 5.25 : 7.75;
+                          return (
+                            <button
+                              key={pos.label}
+                              type="button"
+                              title={pos.label}
+                              aria-label={pos.label}
+                              onClick={() =>
+                                updatePipClip(
+                                  selectedPip.id,
+                                  { xPercent: pos.x, yPercent: pos.y },
+                                  true,
+                                )
+                              }
+                              className={`w-full h-full bg-transparent border-0 flex items-center justify-center cursor-pointer transition ${
+                                isActive
+                                  ? 'text-indigo-400 scale-105'
+                                  : 'text-zinc-400 hover:text-white'
+                              }`}
+                            >
+                              <svg
+                                width="26"
+                                height="16"
+                                viewBox="0 0 22 14"
+                                fill="none"
+                                aria-hidden="true"
+                              >
+                                <rect
+                                  x="1"
+                                  y="1"
+                                  width="20"
+                                  height="12"
+                                  rx="2"
+                                  stroke="currentColor"
+                                  strokeWidth={isActive ? '1.6' : '1.2'}
+                                  strokeOpacity={isActive ? '0.95' : '0.45'}
+                                />
+                                <rect
+                                  x={dotX}
+                                  y={dotY}
+                                  width="5"
+                                  height="3.5"
+                                  rx="0.8"
+                                  fill="currentColor"
+                                />
+                              </svg>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Position & Size Sliders */}
+                <div className="space-y-2 text-xs text-zinc-400 border-t border-zinc-800/80 pt-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-zinc-300">위치 · 크기</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updatePipClip(
+                          selectedPip.id,
+                          {
+                            xPercent: 76,
+                            yPercent: 24,
+                            widthPercent: 32,
+                            rotation: 0,
+                            opacity: 1,
+                            borderRadius: 12,
+                          },
+                          true,
+                        )
+                      }
+                      className="text-[11px] text-zinc-400 hover:text-white bg-transparent border-0 cursor-pointer flex items-center gap-1"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      초기화
+                    </button>
+                  </div>
+
+                  <div className="space-y-2 pt-1">
+                    <div className="flex items-center gap-3">
+                      <span className="w-20 shrink-0 whitespace-nowrap">가로 위치 X</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={0.5}
+                        value={selectedPip.xPercent}
+                        onChange={(e) =>
+                          updatePipClip(selectedPip.id, { xPercent: Number(e.target.value) })
+                        }
+                        className="flex-1 thumb-slim-range"
+                      />
+                      <span className="w-11 text-right font-mono shrink-0">
+                        {selectedPip.xPercent.toFixed(0)}%
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <span className="w-20 shrink-0 whitespace-nowrap">세로 위치 Y</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={0.5}
+                        value={selectedPip.yPercent}
+                        onChange={(e) =>
+                          updatePipClip(selectedPip.id, { yPercent: Number(e.target.value) })
+                        }
+                        className="flex-1 thumb-slim-range"
+                      />
+                      <span className="w-11 text-right font-mono shrink-0">
+                        {selectedPip.yPercent.toFixed(0)}%
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <span className="w-20 shrink-0 whitespace-nowrap">크기 (너비)</span>
+                      <input
+                        type="range"
+                        min={5}
+                        max={100}
+                        step={0.5}
+                        value={selectedPip.widthPercent}
+                        onChange={(e) =>
+                          updatePipClip(selectedPip.id, { widthPercent: Number(e.target.value) })
+                        }
+                        className="flex-1 thumb-slim-range"
+                      />
+                      <span className="w-11 text-right font-mono shrink-0">
+                        {selectedPip.widthPercent.toFixed(0)}%
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <span className="w-20 shrink-0 whitespace-nowrap">회전</span>
+                      <input
+                        type="range"
+                        min={-180}
+                        max={180}
+                        step={1}
+                        value={selectedPip.rotation ?? 0}
+                        onChange={(e) =>
+                          updatePipClip(selectedPip.id, { rotation: Number(e.target.value) })
+                        }
+                        className="flex-1 thumb-slim-range"
+                      />
+                      <span className="w-11 text-right font-mono shrink-0">
+                        {Math.round(selectedPip.rotation ?? 0)}°
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Style: Opacity, Radius, Border */}
+                <div className="space-y-2 text-xs text-zinc-400 border-t border-zinc-800/80 pt-3">
+                  <div className="text-[11px] font-semibold text-zinc-300">스타일</div>
+                  <div className="flex items-center gap-3">
+                    <span className="w-20 shrink-0 whitespace-nowrap">불투명도</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={1}
+                      value={Math.round((selectedPip.opacity ?? 1) * 100)}
+                      onChange={(e) =>
+                        updatePipClip(selectedPip.id, { opacity: Number(e.target.value) / 100 })
+                      }
+                      className="flex-1 thumb-slim-range"
+                    />
+                    <span className="w-11 text-right font-mono shrink-0">
+                      {Math.round((selectedPip.opacity ?? 1) * 100)}%
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className="w-20 shrink-0 whitespace-nowrap">모서리 둥글기</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={80}
+                      step={1}
+                      value={selectedPip.borderRadius ?? 0}
+                      onChange={(e) =>
+                        updatePipClip(selectedPip.id, { borderRadius: Number(e.target.value) })
+                      }
+                      className="flex-1 thumb-slim-range"
+                    />
+                    <span className="w-11 text-right font-mono shrink-0">
+                      {selectedPip.borderRadius ?? 0}px
+                    </span>
+                  </div>
+
+                  {/* Border */}
+                  <div className="flex items-center justify-between pt-1">
+                    <label className="flex items-center gap-2 cursor-pointer text-zinc-300">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(selectedPip.borderEnabled)}
+                        onChange={(e) =>
+                          updatePipClip(selectedPip.id, { borderEnabled: e.target.checked }, true)
+                        }
+                      />
+                      <span>테두리 표시</span>
+                    </label>
+                    {selectedPip.borderEnabled && (
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="color"
+                          value={selectedPip.borderColor || '#FFFFFF'}
+                          onChange={(e) =>
+                            updatePipClip(selectedPip.id, { borderColor: e.target.value })
+                          }
+                          className="w-6 h-6 rounded border border-zinc-700 bg-transparent cursor-pointer"
+                        />
+                        <input
+                          type="range"
+                          min={1}
+                          max={24}
+                          step={1}
+                          value={selectedPip.borderWidth ?? 4}
+                          onChange={(e) =>
+                            updatePipClip(selectedPip.id, { borderWidth: Number(e.target.value) })
+                          }
+                          className="w-20 thumb-slim-range"
+                        />
+                        <span className="w-8 text-right font-mono">
+                          {selectedPip.borderWidth ?? 4}px
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Animations: Fade, Entrance/Slide, Wave, Wobble */}
+                <div className="space-y-2.5 text-xs text-zinc-400 border-t border-zinc-800/80 pt-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-zinc-300">애니메이션</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updatePipClip(
+                          selectedPip.id,
+                          {
+                            fadeInSec: 0,
+                            fadeOutSec: 0,
+                            entranceAnimation: 'none',
+                            animationDurationSec: DEFAULT_PIP_ANIMATION_DURATION_SEC,
+                            exitAnimation: 'none',
+                            exitAnimationDurationSec: DEFAULT_PIP_ANIMATION_DURATION_SEC,
+                            waveEnabled: false,
+                            waveDistancePx: DEFAULT_PIP_WAVE_DISTANCE_PX,
+                            wavePeriodSec: DEFAULT_PIP_WAVE_PERIOD_SEC,
+                            wobbleEnabled: false,
+                            wobbleAngleDeg: DEFAULT_PIP_WOBBLE_ANGLE_DEG,
+                            wobblePeriodSec: DEFAULT_PIP_WOBBLE_PERIOD_SEC,
+                          },
+                          true,
+                        )
+                      }
+                      className="text-[11px] text-zinc-400 hover:text-white bg-transparent border-0 cursor-pointer flex items-center gap-1"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      초기화
+                    </button>
+                  </div>
+
+                  {/* Fade In / Out */}
+                  <div className="flex items-center gap-3">
+                    <span className="w-20 shrink-0 whitespace-nowrap">페이드 인</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={Math.min(3, selectedPip.durationSec / 2)}
+                      step={0.1}
+                      value={selectedPip.fadeInSec ?? 0}
+                      onChange={(e) =>
+                        updatePipClip(selectedPip.id, { fadeInSec: Number(e.target.value) })
+                      }
+                      className="flex-1 thumb-slim-range"
+                    />
+                    <span className="w-11 text-right font-mono shrink-0">
+                      {(selectedPip.fadeInSec ?? 0).toFixed(1)}s
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className="w-20 shrink-0 whitespace-nowrap">페이드 아웃</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={Math.min(3, selectedPip.durationSec / 2)}
+                      step={0.1}
+                      value={selectedPip.fadeOutSec ?? 0}
+                      onChange={(e) =>
+                        updatePipClip(selectedPip.id, { fadeOutSec: Number(e.target.value) })
+                      }
+                      className="flex-1 thumb-slim-range"
+                    />
+                    <span className="w-11 text-right font-mono shrink-0">
+                      {(selectedPip.fadeOutSec ?? 0).toFixed(1)}s
+                    </span>
+                  </div>
+
+                  {/* Entrance / Slide Dropdown */}
+                  <div className="flex items-center gap-3 pt-1">
+                    <span className="w-20 shrink-0 whitespace-nowrap">등장 효과</span>
+                    <select
+                      value={selectedPip.entranceAnimation ?? 'none'}
+                      onChange={(e) =>
+                        updatePipClip(
+                          selectedPip.id,
+                          { entranceAnimation: e.target.value as PipEntranceAnimation },
+                          true,
+                        )
+                      }
+                      className="flex-1 bg-zinc-950 border border-zinc-800 rounded px-2 py-1 text-xs text-white cursor-pointer"
+                    >
+                      {PIP_ENTRANCE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {(selectedPip.entranceAnimation ?? 'none') !== 'none' && (
+                    <div className="flex items-center gap-3">
+                      <span className="w-20 shrink-0 whitespace-nowrap">등장 시간</span>
+                      <input
+                        type="range"
+                        min={0.15}
+                        max={Math.max(0.2, Math.min(3, selectedPip.durationSec))}
+                        step={0.05}
+                        value={
+                          selectedPip.animationDurationSec ?? DEFAULT_PIP_ANIMATION_DURATION_SEC
+                        }
+                        onChange={(e) =>
+                          updatePipClip(selectedPip.id, {
+                            animationDurationSec: Number(e.target.value),
+                          })
+                        }
+                        className="flex-1 thumb-slim-range"
+                      />
+                      <span className="w-11 text-right font-mono shrink-0">
+                        {(
+                          selectedPip.animationDurationSec ?? DEFAULT_PIP_ANIMATION_DURATION_SEC
+                        ).toFixed(2)}
+                        s
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Exit / Slide Dropdown */}
+                  <div className="flex items-center gap-3 pt-1">
+                    <span className="w-20 shrink-0 whitespace-nowrap">퇴장 효과</span>
+                    <select
+                      value={selectedPip.exitAnimation ?? 'none'}
+                      onChange={(e) =>
+                        updatePipClip(
+                          selectedPip.id,
+                          { exitAnimation: e.target.value as PipExitAnimation },
+                          true,
+                        )
+                      }
+                      className="flex-1 bg-zinc-950 border border-zinc-800 rounded px-2 py-1 text-xs text-white cursor-pointer"
+                    >
+                      {PIP_EXIT_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {(selectedPip.exitAnimation ?? 'none') !== 'none' && (
+                    <div className="flex items-center gap-3">
+                      <span className="w-20 shrink-0 whitespace-nowrap">퇴장 시간</span>
+                      <input
+                        type="range"
+                        min={0.15}
+                        max={Math.max(0.2, Math.min(3, selectedPip.durationSec))}
+                        step={0.05}
+                        value={
+                          selectedPip.exitAnimationDurationSec ?? DEFAULT_PIP_ANIMATION_DURATION_SEC
+                        }
+                        onChange={(e) =>
+                          updatePipClip(selectedPip.id, {
+                            exitAnimationDurationSec: Number(e.target.value),
+                          })
+                        }
+                        className="flex-1 thumb-slim-range"
+                      />
+                      <span className="w-11 text-right font-mono shrink-0">
+                        {(
+                          selectedPip.exitAnimationDurationSec ?? DEFAULT_PIP_ANIMATION_DURATION_SEC
+                        ).toFixed(2)}
+                        s
+                      </span>
+                    </div>
+                  )}
+
+                  {/* In-place Wave Animation */}
+                  <div className="space-y-2 pt-1.5 border-t border-zinc-800/50">
+                    <label className="flex items-center gap-2 cursor-pointer text-zinc-300">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(selectedPip.waveEnabled)}
+                        onChange={(e) =>
+                          updatePipClip(
+                            selectedPip.id,
+                            {
+                              waveEnabled: e.target.checked,
+                              waveDistancePx:
+                                selectedPip.waveDistancePx ?? DEFAULT_PIP_WAVE_DISTANCE_PX,
+                              wavePeriodSec:
+                                selectedPip.wavePeriodSec ?? DEFAULT_PIP_WAVE_PERIOD_SEC,
+                            },
+                            true,
+                          )
+                        }
+                      />
+                      <span>웨이브 효과 (제자리)</span>
+                    </label>
+                    {selectedPip.waveEnabled && (
+                      <div className="space-y-1.5 pl-1">
+                        <div className="flex items-center gap-3">
+                          <span className="w-20 shrink-0 whitespace-nowrap">웨이브 간격</span>
+                          <input
+                            type="range"
+                            min={2}
+                            max={100}
+                            step={1}
+                            value={selectedPip.waveDistancePx ?? DEFAULT_PIP_WAVE_DISTANCE_PX}
+                            onChange={(e) =>
+                              updatePipClip(selectedPip.id, {
+                                waveDistancePx: Number(e.target.value),
+                              })
+                            }
+                            className="flex-1 thumb-slim-range"
+                          />
+                          <span className="w-11 text-right font-mono shrink-0">
+                            {Math.round(selectedPip.waveDistancePx ?? DEFAULT_PIP_WAVE_DISTANCE_PX)}
+                            px
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-3">
+                          <span className="w-20 shrink-0 whitespace-nowrap">웨이브 시간</span>
+                          <input
+                            type="range"
+                            min={0.2}
+                            max={6}
+                            step={0.1}
+                            value={selectedPip.wavePeriodSec ?? DEFAULT_PIP_WAVE_PERIOD_SEC}
+                            onChange={(e) =>
+                              updatePipClip(selectedPip.id, {
+                                wavePeriodSec: Number(e.target.value),
+                              })
+                            }
+                            className="flex-1 thumb-slim-range"
+                          />
+                          <span className="w-11 text-right font-mono shrink-0">
+                            {(selectedPip.wavePeriodSec ?? DEFAULT_PIP_WAVE_PERIOD_SEC).toFixed(1)}s
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* In-place Wobble Rotation Animation */}
+                  <div className="space-y-2 pt-1.5 border-t border-zinc-800/50">
+                    <label className="flex items-center gap-2 cursor-pointer text-zinc-300">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(selectedPip.wobbleEnabled)}
+                        onChange={(e) =>
+                          updatePipClip(
+                            selectedPip.id,
+                            {
+                              wobbleEnabled: e.target.checked,
+                              wobbleAngleDeg:
+                                selectedPip.wobbleAngleDeg ?? DEFAULT_PIP_WOBBLE_ANGLE_DEG,
+                              wobblePeriodSec:
+                                selectedPip.wobblePeriodSec ?? DEFAULT_PIP_WOBBLE_PERIOD_SEC,
+                            },
+                            true,
+                          )
+                        }
+                      />
+                      <span>까딱까딱 회전 (제자리)</span>
+                    </label>
+                    {selectedPip.wobbleEnabled && (
+                      <div className="space-y-1.5 pl-1">
+                        <div className="flex items-center gap-3">
+                          <span className="w-20 shrink-0 whitespace-nowrap">회전 각도</span>
+                          <input
+                            type="range"
+                            min={1}
+                            max={45}
+                            step={1}
+                            value={selectedPip.wobbleAngleDeg ?? DEFAULT_PIP_WOBBLE_ANGLE_DEG}
+                            onChange={(e) =>
+                              updatePipClip(selectedPip.id, {
+                                wobbleAngleDeg: Number(e.target.value),
+                              })
+                            }
+                            className="flex-1 thumb-slim-range"
+                          />
+                          <span className="w-11 text-right font-mono shrink-0">
+                            {Math.round(selectedPip.wobbleAngleDeg ?? DEFAULT_PIP_WOBBLE_ANGLE_DEG)}°
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-3">
+                          <span className="w-20 shrink-0 whitespace-nowrap">회전 시간</span>
+                          <input
+                            type="range"
+                            min={0.2}
+                            max={6}
+                            step={0.1}
+                            value={selectedPip.wobblePeriodSec ?? DEFAULT_PIP_WOBBLE_PERIOD_SEC}
+                            onChange={(e) =>
+                              updatePipClip(selectedPip.id, {
+                                wobblePeriodSec: Number(e.target.value),
+                              })
+                            }
+                            className="flex-1 thumb-slim-range"
+                          />
+                          <span className="w-11 text-right font-mono shrink-0">
+                            {(
+                              selectedPip.wobblePeriodSec ?? DEFAULT_PIP_WOBBLE_PERIOD_SEC
+                            ).toFixed(1)}
+                            s
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Video PIP Audio */}
+                {selectedPip.kind === 'video' && (
+                  <div className="space-y-2 text-xs text-zinc-400 border-t border-zinc-800/80 pt-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold text-zinc-300">PIP 영상 오디오</span>
+                      <label className="flex items-center gap-1.5 cursor-pointer text-zinc-300">
+                        <input
+                          type="checkbox"
+                          checked={selectedPip.muted !== false}
+                          onChange={(e) =>
+                            updatePipClip(selectedPip.id, { muted: e.target.checked }, true)
+                          }
+                        />
+                        <span>음소거</span>
+                      </label>
+                    </div>
+                    {selectedPip.muted === false && (
+                      <div className="flex items-center gap-3">
+                        <span className="w-20 shrink-0 whitespace-nowrap">볼륨</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={2}
+                          step={0.05}
+                          value={selectedPip.volume ?? 1}
+                          onChange={(e) =>
+                            updatePipClip(selectedPip.id, { volume: Number(e.target.value) })
+                          }
+                          className="flex-1 thumb-slim-range"
+                        />
+                        <span className="w-11 text-right font-mono shrink-0">
+                          {Math.round((selectedPip.volume ?? 1) * 100)}%
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            ) : !selectedClip ? (
               <div className="text-sm text-zinc-500 py-8 text-center">
-                타임라인 V1에서 영상 클립을 클릭하면 트리밍, 배속, 볼륨, 전환 효과를 편집할 수 있습니다.
+                타임라인 V1 영상 클립 또는 V2 PIP 클립을 클릭하면 속성을 편집할 수 있습니다.
               </div>
             ) : (
               <div className="space-y-4">
@@ -1198,25 +2104,230 @@ export const InspectorPanel: React.FC = () => {
             </div>
 
             <div className="space-y-2">
-              <label className="block text-xs font-semibold text-zinc-300">
-                전체 자막 스타일 프리셋
-              </label>
-              <div className="grid grid-cols-1 gap-1.5">
-                {Object.values(SUBTITLE_PRESETS).map((preset) => (
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-xs font-semibold text-zinc-300">
+                  전체 자막 스타일
+                </label>
+                <div className="inline-flex rounded-lg bg-zinc-950 border border-zinc-800 p-0.5 text-[11px]">
                   <button
-                    key={preset.id}
-                    onClick={() => applyPresetToAllSubtitles(preset.id as SubtitlePresetId)}
-                    className={`p-2 rounded-lg border text-left transition cursor-pointer ${
-                      project.timeline.defaultSubtitlePreset === preset.id
-                        ? 'bg-indigo-500/20 border-indigo-500 text-white'
-                        : 'bg-zinc-950 border-zinc-800 text-zinc-300 hover:border-zinc-700'
+                    type="button"
+                    onClick={() => setSubtitleStyleTab('builtin')}
+                    className={`px-2 py-0.5 rounded-md font-semibold transition cursor-pointer ${
+                      subtitleStyleTab === 'builtin'
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-zinc-400 hover:text-zinc-200'
                     }`}
                   >
-                    <div className="text-sm font-semibold">{preset.name}</div>
-                    <div className="text-xs text-zinc-400">{preset.description}</div>
+                    기본 프리셋
                   </button>
-                ))}
+                  <button
+                    type="button"
+                    onClick={() => setSubtitleStyleTab('custom')}
+                    className={`px-2 py-0.5 rounded-md font-semibold transition cursor-pointer ${
+                      subtitleStyleTab === 'custom'
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    사용자 등록 스타일
+                    {(settings?.customSubtitleStyles?.length ?? 0) > 0
+                      ? ` (${settings!.customSubtitleStyles!.length})`
+                      : ''}
+                  </button>
+                </div>
               </div>
+
+              {subtitleStyleTab === 'builtin' ? (
+                <div className="grid grid-cols-1 gap-1.5">
+                  {Object.values(SUBTITLE_PRESETS).map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => {
+                        setActiveCustomStyleId(null);
+                        applyPresetToAllSubtitles(preset.id as SubtitlePresetId);
+                      }}
+                      className={`p-2 rounded-lg border text-left transition cursor-pointer ${
+                        !activeCustomStyleId && project.timeline.defaultSubtitlePreset === preset.id
+                          ? 'bg-indigo-500/20 border-indigo-500 text-white'
+                          : 'bg-zinc-950 border-zinc-800 text-zinc-300 hover:border-zinc-700'
+                      }`}
+                    >
+                      <div className="text-sm font-semibold">{preset.name}</div>
+                      <div className="text-xs text-zinc-400">{preset.description}</div>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                (() => {
+                  const customStyles = settings?.customSubtitleStyles ?? [];
+                  const saveCurrentAsCustomStyle = async () => {
+                    const name = newCustomStyleName.trim();
+                    if (!name) {
+                      setToast('등록할 스타일 이름을 입력해주세요.');
+                      customStyleNameInputRef.current?.focus();
+                      return;
+                    }
+                    const basePreset =
+                      SUBTITLE_PRESETS[project.timeline.defaultSubtitlePreset] ??
+                      SUBTITLE_PRESETS['shorts-karaoke'];
+                    const mergedOv = {
+                      ...project.timeline.defaultSubtitleStyle,
+                      ...project.timeline.subtitles[0]?.styleOverride,
+                    };
+                    const defaultSize =
+                      project.format === 'shorts'
+                        ? basePreset.fontSizeShorts
+                        : basePreset.fontSizeLongform;
+                    const defaultY =
+                      project.format === 'shorts'
+                        ? basePreset.yPercentShorts
+                        : basePreset.yPercentLongform;
+                    const styleItem: CustomSubtitleStyle = {
+                      id: uuidv4(),
+                      name,
+                      basePresetId: project.timeline.defaultSubtitlePreset,
+                      fontFamily:
+                        mergedOv.fontFamily ||
+                        project.timeline.defaultSubtitleFontFamily ||
+                        basePreset.fontFamily,
+                      styleOverride: {
+                        fontFamily:
+                          mergedOv.fontFamily ||
+                          project.timeline.defaultSubtitleFontFamily ||
+                          basePreset.fontFamily,
+                        fontSize: mergedOv.fontSize ?? defaultSize,
+                        yPercent: mergedOv.yPercent ?? defaultY,
+                        textColor: mergedOv.textColor ?? basePreset.textColor,
+                        strokeColor: mergedOv.strokeColor ?? basePreset.strokeColor,
+                        strokeWidth: mergedOv.strokeWidth ?? basePreset.strokeWidth,
+                        strokeStyle: mergedOv.strokeStyle ?? 'solid',
+                        bgColor: mergedOv.bgColor ?? basePreset.bgColor,
+                        bgOpacity: mergedOv.bgOpacity,
+                        bgRadius: mergedOv.bgRadius ?? basePreset.bgRadius,
+                      },
+                      createdAt: new Date().toISOString(),
+                    };
+                    await updateSettings({
+                      customSubtitleStyles: [styleItem, ...customStyles],
+                    });
+                    setNewCustomStyleName('');
+                    setActiveCustomStyleId(styleItem.id);
+                    setToast(`'${name}' 사용자 자막 스타일을 등록했습니다.`);
+                  };
+
+                  const removeCustomStyle = async (id: string, name: string) => {
+                    await updateSettings({
+                      customSubtitleStyles: customStyles.filter((s) => s.id !== id),
+                    });
+                    if (activeCustomStyleId === id) setActiveCustomStyleId(null);
+                    setToast(`'${name}' 스타일을 삭제했습니다.`);
+                  };
+
+                  return (
+                    <div className="space-y-2">
+                      <div className="p-2.5 rounded-lg bg-zinc-950 border border-zinc-800 space-y-2">
+                        <div className="text-[11px] text-zinc-400">
+                          아래 폰트·크기·색상·테두리·배경을 원하는 대로 설정한 뒤 이름으로 등록하세요.
+                        </div>
+                        <div className="flex gap-1.5">
+                          <input
+                            ref={customStyleNameInputRef}
+                            type="text"
+                            value={newCustomStyleName}
+                            onChange={(e) => setNewCustomStyleName(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                                e.preventDefault();
+                                void saveCurrentAsCustomStyle();
+                              }
+                            }}
+                            placeholder="스타일 이름 (예: 내 기본 자막)"
+                            className="flex-1 min-w-0 px-2.5 py-1.5 rounded-md bg-zinc-900 border border-zinc-700 text-xs text-white focus:outline-none focus:border-indigo-500"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => void saveCurrentAsCustomStyle()}
+                            className="px-2.5 py-1.5 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold shrink-0 cursor-pointer transition"
+                          >
+                            등록
+                          </button>
+                        </div>
+                      </div>
+
+                      {customStyles.length === 0 ? (
+                        <div className="p-4 rounded-lg border border-dashed border-zinc-800 text-center text-xs text-zinc-500">
+                          등록된 사용자 스타일이 없습니다.
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 gap-1.5">
+                          {customStyles.map((st) => {
+                            const isActive = activeCustomStyleId === st.id;
+                            const ov = st.styleOverride;
+                            const hasBg = Boolean(ov.bgColor && ov.bgColor !== 'transparent');
+                            const hasStroke = Boolean(
+                              ov.strokeColor &&
+                                ov.strokeColor !== 'transparent' &&
+                                (ov.strokeWidth ?? 0) > 0,
+                            );
+                            return (
+                              <div
+                                key={st.id}
+                                onClick={() => {
+                                  setActiveCustomStyleId(st.id);
+                                  applyCustomSubtitleStyle(st);
+                                  setToast(`'${st.name}' 스타일을 전체 자막에 적용했습니다.`);
+                                }}
+                                className={`group p-2 rounded-lg border flex items-center justify-between gap-2 transition cursor-pointer ${
+                                  isActive
+                                    ? 'bg-indigo-500/20 border-indigo-500 text-white'
+                                    : 'bg-zinc-950 border-zinc-800 text-zinc-300 hover:border-zinc-700'
+                                }`}
+                              >
+                                <div className="min-w-0 flex items-center gap-2.5">
+                                  <span
+                                    className="px-2 py-0.5 rounded text-xs font-bold shrink-0"
+                                    style={{
+                                      fontFamily: st.fontFamily || ov.fontFamily,
+                                      color: ov.textColor || '#FFFFFF',
+                                      backgroundColor: hasBg ? ov.bgColor : '#27272a',
+                                      WebkitTextStroke: hasStroke
+                                        ? `1px ${ov.strokeColor}`
+                                        : undefined,
+                                    }}
+                                  >
+                                    가나다
+                                  </span>
+                                  <div className="min-w-0">
+                                    <div className="text-xs font-semibold truncate">{st.name}</div>
+                                    <div className="text-[10px] text-zinc-400 truncate">
+                                      {ov.fontSize ? `${ov.fontSize}px` : ''}
+                                      {ov.yPercent !== undefined
+                                        ? ` · Y ${Math.round(ov.yPercent)}%`
+                                        : ''}
+                                    </div>
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void removeCustomStyle(st.id, st.name);
+                                  }}
+                                  title="등록 스타일 삭제"
+                                  className="p-1 rounded text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 bg-transparent border-0 cursor-pointer shrink-0 transition"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()
+              )}
             </div>
 
             <div className="flex items-center gap-3 text-xs text-zinc-300">
@@ -1328,18 +2439,32 @@ export const InspectorPanel: React.FC = () => {
                   </div>
 
                   <div className="pt-2 border-t border-zinc-800 space-y-2.5">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-zinc-300">스타일 수동 설정</span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          applyPresetToAllSubtitles(project.timeline.defaultSubtitlePreset)
-                        }
-                        className="flex items-center gap-1 text-xs text-zinc-400 hover:text-white cursor-pointer"
-                      >
-                        <RotateCcw className="w-3 h-3" />
-                        기본값 복원
-                      </button>
+                      <div className="flex items-center gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSubtitleStyleTab('custom');
+                            setTimeout(() => customStyleNameInputRef.current?.focus(), 50);
+                          }}
+                          className="flex items-center gap-1 text-xs font-medium text-indigo-300 hover:text-indigo-200 cursor-pointer"
+                        >
+                          <Plus className="w-3 h-3" />
+                          스타일 등록
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveCustomStyleId(null);
+                            applyPresetToAllSubtitles(project.timeline.defaultSubtitlePreset);
+                          }}
+                          className="flex items-center gap-1 text-xs text-zinc-400 hover:text-white cursor-pointer"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          기본값 복원
+                        </button>
+                      </div>
                     </div>
 
                     {/* Subtitle Stroke Card */}
@@ -2853,6 +3978,7 @@ export const InspectorPanel: React.FC = () => {
           </div>
         )}
       </div>
+      )}
     </div>
   );
 };

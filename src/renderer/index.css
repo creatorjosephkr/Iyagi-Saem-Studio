@@ -277,6 +277,15 @@ html.light .thumb-slim-range::-webkit-slider-runnable-track {
   background: #d1d5db;
 }
 
+.preview-dot-bg {
+  background-image: radial-gradient(#27272a 1px, transparent 1px);
+  background-size: 16px 16px;
+}
+
+html.light .preview-dot-bg {
+  background-image: radial-gradient(rgba(100, 116, 139, 0.24) 1px, transparent 1px);
+}
+
 /* Keep vertical scrollbars always rendered (track visible when inactive, thumb when active)
    so toggling between scrollable and non-scrollable states never shifts horizontal width. */
 .overflow-y-auto {
@@ -310,16 +319,25 @@ html.light .thumb-slim-range::-webkit-slider-runnable-track {
 
 .timeline-tracks-scroll::-webkit-scrollbar {
   width: 11px;
-  height: 11px;
+  height: 4px;
+}
+
+.timeline-tracks-scroll::-webkit-scrollbar-track:horizontal {
+  background: #18181b;
+  border-left: none;
 }
 
 .timeline-tracks-scroll::-webkit-scrollbar-thumb {
   background: #52525b;
-  border-radius: 6px;
+  border-radius: 9999px;
 }
 
 .timeline-tracks-scroll::-webkit-scrollbar-thumb:hover {
   background: #71717a;
+}
+
+.timeline-tracks-scroll::-webkit-scrollbar-corner {
+  background: #18181b;
 }
 
 .app-drag {

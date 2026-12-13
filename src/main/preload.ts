@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type {
   AppSettings,
   BgmProvider,
@@ -43,6 +43,10 @@ export interface FlowCutApi {
     title: string;
     filters?: Array<{ name: string; extensions: string[] }>;
   }) => Promise<string | null>;
+  pickFiles: (options: {
+    title: string;
+    filters?: Array<{ name: string; extensions: string[] }>;
+  }) => Promise<string[]>;
   pickDirectory: (options: string | { title: string; defaultPath?: string }) => Promise<string | null>;
   pickSaveFile: (options: {
     title: string;
@@ -64,19 +68,27 @@ export interface FlowCutApi {
     sourcePath: string;
     subdir: 'assets/characters' | 'assets/scenes' | 'assets/clips' | 'assets/audio' | 'assets/thumbnails';
     targetName?: string;
-  }) => Promise<{ filePath: string; durationSec: number; hasAudio: boolean }>;
+  }) => Promise<{ filePath: string; vectorSvgPath?: string; durationSec: number; hasAudio: boolean }>;
   saveDataUrlAsset: (params: {
     projectId: string;
-    subdir: 'assets/characters' | 'assets/scenes' | 'assets/clips' | 'assets/audio' | 'assets/thumbnails';
+    subdir: 'assets/characters' | 'assets/scenes' | 'assets/clips' | 'assets/audio' | 'assets/thumbnails' | 'assets/vectors';
     filename: string;
     dataUrl: string;
   }) => Promise<string>;
+  saveTextAsset: (params: {
+    projectId: string;
+    subdir: 'assets/characters' | 'assets/scenes' | 'assets/clips' | 'assets/audio' | 'assets/thumbnails' | 'assets/vectors';
+    filename: string;
+    content: string;
+  }) => Promise<string>;
+  readTextFile: (filePath: string) => Promise<string>;
   saveDataUrlToDirectory: (params: {
     directory: string;
     filename: string;
     dataUrl: string;
   }) => Promise<string>;
   readImageDataUrl: (filePath: string) => Promise<string>;
+  getPathForFile: (file: File) => string;
 
   // Gemini AI (Plan / TTS / STT / Thumbnail)
   generatePlan: (params: PlanGenerationInput) => Promise<ProjectData['plan']>;
@@ -322,6 +334,7 @@ const api: FlowCutApi = {
   showItemInFolder: (filePath) => ipcRenderer.invoke('system:showInFolder', filePath),
   inspectMedia: (filePath) => ipcRenderer.invoke('system:inspectMedia', filePath),
   pickFile: (options) => ipcRenderer.invoke('dialog:pickFile', options),
+  pickFiles: (options) => ipcRenderer.invoke('dialog:pickFiles', options),
   pickDirectory: (options) => ipcRenderer.invoke('dialog:pickDirectory', options),
   pickSaveFile: (options) => ipcRenderer.invoke('dialog:pickSaveFile', options),
 
@@ -335,8 +348,11 @@ const api: FlowCutApi = {
   deleteProject: (projectId) => ipcRenderer.invoke('project:delete', projectId),
   importAsset: (params) => ipcRenderer.invoke('project:importAsset', params),
   saveDataUrlAsset: (params) => ipcRenderer.invoke('project:saveDataUrlAsset', params),
+  saveTextAsset: (params) => ipcRenderer.invoke('project:saveTextAsset', params),
+  readTextFile: (filePath) => ipcRenderer.invoke('project:readTextFile', filePath),
   saveDataUrlToDirectory: (params) => ipcRenderer.invoke('project:saveDataUrlToDirectory', params),
   readImageDataUrl: (filePath) => ipcRenderer.invoke('project:readImageDataUrl', filePath),
+  getPathForFile: (file) => webUtils.getPathForFile(file),
 
   generatePlan: (params) => ipcRenderer.invoke('gemini:generatePlan', params),
   translatePrompt: (params) => ipcRenderer.invoke('planner:translatePrompt', params),

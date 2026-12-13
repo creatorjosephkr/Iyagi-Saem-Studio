@@ -2,7 +2,13 @@ import { app, safeStorage } from 'electron';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { DEFAULT_FLOW_SELECTORS } from '../shared/presets';
-import type { AppSettings, CustomArtStyle, FlowSelectorConfig, ThemeMode } from '../shared/types';
+import type {
+  AppSettings,
+  CustomArtStyle,
+  CustomSubtitleStyle,
+  FlowSelectorConfig,
+  ThemeMode,
+} from '../shared/types';
 
 export interface YouTubeTokens {
   access_token?: string | null;
@@ -41,6 +47,7 @@ interface StoredSettings {
   youtubeConnectedChannel?: AppSettings['youtubeConnectedChannel'];
   flowSelectors: FlowSelectorConfig;
   customArtStyles: CustomArtStyle[];
+  customSubtitleStyles?: CustomSubtitleStyle[];
   theme: ThemeMode;
 }
 
@@ -221,6 +228,7 @@ export class SettingsStore {
       youtubeClientId: '',
       flowSelectors: { ...DEFAULT_FLOW_SELECTORS },
       customArtStyles: [],
+      customSubtitleStyles: [],
       theme: 'dark',
     };
   }
@@ -238,6 +246,9 @@ export class SettingsStore {
         videoProvider: sanitizeVideoProvider(parsed.videoProvider),
         flowSelectors: sanitizeFlowSelectors(parsed.flowSelectors),
         customArtStyles: sanitizeCustomArtStyles(parsed.customArtStyles),
+        customSubtitleStyles: Array.isArray(parsed.customSubtitleStyles)
+          ? parsed.customSubtitleStyles
+          : [],
       };
     } catch {
       this.cache = defaults;
@@ -288,6 +299,7 @@ export class SettingsStore {
           : undefined,
       flowSelectors: raw.flowSelectors,
       customArtStyles: raw.customArtStyles ?? [],
+      customSubtitleStyles: raw.customSubtitleStyles ?? [],
       theme: raw.theme === 'light' ? 'light' : 'dark',
     };
   }
@@ -375,6 +387,9 @@ export class SettingsStore {
     }
     if (Array.isArray(patch.customArtStyles)) {
       next.customArtStyles = sanitizeCustomArtStyles(patch.customArtStyles);
+    }
+    if (Array.isArray(patch.customSubtitleStyles)) {
+      next.customSubtitleStyles = patch.customSubtitleStyles;
     }
     if (patch.theme === 'light' || patch.theme === 'dark') {
       next.theme = patch.theme;

@@ -3,7 +3,6 @@ import {
   Play,
   Pause,
   SkipBack,
-  ShieldCheck,
   Film,
   Camera,
 } from 'lucide-react';
@@ -11,20 +10,53 @@ import { FORMAT_SPECS } from '../../shared/presets';
 import { renderOverlayFrame } from '../../shared/overlayRenderer';
 import {
   type ClipWindow,
+  type SourceTargetTrack,
   computeClipWindows,
   computeFadeAlpha,
   computeTotalTimelineDuration,
+  formatSmpteTimecode,
   formatTimecode,
   getActiveAudioVolumeFactor,
+  getTargetTrackForSourceKind,
+  getTargetTrackLabel,
   resolveAiDisclosure,
   resolvePreviewPlaybackState,
   snapPreviewOverlayPosition,
 } from '../../shared/timelineUtils';
-import type { TransitionType } from '../../shared/types';
+import { computePipAnimationFrame } from '../../shared/pipAnimation';
+import type { MediaSourceItem, PipClip, TransitionType } from '../../shared/types';
 import { useAppStore } from '../store/useAppStore';
 import { toMediaUrl } from '../utils/mediaUrl';
 import { ensureFontsLoadedForText, ensureFreeFontsLoaded } from './FontSelector';
 import { resolveThumbnailFontPreset } from '../../shared/presets';
+
+// Icon from images/area.svg
+const AreaIcon: React.FC<{ className?: string }> = ({ className }) => (
+  <svg
+    xmlns="http://www.w3.org/2000/svg"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.75"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={className}
+    aria-hidden="true"
+  >
+    <path d="M5 3a2 2 0 0 0-2 2" />
+    <path d="M19 3a2 2 0 0 1 2 2" />
+    <path d="M21 19a2 2 0 0 1-2 2" />
+    <path d="M5 21a2 2 0 0 1-2-2" />
+    <path d="M9 3h1" />
+    <path d="M9 21h1" />
+    <path d="M14 3h1" />
+    <path d="M14 21h1" />
+    <path d="M3 9v1" />
+    <path d="M21 9v1" />
+    <path d="M3 14v1" />
+    <path d="M21 14v1" />
+  </svg>
+);
 
 export const PreviewPlayer: React.FC = () => {
   const {
@@ -34,15 +66,21 @@ export const PreviewPlayer: React.FC = () => {
     audioScrubEnabled,
     isScrubbingPlayhead,
     showSafeZone,
+    selectedPipId,
     selectedTextId,
     selectedAiDisclosure,
     setCurrentTime,
     setIsPlaying,
     setShowSafeZone,
+    updatePipClip,
     updateTextOverlay,
     updateAiDisclosure,
+    selectPip,
     selectText,
     selectAiDisclosure,
+    draggingMediaSource,
+    setDraggingMediaSource,
+    placeMediaSourceOnTimeline,
     capturingThumbnailFrame,
     capturePlayheadAsThumbnailBg,
   } = useAppStore();
@@ -60,16 +98,27 @@ export const PreviewPlayer: React.FC = () => {
     null,
   );
   const [fontsReadyVersion, setFontsReadyVersion] = useState(0);
+  const [, setPipLayoutVersion] = useState(0);
   const [centerSnapGuides, setCenterSnapGuides] = useState<{ x: boolean; y: boolean }>({
     x: false,
     y: false,
   });
+  const [sourceDropActive, setSourceDropActive] = useState(false);
+  const [pendingPreviewDrop, setPendingPreviewDrop] = useState<{
+    source: MediaSourceItem;
+    timeSec: number;
+    pipPosition?: { xPercent: number; yPercent: number };
+  } | null>(null);
   const audioRefs = useRef<Record<string, HTMLAudioElement>>({});
+  const pipVideoRefs = useRef<Record<string, HTMLVideoElement | null>>({});
+  const pipBoxRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const stageBoxRef = useRef<HTMLDivElement | null>(null);
   const lastVideoScrubSeekMsRef = useRef<number>(0);
   const lastAudioScrubSeekMsRef = useRef<number>(0);
   const dragStateRef = useRef<{
-    kind: 'text' | 'ai-disclosure';
+    kind: 'text' | 'ai-disclosure' | 'pip';
     textId?: string;
+    pipId?: string;
     startClientX: number;
     startClientY: number;
     origXPercent: number;
@@ -713,6 +762,42 @@ export const PreviewPlayer: React.FC = () => {
     fontsReadyVersion,
   ]);
 
+  // Sync V2 PIP <video> playback & currentTime with timeline playhead
+  useEffect(() => {
+    if (!project) return;
+    const pips = project.timeline.pipClips ?? [];
+    for (const pip of pips) {
+      if (pip.kind !== 'video') continue;
+      const vid = pipVideoRefs.current[pip.id];
+      if (!vid) continue;
+      const isActive =
+        currentTimeSec >= pip.startSec &&
+        currentTimeSec < pip.startSec + Math.max(0.2, pip.durationSec);
+      if (!isActive) {
+        if (!vid.paused) vid.pause();
+        continue;
+      }
+      const targetSrcTime = Math.max(
+        0,
+        pip.trimStartSec + (currentTimeSec - pip.startSec),
+      );
+      vid.muted = pip.muted !== false;
+      vid.volume = Math.max(0, Math.min(1, pip.volume ?? 1));
+      if (Math.abs(vid.currentTime - targetSrcTime) > (isPlaying ? 0.3 : 0.06)) {
+        try {
+          vid.currentTime = targetSrcTime;
+        } catch {
+          // ignore while metadata loading
+        }
+      }
+      if (isPlaying) {
+        if (vid.paused) void vid.play().catch(() => {});
+      } else {
+        if (!vid.paused) vid.pause();
+      }
+    }
+  }, [project, currentTimeSec, isPlaying]);
+
   if (!project) return null;
 
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -763,9 +848,33 @@ export const PreviewPlayer: React.FC = () => {
         recordedUndo: false,
       };
       canvas.setPointerCapture(e.pointerId);
+      return;
+    }
+
+    // 3) Hit-test active V2 PIP clips (top-most first)
+    const activePips = (project.timeline.pipClips ?? []).filter(
+      (p) => currentTimeSec >= p.startSec && currentTimeSec < p.startSec + Math.max(0.2, p.durationSec),
+    );
+    const hitPip = [...activePips].reverse().find((p) => {
+      const box = pipBoxRefs.current[p.id];
+      if (box) {
+        const br = box.getBoundingClientRect();
+        return (
+          e.clientX >= br.left &&
+          e.clientX <= br.right &&
+          e.clientY >= br.top &&
+          e.clientY <= br.bottom
+        );
+      }
+      return Math.abs(p.xPercent - xPct) < p.widthPercent / 2 && Math.abs(p.yPercent - yPct) < 18;
+    });
+
+    if (hitPip) {
+      startPipMoveDrag(e, hitPip);
     } else {
       selectText(null);
       selectAiDisclosure(false);
+      selectPip(null);
     }
   };
 
@@ -773,6 +882,10 @@ export const PreviewPlayer: React.FC = () => {
     const drag = dragStateRef.current;
     const canvas = canvasRef.current;
     if (!drag || !canvas) return;
+    if ((e.buttons & 1) === 0) {
+      handleCanvasPointerUp();
+      return;
+    }
     const rect = canvas.getBoundingClientRect();
     const dxPct = ((e.clientX - drag.startClientX) / rect.width) * 100;
     const dyPct = ((e.clientY - drag.startClientY) / rect.height) * 100;
@@ -794,9 +907,122 @@ export const PreviewPlayer: React.FC = () => {
     drag.recordedUndo = true;
     if (drag.kind === 'ai-disclosure') {
       updateAiDisclosure(nextPos, shouldRecord);
+    } else if (drag.kind === 'pip' && drag.pipId) {
+      updatePipClip(drag.pipId, nextPos, shouldRecord);
     } else if (drag.textId) {
       updateTextOverlay(drag.textId, nextPos, shouldRecord);
     }
+  };
+
+  const startPipResizeDrag = (
+    e: React.PointerEvent<HTMLElement>,
+    pip: PipClip,
+    handle: 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w',
+  ) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const stage = stageBoxRef.current;
+    if (!stage) return;
+    const stageRect = stage.getBoundingClientRect();
+    if (stageRect.width <= 0 || stageRect.height <= 0) return;
+
+    const startClientX = e.clientX;
+    const startClientY = e.clientY;
+    const origWidth = pip.widthPercent;
+    let recordedUndo = false;
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('blur', onUp);
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      if ((ev.buttons & 1) === 0) {
+        onUp();
+        return;
+      }
+      const dxPct = ((ev.clientX - startClientX) / stageRect.width) * 100;
+      const dyPct = ((ev.clientY - startClientY) / stageRect.height) * 100;
+      let deltaWidth = 0;
+      if (handle === 'e' || handle === 'ne' || handle === 'se') {
+        deltaWidth = dxPct * 2;
+      } else if (handle === 'w' || handle === 'nw' || handle === 'sw') {
+        deltaWidth = -dxPct * 2;
+      } else if (handle === 's') {
+        deltaWidth = dyPct * 2;
+      } else if (handle === 'n') {
+        deltaWidth = -dyPct * 2;
+      }
+      const nextWidth = Math.max(5, Math.min(100, Number((origWidth + deltaWidth).toFixed(1))));
+      const shouldRecord = !recordedUndo;
+      recordedUndo = true;
+      updatePipClip(pip.id, { widthPercent: nextWidth }, shouldRecord);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    window.addEventListener('blur', onUp);
+  };
+
+  const startPipMoveDrag = (e: React.PointerEvent<HTMLElement>, pip: PipClip) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const stage = stageBoxRef.current;
+    if (!stage) return;
+    const stageRect = stage.getBoundingClientRect();
+    if (stageRect.width <= 0 || stageRect.height <= 0) return;
+
+    selectPip(pip.id);
+    const startClientX = e.clientX;
+    const startClientY = e.clientY;
+    const origX = pip.xPercent;
+    const origY = pip.yPercent;
+    let moved = false;
+    let recordedUndo = false;
+
+    const onUp = () => {
+      setCenterSnapGuides({ x: false, y: false });
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('blur', onUp);
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      if ((ev.buttons & 1) === 0) {
+        onUp();
+        return;
+      }
+      if (!moved && Math.hypot(ev.clientX - startClientX, ev.clientY - startClientY) < 3) {
+        return;
+      }
+      moved = true;
+      const dxPct = ((ev.clientX - startClientX) / stageRect.width) * 100;
+      const dyPct = ((ev.clientY - startClientY) / stageRect.height) * 100;
+      const snapped = snapPreviewOverlayPosition(
+        origX + dxPct,
+        origY + dyPct,
+        ev.altKey ? 0 : 2.0,
+      );
+      setCenterSnapGuides((prev) =>
+        prev.x === snapped.snappedCenterX && prev.y === snapped.snappedCenterY
+          ? prev
+          : { x: snapped.snappedCenterX, y: snapped.snappedCenterY },
+      );
+      const shouldRecord = !recordedUndo;
+      recordedUndo = true;
+      updatePipClip(pip.id, { xPercent: snapped.xPercent, yPercent: snapped.yPercent }, shouldRecord);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    window.addEventListener('blur', onUp);
   };
 
   const handleCanvasPointerUp = () => {
@@ -804,11 +1030,156 @@ export const PreviewPlayer: React.FC = () => {
     setCenterSnapGuides({ x: false, y: false });
   };
 
+  useEffect(() => {
+    if (!draggingMediaSource) {
+      setSourceDropActive(false);
+    }
+  }, [draggingMediaSource]);
+
+  const confirmPreviewDropTrack = (track: 'video' | 'pip') => {
+    if (!pendingPreviewDrop) return;
+    const { source, timeSec, pipPosition } = pendingPreviewDrop;
+    setPendingPreviewDrop(null);
+    void placeMediaSourceOnTimeline(source, timeSec, {
+      targetTrackOverride: track,
+      pipPosition: track === 'pip' ? pipPosition : undefined,
+    });
+  };
+
+  useEffect(() => {
+    if (!pendingPreviewDrop) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setPendingPreviewDrop(null);
+      } else if (e.key === '1') {
+        e.preventDefault();
+        confirmPreviewDropTrack('video');
+      } else if (e.key === '2') {
+        e.preventDefault();
+        confirmPreviewDropTrack('pip');
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [pendingPreviewDrop]);
+
+  const handleStageDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!draggingMediaSource) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    if (!sourceDropActive) setSourceDropActive(true);
+  };
+
+  const handleStageDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!draggingMediaSource) return;
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+      setSourceDropActive(false);
+    }
+  };
+
+  const handleStageDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!draggingMediaSource) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const source = draggingMediaSource;
+    setSourceDropActive(false);
+    setDraggingMediaSource(null);
+
+    if (source.kind === 'image' || source.kind === 'video') {
+      let pipPosition: { xPercent: number; yPercent: number } | undefined;
+      if (stageBoxRef.current) {
+        const rect = stageBoxRef.current.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          pipPosition = {
+            xPercent: Math.max(8, Math.min(92, ((e.clientX - rect.left) / rect.width) * 100)),
+            yPercent: Math.max(8, Math.min(92, ((e.clientY - rect.top) / rect.height) * 100)),
+          };
+        }
+      }
+      setPendingPreviewDrop({
+        source,
+        timeSec: currentTimeSec,
+        pipPosition,
+      });
+      return;
+    }
+
+    const audioTrack: SourceTargetTrack = getTargetTrackForSourceKind(source.kind);
+    void placeMediaSourceOnTimeline(source, currentTimeSec, {
+      targetTrackOverride: audioTrack,
+    });
+  };
+
+  const previewDropHintLabel = draggingMediaSource
+    ? draggingMediaSource.kind === 'image' || draggingMediaSource.kind === 'video'
+      ? `놓아서 V1 / V2 트랙 선택 (${formatTimecode(currentTimeSec)})`
+      : `${getTargetTrackLabel(getTargetTrackForSourceKind(draggingMediaSource.kind))}에 배치 (${formatTimecode(currentTimeSec)})`
+    : null;
+
   return (
-    <div className="flex flex-col h-full bg-zinc-950 rounded-2xl border border-zinc-800 overflow-hidden">
+    <div
+      className="flex flex-col h-full bg-zinc-950 rounded-2xl border border-zinc-800 overflow-hidden"
+      onDragOver={handleStageDragOver}
+      onDragLeave={handleStageDragLeave}
+      onDrop={handleStageDrop}
+    >
       {/* Stage */}
-      <div className="flex-1 min-h-0 flex items-center justify-center p-1 bg-[radial-gradient(#27272a_1px,transparent_1px)] [background-size:16px_16px]">
+      <div className="preview-dot-bg flex-1 min-h-0 flex items-center justify-center p-1 relative">
+        {sourceDropActive && draggingMediaSource && previewDropHintLabel && (
+          <div className="pointer-events-none absolute inset-2 z-40 rounded-xl border-2 border-dashed border-indigo-400 bg-indigo-500/10 flex items-center justify-center">
+            <div className="theme-keep-dark px-3.5 py-2 rounded-lg bg-zinc-950/90 border border-indigo-400/70 text-xs font-semibold text-white shadow-xl">
+              {previewDropHintLabel}
+            </div>
+          </div>
+        )}
+        {pendingPreviewDrop && (
+          <div
+            onClick={() => setPendingPreviewDrop(null)}
+            className="absolute inset-0 z-50 bg-black/55 backdrop-blur-[2px] flex items-center justify-center p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="theme-keep-dark w-full max-w-[300px] rounded-xl bg-zinc-900 border border-zinc-700 shadow-2xl p-4 space-y-3"
+            >
+              <div className="space-y-0.5">
+                <div className="text-xs font-semibold text-white">배치할 트랙 선택</div>
+                <div className="text-[11px] text-zinc-400 truncate">
+                  {pendingPreviewDrop.source.name} · {formatTimecode(pendingPreviewDrop.timeSec)}
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => confirmPreviewDropTrack('video')}
+                  className="px-3 py-2.5 rounded-lg bg-sky-600/20 hover:bg-sky-600/35 border border-sky-500/50 text-left transition cursor-pointer"
+                >
+                  <div className="text-xs font-bold text-sky-300">V1 메인</div>
+                  <div className="text-[10px] text-zinc-300 mt-0.5">배경·메인 트랙</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => confirmPreviewDropTrack('pip')}
+                  className="px-3 py-2.5 rounded-lg bg-indigo-600/25 hover:bg-indigo-600/40 border border-indigo-400/60 text-left transition cursor-pointer"
+                >
+                  <div className="text-xs font-bold text-indigo-300">V2 PIP</div>
+                  <div className="text-[10px] text-zinc-300 mt-0.5">드롭 위치 오버레이</div>
+                </button>
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setPendingPreviewDrop(null)}
+                  className="text-[11px] text-zinc-400 hover:text-white bg-transparent border-0 cursor-pointer"
+                >
+                  취소 (Esc)
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
         <div
+          ref={stageBoxRef}
           className="relative bg-black rounded-xl overflow-hidden shadow-2xl border border-zinc-800"
           style={{
             aspectRatio: `${spec.width} / ${spec.height}`,
@@ -849,6 +1220,76 @@ export const PreviewPlayer: React.FC = () => {
             </div>
           )}
 
+          {/* V2 PIP Clips Layer */}
+          {(project.timeline.pipClips ?? [])
+            .filter(
+              (pip) =>
+                currentTimeSec >= pip.startSec &&
+                currentTimeSec < pip.startSec + Math.max(0.2, pip.durationSec),
+            )
+            .map((pip) => {
+              const elapsed = currentTimeSec - pip.startSec;
+              const fadeAlpha = computeFadeAlpha(
+                elapsed,
+                Math.max(0.2, pip.durationSec),
+                pip.fadeInSec ?? 0,
+                pip.fadeOutSec ?? 0,
+              );
+              const stageWidth = stageBoxRef.current?.clientWidth || spec.width;
+              const stageHeight = stageBoxRef.current?.clientHeight || spec.height;
+              const stageScale = stageWidth / 1080;
+              const anim = computePipAnimationFrame(pip, elapsed, stageWidth, stageHeight);
+              const totalRot = (pip.rotation ?? 0) + anim.rotationDeg;
+              const radiusPx = Math.max(0, (pip.borderRadius ?? 0) * stageScale);
+              const borderPx = pip.borderEnabled
+                ? Math.max(1, (pip.borderWidth ?? 4) * stageScale)
+                : 0;
+
+              return (
+                <div
+                  key={pip.id}
+                  ref={(el) => {
+                    pipBoxRefs.current[pip.id] = el;
+                  }}
+                  style={{
+                    left: `${pip.xPercent}%`,
+                    top: `${pip.yPercent}%`,
+                    width: `${pip.widthPercent}%`,
+                    transform: `translate(-50%, -50%) translate(${anim.offsetXPx.toFixed(2)}px, ${anim.offsetYPx.toFixed(2)}px) rotate(${totalRot.toFixed(2)}deg) scale(${anim.scale.toFixed(4)})`,
+                    opacity: Math.max(
+                      0,
+                      Math.min(1, (pip.opacity ?? 1) * fadeAlpha * anim.opacityMultiplier),
+                    ),
+                    borderRadius: `${radiusPx}px`,
+                    border: borderPx > 0 ? `${borderPx}px solid ${pip.borderColor || '#FFFFFF'}` : undefined,
+                  }}
+                  className="absolute z-[5] overflow-hidden shadow-lg pointer-events-none"
+                >
+                  {pip.kind === 'image' ? (
+                    <img
+                      src={toMediaUrl(pip.filePath)}
+                      alt={pip.name}
+                      draggable={false}
+                      onLoad={() => setPipLayoutVersion((v) => v + 1)}
+                      className="w-full h-auto block select-none"
+                    />
+                  ) : (
+                    <video
+                      ref={(el) => {
+                        pipVideoRefs.current[pip.id] = el;
+                      }}
+                      src={toMediaUrl(pip.filePath)}
+                      playsInline
+                      preload="auto"
+                      muted={pip.muted !== false}
+                      onLoadedMetadata={() => setPipLayoutVersion((v) => v + 1)}
+                      className="w-full h-auto block select-none"
+                    />
+                  )}
+                </div>
+              );
+            })}
+
           <canvas
             ref={canvasRef}
             width={canvasPixelSize?.width ?? spec.width}
@@ -859,6 +1300,60 @@ export const PreviewPlayer: React.FC = () => {
             onPointerCancel={handleCanvasPointerUp}
             className="absolute inset-0 z-10 w-full h-full cursor-move"
           />
+
+          {/* Selected V2 PIP Interactive Move & Resize Handles */}
+          {(() => {
+            const activeSelectedPip = (project.timeline.pipClips ?? []).find(
+              (pip) =>
+                pip.id === selectedPipId &&
+                currentTimeSec >= pip.startSec &&
+                currentTimeSec < pip.startSec + Math.max(0.2, pip.durationSec),
+            );
+            if (!activeSelectedPip) return null;
+            const box = pipBoxRefs.current[activeSelectedPip.id];
+            const stage = stageBoxRef.current;
+            const heightPct =
+              box && stage && stage.clientHeight > 0
+                ? (box.offsetHeight / stage.clientHeight) * 100
+                : undefined;
+
+            const handles: Array<{
+              id: 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
+              className: string;
+            }> = [
+              { id: 'nw', className: '-top-1.5 -left-1.5 cursor-nwse-resize' },
+              { id: 'n', className: '-top-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize' },
+              { id: 'ne', className: '-top-1.5 -right-1.5 cursor-nesw-resize' },
+              { id: 'e', className: 'top-1/2 -right-1.5 -translate-y-1/2 cursor-ew-resize' },
+              { id: 'se', className: '-bottom-1.5 -right-1.5 cursor-nwse-resize' },
+              { id: 's', className: '-bottom-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize' },
+              { id: 'sw', className: '-bottom-1.5 -left-1.5 cursor-nesw-resize' },
+              { id: 'w', className: 'top-1/2 -left-1.5 -translate-y-1/2 cursor-ew-resize' },
+            ];
+
+            return (
+              <div
+                onPointerDown={(e) => startPipMoveDrag(e, activeSelectedPip)}
+                style={{
+                  left: `${activeSelectedPip.xPercent}%`,
+                  top: `${activeSelectedPip.yPercent}%`,
+                  width: `${activeSelectedPip.widthPercent}%`,
+                  height: heightPct ? `${heightPct}%` : undefined,
+                  aspectRatio: heightPct ? undefined : '16 / 9',
+                  transform: `translate(-50%, -50%) rotate(${activeSelectedPip.rotation ?? 0}deg)`,
+                }}
+                className="absolute z-20 border-2 border-cyan-400 shadow-[0_0_0_1px_rgba(0,0,0,0.6)] cursor-move"
+              >
+                {handles.map((h) => (
+                  <div
+                    key={h.id}
+                    onPointerDown={(e) => startPipResizeDrag(e, activeSelectedPip, h.id)}
+                    className={`absolute w-2.5 h-2.5 bg-white border-2 border-cyan-500 rounded-sm shadow ${h.className}`}
+                  />
+                ))}
+              </div>
+            );
+          })()}
 
           {centerSnapGuides.x && (
             <div
@@ -876,8 +1371,18 @@ export const PreviewPlayer: React.FC = () => {
       </div>
 
       {/* Transport Bar */}
-      <div className="h-7 px-2.5 border-t border-zinc-800 bg-zinc-900/90 flex items-center justify-between shrink-0">
-        <div className="flex items-center gap-2">
+      <div className="h-7 px-2.5 border-t border-zinc-800 bg-zinc-900/90 grid grid-cols-[1fr_auto_1fr] items-center gap-2 shrink-0">
+        {/* Left: Timecode */}
+        <div className="justify-self-start text-[11.5px] font-mono tabular-nums text-zinc-300 whitespace-nowrap">
+          {formatSmpteTimecode(currentTimeSec, project.timeline.fps)}{' '}
+          <span className="text-zinc-600">/</span>{' '}
+          <span className="text-zinc-400">
+            {formatSmpteTimecode(totalDur, project.timeline.fps)}
+          </span>
+        </div>
+
+        {/* Center: All Buttons */}
+        <div className="justify-self-center flex items-center gap-1.5">
           <button
             onClick={() => {
               setIsPlaying(false);
@@ -899,17 +1404,11 @@ export const PreviewPlayer: React.FC = () => {
           >
             {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
           </button>
-          <div className="text-xs font-mono text-zinc-300 ml-1">
-            {formatTimecode(currentTimeSec)} <span className="text-zinc-600">/</span>{' '}
-            <span className="text-zinc-400">{formatTimecode(totalDur)}</span>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-1.5">
+          <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0 mx-0.5" />
           <button
             onClick={() => void capturePlayheadAsThumbnailBg()}
             disabled={!activeWindow || capturingThumbnailFrame}
-            className="flex items-center gap-1 px-0.5 py-0 text-xs font-medium text-zinc-200 hover:text-amber-200 disabled:opacity-40 cursor-pointer transition-colors whitespace-nowrap"
+            className="flex items-center gap-1 px-0.5 py-0 text-[11.5px] font-medium text-zinc-200 hover:text-amber-200 disabled:opacity-40 cursor-pointer transition-colors whitespace-nowrap"
             title="현재 재생헤드 위치의 프레임을 썸네일 배경으로 지정"
           >
             <Camera className={`w-3.5 h-3.5 text-amber-400 ${capturingThumbnailFrame ? 'animate-pulse' : ''}`} />
@@ -918,20 +1417,21 @@ export const PreviewPlayer: React.FC = () => {
           <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
           <button
             onClick={() => setShowSafeZone(!showSafeZone)}
-            className={`flex items-center gap-1 px-0.5 py-0 text-xs font-medium cursor-pointer transition-colors whitespace-nowrap ${
+            className={`flex items-center gap-1 px-0.5 py-0 text-[11.5px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
               showSafeZone
                 ? 'text-sky-300 hover:text-sky-200 font-semibold'
                 : 'text-zinc-400 hover:text-zinc-200'
             }`}
           >
-            <ShieldCheck className="w-3.5 h-3.5" />
+            <AreaIcon className="w-3.5 h-3.5" />
             {project.format === 'shorts' ? '쇼츠 세이프존' : '세이프존'}
           </button>
-          <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
-          <span className="text-xs text-zinc-500">
-            {spec.width}×{spec.height}
-          </span>
         </div>
+
+        {/* Right: Video Spec */}
+        <span className="justify-self-end text-[11.5px] text-zinc-500 whitespace-nowrap">
+          {spec.width}×{spec.height} · {project.timeline.fps || 30}fps
+        </span>
       </div>
     </div>
   );

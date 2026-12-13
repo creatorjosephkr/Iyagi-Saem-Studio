@@ -93,7 +93,7 @@ export const ExportModal: React.FC = () => {
             <div className="flex justify-between">
               <span className="text-zinc-400">해상도 / 포맷</span>
               <span className="text-white font-semibold">
-                {spec.label} ({spec.width}×{spec.height}, 30fps)
+                {spec.label} ({spec.width}×{spec.height}, {project.timeline.fps || 30}fps)
               </span>
             </div>
             <div className="flex justify-between">

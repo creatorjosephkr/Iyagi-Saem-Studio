@@ -32,6 +32,7 @@ import type {
 } from '../shared/types';
 import { ProjectStore } from './projectStore';
 import { SettingsStore } from './settingsStore';
+import { convertVectorToPng, convertVectorToSvg, isVectorImagePath } from './services/vectorConverter';
 import { checkEgoBrowserStatus } from './services/egoBrowserService';
 import {
   MuseCliService,
@@ -143,17 +144,27 @@ function getMimeType(filePath: string): string {
   const ext = path.extname(filePath).toLowerCase();
   switch (ext) {
     case '.mp4':
+    case '.m4v':
+    case '.mov':
       return 'video/mp4';
     case '.webm':
       return 'video/webm';
-    case '.mov':
-      return 'video/quicktime';
+    case '.mkv':
+      return 'video/x-matroska';
+    case '.avi':
+      return 'video/x-msvideo';
     case '.mp3':
       return 'audio/mpeg';
     case '.wav':
       return 'audio/wav';
     case '.m4a':
       return 'audio/mp4';
+    case '.aac':
+      return 'audio/aac';
+    case '.ogg':
+      return 'audio/ogg';
+    case '.flac':
+      return 'audio/flac';
     case '.png':
       return 'image/png';
     case '.jpg':
@@ -161,12 +172,59 @@ function getMimeType(filePath: string): string {
       return 'image/jpeg';
     case '.webp':
       return 'image/webp';
+    case '.gif':
+      return 'image/gif';
+    case '.bmp':
+      return 'image/bmp';
+    case '.svg':
+      return 'image/svg+xml';
     default:
       return 'application/octet-stream';
   }
 }
 
+function createSafeFileWebStream(
+  filePath: string,
+  options?: { start?: number; end?: number },
+): ReadableStream<Uint8Array> {
+  const nodeStream = fs.createReadStream(filePath, options);
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      nodeStream.on('data', (chunk) => {
+        try {
+          controller.enqueue(
+            typeof chunk === 'string'
+              ? Buffer.from(chunk)
+              : new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength),
+          );
+        } catch {
+          nodeStream.destroy();
+        }
+      });
+      nodeStream.on('end', () => {
+        try {
+          controller.close();
+        } catch {
+          // already closed/cancelled
+        }
+      });
+      nodeStream.on('error', (err) => {
+        try {
+          controller.error(err);
+        } catch {
+          // already closed/cancelled
+        }
+      });
+    },
+    cancel() {
+      nodeStream.destroy();
+    },
+  });
+}
+
 function registerMediaProtocol(): void {
+  const MAX_OPEN_RANGE_CHUNK = 4 * 1024 * 1024; // 4 MB cap for open-ended Range: bytes=N-
+
   protocol.handle('flowmedia', async (request) => {
     try {
       const reqUrl = new URL(request.url);
@@ -184,7 +242,11 @@ function registerMediaProtocol(): void {
         const match = /bytes=(\d*)-(\d*)/.exec(rangeHeader);
         if (match) {
           const start = match[1] ? Number(match[1]) : 0;
-          const end = match[2] ? Math.min(totalSize - 1, Number(match[2])) : totalSize - 1;
+          const requestedEnd = match[2] ? Number(match[2]) : null;
+          const end =
+            requestedEnd !== null
+              ? Math.min(totalSize - 1, requestedEnd)
+              : Math.min(totalSize - 1, start + MAX_OPEN_RANGE_CHUNK - 1);
           if (start >= totalSize || start > end) {
             return new Response(null, {
               status: 416,
@@ -192,8 +254,7 @@ function registerMediaProtocol(): void {
             });
           }
           const chunkSize = end - start + 1;
-          const nodeStream = fs.createReadStream(filePath, { start, end });
-          const webStream = Readable.toWeb(nodeStream) as unknown as ReadableStream;
+          const webStream = createSafeFileWebStream(filePath, { start, end });
           return new Response(webStream, {
             status: 206,
             headers: {
@@ -207,8 +268,7 @@ function registerMediaProtocol(): void {
         }
       }
 
-      const nodeStream = fs.createReadStream(filePath);
-      const webStream = Readable.toWeb(nodeStream) as unknown as ReadableStream;
+      const webStream = createSafeFileWebStream(filePath);
       return new Response(webStream, {
         status: 200,
         headers: {
@@ -494,6 +554,16 @@ function registerIpcHandlers(): void {
     return res.canceled ? null : res.filePaths[0] ?? null;
   });
 
+  ipcMain.handle('dialog:pickFiles', async (_e, options) => {
+    if (!mainWindow) return [];
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: options.title,
+      properties: ['openFile', 'multiSelections'],
+      filters: options.filters,
+    });
+    return res.canceled ? [] : res.filePaths;
+  });
+
   ipcMain.handle(
     'dialog:pickDirectory',
     async (_e, options: string | { title: string; defaultPath?: string }) => {
@@ -575,6 +645,45 @@ function registerIpcHandlers(): void {
         targetName?: string;
       },
     ) => {
+      if (
+        isVectorImagePath(params.sourcePath) &&
+        (params.subdir === 'assets/scenes' ||
+          params.subdir === 'assets/characters' ||
+          params.subdir === 'assets/thumbnails')
+      ) {
+        const projectDir = await projectStore.getProjectDir(params.projectId);
+        const targetDir = path.join(projectDir, params.subdir);
+        const ext = path.extname(params.sourcePath);
+        const baseName = path
+          .basename(params.targetName || params.sourcePath, ext)
+          .replace(/[<>:"/\\|?*]/g, '_');
+        const destPath = path.join(targetDir, `${baseName}_${Date.now()}.png`);
+        const vectorDir = path.join(projectDir, 'assets/vectors');
+        const svgDestPath = path.join(vectorDir, `${baseName}_${Date.now()}.svg`);
+        const vectorSvgPath = await convertVectorToSvg(params.sourcePath, svgDestPath).catch(
+          () => null,
+        );
+        let pngFilePath = '';
+        let pngErr: unknown = null;
+        try {
+          await convertVectorToPng(params.sourcePath, destPath);
+          pngFilePath = destPath;
+        } catch (err) {
+          pngErr = err;
+        }
+        if (!pngFilePath && !vectorSvgPath) {
+          throw pngErr instanceof Error
+            ? pngErr
+            : new Error('벡터 파일을 변환할 수 없습니다.');
+        }
+        return {
+          filePath: pngFilePath,
+          vectorSvgPath: vectorSvgPath ?? undefined,
+          durationSec: 5,
+          hasAudio: false,
+        };
+      }
+
       const destPath = await projectStore.importFileToProject(
         params.projectId,
         params.sourcePath,
@@ -589,8 +698,20 @@ function registerIpcHandlers(): void {
           const info = await probeMedia(destPath, settings.customFfmpegPath);
           if (info.durationSec > 0) durationSec = info.durationSec;
           hasAudio = info.hasAudio;
-        } catch {
-          // keep fallback
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          // If ffprobe ran and explicitly flagged invalid/corrupted media, remove the broken copy and inform user
+          if (
+            params.subdir === 'assets/clips' &&
+            !/ffprobe를 찾을 수 없습니다/.test(msg) &&
+            /Invalid data|moov atom not found|EBML header parsing failed|End of file/i.test(msg)
+          ) {
+            await fsp.unlink(destPath).catch(() => {});
+            throw new Error(
+              '손상되었거나 미완성된 동영상 파일입니다(moov atom 없음 등). 정상 재생되는 영상 파일을 가져와주세요.',
+            );
+          }
+          // keep fallback if ffprobe is unavailable
         }
       }
       return { filePath: destPath, durationSec, hasAudio };
@@ -600,6 +721,14 @@ function registerIpcHandlers(): void {
   ipcMain.handle('project:saveDataUrlAsset', (_e, params) =>
     projectStore.saveDataUrlAsset(params.projectId, params.subdir, params.filename, params.dataUrl),
   );
+
+  ipcMain.handle('project:saveTextAsset', (_e, params) =>
+    projectStore.saveTextAsset(params.projectId, params.subdir, params.filename, params.content),
+  );
+
+  ipcMain.handle('project:readTextFile', async (_e, filePath: string) => {
+    return fsp.readFile(filePath, 'utf-8');
+  });
 
   ipcMain.handle(
     'project:saveDataUrlToDirectory',

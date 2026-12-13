@@ -83,6 +83,7 @@ export const GeneratorView: React.FC = () => {
     setFlowRunning,
     clearFlowLogs,
     syncGeneratedClipsToTimeline,
+    syncProjectMediaSources,
     updateProject,
     updateSettings,
     setSettingsOpen,
@@ -530,6 +531,7 @@ export const GeneratorView: React.FC = () => {
         },
       }));
       if (kind === 'video') syncGeneratedClipsToTimeline();
+      syncProjectMediaSources();
       setToast(res.message);
     } finally {
       setBusyItemId(null);
@@ -600,6 +602,7 @@ export const GeneratorView: React.FC = () => {
     }));
 
     if (kind === 'video') syncGeneratedClipsToTimeline();
+    syncProjectMediaSources();
     setToast('내 컴퓨터의 파일을 프로젝트에 적용했습니다.');
   };
 
@@ -631,6 +634,7 @@ export const GeneratorView: React.FC = () => {
       },
     }));
     if (kind === 'video') syncGeneratedClipsToTimeline();
+    syncProjectMediaSources();
     if (pendingFlowPick?.kind === kind && pendingFlowPick.itemId === itemId) {
       setPendingFlowPick(null);
     }
@@ -1523,6 +1527,7 @@ export const GeneratorView: React.FC = () => {
         <button
           onClick={() => {
             syncGeneratedClipsToTimeline();
+            syncProjectMediaSources();
             setStep('editor');
           }}
           className="px-6 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-base font-bold text-white flex items-center gap-2 cursor-pointer shadow-lg shadow-indigo-500/20"

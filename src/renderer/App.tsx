@@ -10,8 +10,6 @@ import {
   Moon,
   Home,
   Power,
-  Download,
-  ShieldCheck,
 } from 'lucide-react';
 import { computeTotalTimelineDuration } from '../shared/timelineUtils';
 import { EditorView } from './components/EditorView';
@@ -35,6 +33,25 @@ import { UpdateModal } from './components/UpdateModal';
 import { WelcomeInfographic } from './components/WelcomeInfographic';
 import { useAppStore } from './store/useAppStore';
 import type { UpdateInfo, WorkflowStep } from '../shared/types';
+
+// Icon from images/export.svg
+const ExportIcon: React.FC<{ className?: string }> = ({ className }) => (
+  <svg
+    xmlns="http://www.w3.org/2000/svg"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.75"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={className}
+    aria-hidden="true"
+  >
+    <path d="M12 13V3" />
+    <path d="m16 7-4-4-4 4" />
+    <path d="M6.33 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2h-1.33" />
+  </svg>
+);
 
 const WORKFLOW_STEPS: Array<{ id: WorkflowStep; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'planner', label: '1. 주제 & AI 기획', icon: Sparkles },
@@ -241,7 +258,7 @@ export const App: React.FC = () => {
 
   return (
     <div className="h-screen w-screen bg-zinc-950 text-zinc-100 flex overflow-hidden">
-      <SidebarNav />
+      <SidebarNav onOpenPrivacy={() => setPrivacyOpen(true)} />
 
       <main className="flex-1 min-w-0 flex flex-col">
         {/* Top Workflow Header */}
@@ -282,17 +299,6 @@ export const App: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setPrivacyOpen(true)}
-              title="개인정보처리방침"
-              aria-label="개인정보처리방침"
-              className="app-no-drag flex items-center gap-1 px-0.5 py-0 text-xs font-medium text-zinc-200 hover:text-zinc-100 cursor-pointer whitespace-nowrap transition-colors"
-            >
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-              개인정보처리방침
-            </button>
-            <span aria-hidden="true" className="h-3.5 w-px bg-zinc-700/80 shrink-0" />
             <div
               role="group"
               aria-label="색상 테마 선택"
@@ -339,7 +345,7 @@ export const App: React.FC = () => {
               className="app-no-drag flex items-center gap-1 px-0.5 py-0 text-sm text-zinc-200 hover:text-zinc-100 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
             >
               <Save className="w-3.5 h-3.5" />
-              저장
+              프로젝트 저장
             </button>
             {!showHome && project?.currentStep === 'editor' && (
               <>
@@ -351,8 +357,8 @@ export const App: React.FC = () => {
                   title="MP4 인코딩 (내보내기)"
                   className="app-no-drag flex items-center gap-1 px-0.5 py-0 disabled:opacity-40 disabled:cursor-not-allowed text-sm font-bold text-indigo-400 hover:text-indigo-300 cursor-pointer transition-colors"
                 >
-                  <Download className="w-3.5 h-3.5" />
-                  내보내기
+                  <ExportIcon className="w-3.5 h-3.5" />
+                  MP4 내보내기
                 </button>
               </>
             )}

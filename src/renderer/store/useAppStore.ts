@@ -5,8 +5,12 @@ import {
   computeAlignedSceneTtsStarts,
   computeClipWindows,
   deleteTimelineTrackGap,
+  findOverlappingTrackItems,
   fitVideoClipToNarrationDuration,
   formatTimecode,
+  getTargetTrackForSourceKind,
+  getTargetTrackLabel,
+  insertVideoClipAtTime,
   reorderVideoClip,
   reorderVideoClipsGroup,
   resolveAiDisclosure,
@@ -17,6 +21,8 @@ import {
   splitVideoClip,
   trimSelectedTimelineItemsAtPlayhead,
   type MultiMoveSnapshot,
+  type OverlappingTrackItem,
+  type SourceTargetTrack,
   type TimelineGapTrack,
 } from '../../shared/timelineUtils';
 import type {
@@ -28,11 +34,14 @@ import type {
   ExportProgressEvent,
   FfmpegInstallProgressEvent,
   FlowJobEvent,
+  MediaSourceItem,
   MuseCliInstallProgressEvent,
+  PipClip,
   ProjectData,
   ProjectSummary,
   Sa3InstallProgressEvent,
   Sa3ModelVariant,
+  CustomSubtitleStyle,
   SubtitlePresetId,
   SubtitleSegment,
   WhisperInstallProgressEvent,
@@ -75,6 +84,8 @@ interface AppState {
   showSafeZone: boolean;
   selectedClipId: string | null;
   selectedClipIds: string[];
+  selectedPipId: string | null;
+  selectedPipIds: string[];
   selectedAudioId: string | null;
   selectedAudioIds: string[];
   selectedSubtitleId: string | null;
@@ -83,6 +94,14 @@ interface AppState {
   selectedTextIds: string[];
   selectedAiDisclosure: boolean;
   selectedGap: { track: TimelineGapTrack; anchorId: string } | null;
+  draggingMediaSource: MediaSourceItem | null;
+  pendingSourcePlacement: {
+    source: MediaSourceItem;
+    targetTimeSec: number;
+    targetTrack: SourceTargetTrack;
+    overlaps: OverlappingTrackItem[];
+  } | null;
+  placingMediaSourceId: string | null;
   selectionNonce: number;
   bridgeFocusRequest: { leftClipId: string; nonce: number } | null;
   subtitleFocusRequest: { id: string; nonce: number } | null;
@@ -162,6 +181,7 @@ interface AppState {
   setIsScrubbingPlayhead: (scrubbing: boolean) => void;
   setShowSafeZone: (show: boolean) => void;
   selectClip: (id: string | null) => void;
+  selectPip: (id: string | null) => void;
   toggleClipSelection: (id: string) => void;
   selectClipPairRange: (targetId: string) => void;
   focusClipBridge: (leftClipId: string) => void;
@@ -185,10 +205,43 @@ interface AppState {
   }) => void;
   clearSelection: () => void;
 
+  // Media source bin
+  setDraggingMediaSource: (source: MediaSourceItem | null) => void;
+  setPendingSourcePlacement: (
+    pending: {
+      source: MediaSourceItem;
+      targetTimeSec: number;
+      targetTrack: SourceTargetTrack;
+      overlaps: OverlappingTrackItem[];
+    } | null,
+  ) => void;
+  syncProjectMediaSources: () => void;
+  addMediaSources: (items: MediaSourceItem[]) => void;
+  updateMediaSourceFile: (
+    id: string,
+    patch: { filePath: string; vectorSvgPath?: string; isVector?: boolean },
+  ) => void;
+  renameMediaSource: (id: string, newName: string) => void;
+  deleteMediaSources: (ids: string[]) => void;
+  placeMediaSourceOnTimeline: (
+    source: MediaSourceItem,
+    targetTimeSec: number,
+    options?: {
+      skipOverlapCheck?: boolean;
+      targetTrackOverride?: SourceTargetTrack;
+      pipPosition?: { xPercent: number; yPercent: number };
+    },
+  ) => Promise<'placed' | 'needs_confirm' | 'failed'>;
+
   // Timeline operations
   syncGeneratedClipsToTimeline: () => void;
   matchVideoClipsToTtsDurations: () => void;
   splitSelectedClipAtPlayhead: () => void;
+  splitTimelineItemAtTime: (
+    kind: 'video' | 'pip' | 'audio' | 'subtitle' | 'text',
+    id: string,
+    splitTimeSec: number,
+  ) => void;
   trimSelectedTimelineItemAtPlayhead: (side: 'left' | 'right') => void;
   deleteSelectedClip: () => void;
   deleteTimelineGap: (track: TimelineGapTrack, anchorId: string) => void;
@@ -202,6 +255,9 @@ interface AppState {
   reorderClips: (fromIndex: number, toIndex: number) => void;
   reorderSelectedClips: (targetIndex: number) => void;
   updateClip: (clipId: string, patch: Partial<VideoClip>, recordUndo?: boolean) => void;
+  addPipClip: (clip: PipClip) => void;
+  updatePipClip: (id: string, patch: Partial<PipClip>, recordUndo?: boolean) => void;
+  deletePipClip: (id: string) => void;
   setTransition: (afterClipId: string, type: TransitionType, durationSec?: number) => void;
   addAudioClip: (clip: AudioClip) => void;
   updateAudioClip: (clipId: string, patch: Partial<AudioClip>, recordUndo?: boolean) => void;
@@ -211,6 +267,7 @@ interface AppState {
   updateSubtitle: (id: string, patch: Partial<SubtitleSegment>, recordUndo?: boolean) => void;
   deleteSubtitle: (id: string) => void;
   applyPresetToAllSubtitles: (presetId: SubtitlePresetId) => void;
+  applyCustomSubtitleStyle: (style: CustomSubtitleStyle) => void;
   applyFontToAllSubtitles: (fontFamily: string) => void;
   applyStyleToAllSubtitles: (patch: Partial<SubtitleStyleOverride>) => void;
   addTextOverlay: (item: TextOverlay) => void;
@@ -255,6 +312,10 @@ async function flushPendingSave(get: () => AppState) {
   }
 }
 
+// Remember previous filePath when a Step-2 asset (character/scene image/video) is deleted
+// so regenerating it automatically updates any timeline clips (V1/V2) that referenced the old path.
+const deletedLinkedAssetPaths = new Map<string, string>();
+
 function scheduleSave(get: () => AppState) {
   clearPendingSave();
   saveTimer = setTimeout(() => {
@@ -265,7 +326,7 @@ function scheduleSave(get: () => AppState) {
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let lastAutoUndoAt = 0;
-let clearArtStyleOnFirstOpen = true;
+const sessionStepByProjectId = new Map<string, WorkflowStep>();
 let autoInstallRunning = false;
 const AUTO_UNDO_COALESCE_MS = 600;
 const MAX_UNDO_HISTORY = 50;
@@ -292,6 +353,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   showSafeZone: true,
   selectedClipId: null,
   selectedClipIds: [],
+  selectedPipId: null,
+  selectedPipIds: [],
   selectedAudioId: null,
   selectedAudioIds: [],
   selectedSubtitleId: null,
@@ -300,6 +363,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   selectedTextIds: [],
   selectedAiDisclosure: false,
   selectedGap: null,
+  draggingMediaSource: null,
+  pendingSourcePlacement: null,
+  placingMediaSourceId: null,
   selectionNonce: 0,
   bridgeFocusRequest: null,
   subtitleFocusRequest: null,
@@ -486,13 +552,17 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   createProject: async (name, format) => {
+    const prev = get().project;
+    if (prev) {
+      sessionStepByProjectId.set(prev.id, prev.currentStep);
+    }
     await flushPendingSave(get);
     const created = await window.flowcut.createProject(name, format);
     const projects = await window.flowcut.listProjects();
-    clearArtStyleOnFirstOpen = false;
+    sessionStepByProjectId.set(created.id, 'planner');
     lastAutoUndoAt = 0;
     set({
-      project: created,
+      project: { ...created, currentStep: 'planner' },
       projects,
       timelineZoomNeedsAutoFit: true,
       showHome: false,
@@ -503,6 +573,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       playbackStopAtSec: null,
       selectedClipId: null,
       selectedClipIds: [],
+      selectedPipId: null,
+      selectedPipIds: [],
       selectedAudioId: null,
       selectedAudioIds: [],
       selectedSubtitleId: null,
@@ -518,17 +590,19 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   openProject: async (projectId) => {
     const prev = get().project;
+    if (prev) {
+      sessionStepByProjectId.set(prev.id, prev.currentStep);
+    }
     if (prev && prev.id !== projectId) {
       await flushPendingSave(get);
     } else if (prev && prev.id === projectId && saveTimer) {
       await flushPendingSave(get);
     }
     const loadedRaw = await window.flowcut.loadProject(projectId);
-    const loaded =
-      clearArtStyleOnFirstOpen && loadedRaw.plan.artStyle
-        ? { ...loadedRaw, plan: { ...loadedRaw.plan, artStyle: '' } }
-        : loadedRaw;
-    clearArtStyleOnFirstOpen = false;
+    const rememberedStep = sessionStepByProjectId.get(loadedRaw.id);
+    const initialStep: WorkflowStep = rememberedStep ?? 'planner';
+    sessionStepByProjectId.set(loadedRaw.id, initialStep);
+    const loaded: ProjectData = { ...loadedRaw, currentStep: initialStep };
     lastAutoUndoAt = 0;
     set({
       project: loaded,
@@ -539,8 +613,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       currentTimeSec: 0,
       isPlaying: false,
       playbackStopAtSec: null,
-      selectedClipId: loaded.timeline.videoClips[0]?.id ?? null,
-      selectedClipIds: loaded.timeline.videoClips[0]?.id ? [loaded.timeline.videoClips[0].id] : [],
+      selectedClipId: null,
+      selectedClipIds: [],
+      selectedPipId: null,
+      selectedPipIds: [],
       selectedAudioId: null,
       selectedAudioIds: [],
       selectedSubtitleId: null,
@@ -555,14 +631,17 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   openExternalProject: async () => {
+    const prev = get().project;
+    if (prev) {
+      sessionStepByProjectId.set(prev.id, prev.currentStep);
+    }
     await flushPendingSave(get);
     const loadedRaw = await window.flowcut.openExternalProject();
     if (!loadedRaw) return false;
-    const loaded =
-      clearArtStyleOnFirstOpen && loadedRaw.plan.artStyle
-        ? { ...loadedRaw, plan: { ...loadedRaw.plan, artStyle: '' } }
-        : loadedRaw;
-    clearArtStyleOnFirstOpen = false;
+    const rememberedStep = sessionStepByProjectId.get(loadedRaw.id);
+    const initialStep: WorkflowStep = rememberedStep ?? 'planner';
+    sessionStepByProjectId.set(loadedRaw.id, initialStep);
+    const loaded: ProjectData = { ...loadedRaw, currentStep: initialStep };
     const projects = await window.flowcut.listProjects();
     lastAutoUndoAt = 0;
     set({
@@ -575,8 +654,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       currentTimeSec: 0,
       isPlaying: false,
       playbackStopAtSec: null,
-      selectedClipId: loaded.timeline.videoClips[0]?.id ?? null,
-      selectedClipIds: loaded.timeline.videoClips[0]?.id ? [loaded.timeline.videoClips[0].id] : [],
+      selectedClipId: null,
+      selectedClipIds: [],
+      selectedPipId: null,
+      selectedPipIds: [],
       selectedAudioId: null,
       selectedAudioIds: [],
       selectedSubtitleId: null,
@@ -732,6 +813,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setStep: (step) => {
+    const cur = get().project;
+    if (cur) {
+      sessionStepByProjectId.set(cur.id, step);
+    }
     set({ showHome: false });
     get().updateProject((p) => ({ ...p, currentStep: step }), false);
   },
@@ -803,6 +888,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((state) => ({
       selectedClipId: id,
       selectedClipIds: id ? [id] : [],
+      selectedPipId: null,
+      selectedPipIds: [],
       selectedAudioId: null,
       selectedAudioIds: [],
       selectedSubtitleId: null,
@@ -940,12 +1027,30 @@ export const useAppStore = create<AppState>((set, get) => ({
       });
     }
   },
+  selectPip: (id) =>
+    set((state) => ({
+      selectedPipId: id,
+      selectedPipIds: id ? [id] : [],
+      selectedClipId: null,
+      selectedClipIds: [],
+      selectedAudioId: null,
+      selectedAudioIds: [],
+      selectedSubtitleId: null,
+      selectedSubtitleIds: [],
+      selectedTextId: null,
+      selectedTextIds: [],
+      selectedAiDisclosure: false,
+      selectedGap: null,
+      selectionNonce: id ? state.selectionNonce + 1 : state.selectionNonce,
+    })),
   selectAudio: (id) =>
     set((state) => ({
       selectedAudioId: id,
       selectedAudioIds: id ? [id] : [],
       selectedClipId: null,
       selectedClipIds: [],
+      selectedPipId: null,
+      selectedPipIds: [],
       selectedSubtitleId: null,
       selectedSubtitleIds: [],
       selectedTextId: null,
@@ -960,6 +1065,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectedSubtitleIds: id ? [id] : [],
       selectedClipId: null,
       selectedClipIds: [],
+      selectedPipId: null,
+      selectedPipIds: [],
       selectedAudioId: null,
       selectedAudioIds: [],
       selectedTextId: null,
@@ -976,6 +1083,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectedTextIds: id ? [id] : [],
       selectedClipId: null,
       selectedClipIds: [],
+      selectedPipId: null,
+      selectedPipIds: [],
       selectedAudioId: null,
       selectedAudioIds: [],
       selectedSubtitleId: null,
@@ -1007,6 +1116,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectedGap: gap,
       selectedClipId: null,
       selectedClipIds: [],
+      selectedPipId: null,
+      selectedPipIds: [],
       selectedAudioId: null,
       selectedAudioIds: [],
       selectedSubtitleId: null,
@@ -1039,6 +1150,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({
       selectedClipId: null,
       selectedClipIds: [],
+      selectedPipId: null,
+      selectedPipIds: [],
       selectedAudioId: null,
       selectedAudioIds: [],
       selectedSubtitleId: null,
@@ -1068,15 +1181,30 @@ export const useAppStore = create<AppState>((set, get) => ({
         continue;
       }
       const scene = sceneByIdForVideo.get(prev.sceneId);
-      if (scene?.clipPath && prev.filePath === scene.clipPath) {
-        nextClips.push(prev);
+      if (scene?.clipPath) {
+        if (prev.filePath === scene.clipPath) {
+          nextClips.push(prev);
+        } else {
+          // Scene video was regenerated — update existing timeline clip in-place!
+          const nextDur = scene.durationSec || prev.sourceDurationSec || 5;
+          const nextTrimEnd = Math.min(nextDur, Math.max(0.5, prev.trimEndSec || nextDur));
+          nextClips.push({
+            ...prev,
+            filePath: scene.clipPath,
+            sourceDurationSec: nextDur,
+            trimStartSec: Math.min(prev.trimStartSec, Math.max(0, nextTrimEnd - 0.5)),
+            trimEndSec: nextTrimEnd,
+          });
+          videoChanged = true;
+        }
         syncedSceneIds.add(prev.sceneId);
       } else {
         videoChanged = true;
       }
     }
 
-    // Append newly generated scene clips that are not yet on the timeline
+    // Insert newly generated scene clips at their scene-index position (or append if none after)
+    const sceneOrderMap = new Map(currentProject.plan.scenes.map((sc, i) => [sc.id, i]));
     for (const scene of currentProject.plan.scenes) {
       if (!scene.clipPath || syncedSceneIds.has(scene.id)) continue;
       videoChanged = true;
@@ -1094,11 +1222,19 @@ export const useAppStore = create<AppState>((set, get) => ({
         muted: false,
         hasAudio: true,
       };
-      nextClips.push(
+      const finalClip =
         autoFitVideoToTts && scene.ttsDurationSec && scene.ttsDurationSec > 0
           ? fitVideoClipToNarrationDuration(baseClip, scene.ttsDurationSec)
-          : baseClip,
+          : baseClip;
+      const myOrder = sceneOrderMap.get(scene.id) ?? Infinity;
+      const insertIdx = nextClips.findIndex(
+        (c) => c.sceneId && (sceneOrderMap.get(c.sceneId) ?? Infinity) > myOrder,
       );
+      if (insertIdx === -1) {
+        nextClips.push(finalClip);
+      } else {
+        nextClips.splice(insertIdx, 0, finalClip);
+      }
     }
 
     if (nextClips.length !== currentProject.timeline.videoClips.length) {
@@ -1329,10 +1465,183 @@ export const useAppStore = create<AppState>((set, get) => ({
     );
   },
 
+  splitTimelineItemAtTime: (kind, id, splitTimeSec) => {
+    const st = get();
+    if (!st.project) return;
+    const tl = st.project.timeline;
+    const t = Number(splitTimeSec.toFixed(2));
+    const MIN_PART_SEC = 0.2;
+
+    if (kind === 'video') {
+      const res = splitVideoClip(tl.videoClips, tl.transitions, id, t, uuidv4);
+      if (!res.didSplit) {
+        st.setToast('클립의 시작/끝에 너무 가까워 분할할 수 없습니다.');
+        return;
+      }
+      st.updateProject(
+        (p) => ({
+          ...p,
+          timeline: {
+            ...p.timeline,
+            videoClips: res.clips,
+            transitions: res.transitions,
+          },
+        }),
+        true,
+      );
+      return;
+    }
+
+    if (kind === 'pip') {
+      const list = tl.pipClips ?? [];
+      const idx = list.findIndex((p) => p.id === id);
+      if (idx < 0) return;
+      const pip = list[idx];
+      const leftDur = Number((t - pip.startSec).toFixed(2));
+      const rightDur = Number((pip.startSec + pip.durationSec - t).toFixed(2));
+      if (leftDur < MIN_PART_SEC || rightDur < MIN_PART_SEC) {
+        st.setToast('클립의 시작/끝에 너무 가까워 분할할 수 없습니다.');
+        return;
+      }
+      const leftTrimEnd =
+        pip.kind === 'video'
+          ? Number(Math.min(pip.sourceDurationSec, pip.trimStartSec + leftDur).toFixed(2))
+          : pip.trimEndSec;
+      const first: PipClip = {
+        ...pip,
+        durationSec: leftDur,
+        trimEndSec: leftTrimEnd,
+        fadeOutSec: 0,
+      };
+      const second: PipClip = {
+        ...pip,
+        id: uuidv4(),
+        startSec: t,
+        durationSec: rightDur,
+        trimStartSec: pip.kind === 'video' ? leftTrimEnd : pip.trimStartSec,
+        fadeInSec: 0,
+      };
+      const next = [...list];
+      next.splice(idx, 1, first, second);
+      st.updateProject(
+        (p) => ({
+          ...p,
+          timeline: { ...p.timeline, pipClips: next },
+        }),
+        true,
+      );
+      return;
+    }
+
+    if (kind === 'audio') {
+      const idx = tl.audioClips.findIndex((a) => a.id === id);
+      if (idx < 0) return;
+      const ac = tl.audioClips[idx];
+      const visDur =
+        ac.loop && ac.durationSec && ac.durationSec > 0
+          ? ac.durationSec
+          : Math.max(0.2, ac.trimEndSec - ac.trimStartSec);
+      const leftDur = Number((t - ac.startSec).toFixed(2));
+      const rightDur = Number((ac.startSec + visDur - t).toFixed(2));
+      if (leftDur < MIN_PART_SEC || rightDur < MIN_PART_SEC) {
+        st.setToast('오디오의 시작/끝에 너무 가까워 분할할 수 없습니다.');
+        return;
+      }
+      const first: AudioClip = ac.loop
+        ? { ...ac, durationSec: leftDur, fadeOutSec: 0 }
+        : {
+            ...ac,
+            trimEndSec: Number(Math.min(ac.sourceDurationSec, ac.trimStartSec + leftDur).toFixed(2)),
+            fadeOutSec: 0,
+          };
+      const second: AudioClip = ac.loop
+        ? { ...ac, id: uuidv4(), startSec: t, durationSec: rightDur, fadeInSec: 0 }
+        : {
+            ...ac,
+            id: uuidv4(),
+            startSec: t,
+            trimStartSec: Number(Math.min(ac.sourceDurationSec, ac.trimStartSec + leftDur).toFixed(2)),
+            fadeInSec: 0,
+          };
+      const next = [...tl.audioClips];
+      next.splice(idx, 1, first, second);
+      st.updateProject(
+        (p) => ({
+          ...p,
+          timeline: { ...p.timeline, audioClips: next },
+        }),
+        true,
+      );
+      return;
+    }
+
+    if (kind === 'subtitle') {
+      const idx = tl.subtitles.findIndex((s) => s.id === id);
+      if (idx < 0) return;
+      const sub = tl.subtitles[idx];
+      const leftDur = Number((t - sub.startSec).toFixed(2));
+      const rightDur = Number((sub.endSec - t).toFixed(2));
+      if (leftDur < MIN_PART_SEC || rightDur < MIN_PART_SEC) {
+        st.setToast('자막의 시작/끝에 너무 가까워 분할할 수 없습니다.');
+        return;
+      }
+      const leftWords = sub.words.filter((w) => (w.startSec + w.endSec) / 2 < t);
+      const rightWords = sub.words.filter((w) => (w.startSec + w.endSec) / 2 >= t);
+      const first: SubtitleSegment = {
+        ...sub,
+        endSec: t,
+        words: leftWords,
+        text: leftWords.length > 0 ? leftWords.map((w) => w.word).join(' ') : sub.text,
+        fadeOutSec: 0,
+      };
+      const second: SubtitleSegment = {
+        ...sub,
+        id: uuidv4(),
+        startSec: t,
+        words: rightWords,
+        text: rightWords.length > 0 ? rightWords.map((w) => w.word).join(' ') : sub.text,
+        fadeInSec: 0,
+      };
+      const next = [...tl.subtitles];
+      next.splice(idx, 1, first, second);
+      st.updateProject(
+        (p) => ({
+          ...p,
+          timeline: { ...p.timeline, subtitles: next },
+        }),
+        true,
+      );
+      return;
+    }
+
+    if (kind === 'text') {
+      const idx = tl.textOverlays.findIndex((o) => o.id === id);
+      if (idx < 0) return;
+      const txt = tl.textOverlays[idx];
+      const leftDur = Number((t - txt.startSec).toFixed(2));
+      const rightDur = Number((txt.endSec - t).toFixed(2));
+      if (leftDur < MIN_PART_SEC || rightDur < MIN_PART_SEC) {
+        st.setToast('텍스트의 시작/끝에 너무 가까워 분할할 수 없습니다.');
+        return;
+      }
+      const first: TextOverlay = { ...txt, endSec: t, fadeOutSec: 0 };
+      const second: TextOverlay = { ...txt, id: uuidv4(), startSec: t, fadeInSec: 0 };
+      const next = [...tl.textOverlays];
+      next.splice(idx, 1, first, second);
+      st.updateProject(
+        (p) => ({
+          ...p,
+          timeline: { ...p.timeline, textOverlays: next },
+        }),
+        true,
+      );
+    }
+  },
+
   trimSelectedTimelineItemAtPlayhead: (side) => {
     const st = get();
     if (!st.project) return;
-    const clipIds =
+    let clipIds =
       st.selectedClipIds.length > 0
         ? st.selectedClipIds
         : st.selectedClipId
@@ -1362,7 +1671,19 @@ export const useAppStore = create<AppState>((set, get) => ({
       clipIds.length + audioIds.length + subtitleIds.length + textIds.length === 0 &&
       !aiDisclosure
     ) {
-      return;
+      const windows = computeClipWindows(
+        st.project.timeline.videoClips,
+        st.project.timeline.transitions,
+      );
+      const underPlayhead = windows.find(
+        (w) => st.currentTimeSec > w.timelineStartSec && st.currentTimeSec < w.timelineEndSec,
+      );
+      if (underPlayhead) {
+        clipIds = [underPlayhead.clip.id];
+      } else {
+        st.setToast('재생 헤드가 자를 클립 범위 안에 있어야 합니다.');
+        return;
+      }
     }
 
     const res = trimSelectedTimelineItemsAtPlayhead(
@@ -1455,7 +1776,15 @@ export const useAppStore = create<AppState>((set, get) => ({
           ? [st.selectedTextId]
           : [],
     );
-    const totalDeleted = clipIds.size + audioIds.size + subtitleIds.size + textIds.size;
+    const pipIds = new Set(
+      st.selectedPipIds.length > 0
+        ? st.selectedPipIds
+        : st.selectedPipId
+          ? [st.selectedPipId]
+          : [],
+    );
+    const totalDeleted =
+      clipIds.size + pipIds.size + audioIds.size + subtitleIds.size + textIds.size;
     if (totalDeleted === 0) {
       if (st.selectedGap) {
         st.deleteTimelineGap(st.selectedGap.track, st.selectedGap.anchorId);
@@ -1473,6 +1802,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         timeline: {
           ...p.timeline,
           videoClips: videoRes.clips,
+          pipClips:
+            pipIds.size > 0
+              ? (p.timeline.pipClips ?? []).filter((c) => !pipIds.has(c.id))
+              : p.timeline.pipClips,
           transitions: videoRes.transitions,
           audioClips:
             audioIds.size > 0
@@ -1725,6 +2058,32 @@ export const useAppStore = create<AppState>((set, get) => ({
     );
   },
 
+  applyCustomSubtitleStyle: (style) => {
+    get().updateProject(
+      (p) => {
+        const nextOverride: SubtitleStyleOverride = {
+          ...style.styleOverride,
+          ...(style.fontFamily ? { fontFamily: style.fontFamily } : {}),
+        };
+        return {
+          ...p,
+          timeline: {
+            ...p.timeline,
+            defaultSubtitlePreset: style.basePresetId,
+            defaultSubtitleFontFamily: style.fontFamily ?? p.timeline.defaultSubtitleFontFamily,
+            defaultSubtitleStyle: nextOverride,
+            subtitles: p.timeline.subtitles.map((s) => ({
+              ...s,
+              presetId: style.basePresetId,
+              styleOverride: { ...nextOverride },
+            })),
+          },
+        };
+      },
+      true,
+    );
+  },
+
   applyFontToAllSubtitles: (fontFamily) => {
     get().updateProject(
       (p) => ({
@@ -1760,6 +2119,49 @@ export const useAppStore = create<AppState>((set, get) => ({
     );
   },
 
+  addPipClip: (clip) => {
+    get().updateProject(
+      (p) => ({
+        ...p,
+        timeline: {
+          ...p.timeline,
+          pipClips: [...(p.timeline.pipClips ?? []), clip],
+        },
+      }),
+      true,
+    );
+    get().selectPip(clip.id);
+  },
+
+  updatePipClip: (id, patch, recordUndo = false) => {
+    get().updateProject(
+      (p) => ({
+        ...p,
+        timeline: {
+          ...p.timeline,
+          pipClips: (p.timeline.pipClips ?? []).map((c) => (c.id === id ? { ...c, ...patch } : c)),
+        },
+      }),
+      recordUndo,
+    );
+  },
+
+  deletePipClip: (id) => {
+    get().updateProject(
+      (p) => ({
+        ...p,
+        timeline: {
+          ...p.timeline,
+          pipClips: (p.timeline.pipClips ?? []).filter((c) => c.id !== id),
+        },
+      }),
+      true,
+    );
+    if (get().selectedPipId === id) {
+      set({ selectedPipId: null, selectedPipIds: [] });
+    }
+  },
+
   addTextOverlay: (item) => {
     get().updateProject(
       (p) => ({
@@ -1773,6 +2175,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectedTextIds: [item.id],
       selectedClipId: null,
       selectedClipIds: [],
+      selectedPipId: null,
+      selectedPipIds: [],
       selectedAudioId: null,
       selectedAudioIds: [],
       selectedSubtitleId: null,
@@ -2039,6 +2443,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (ev.stage === 'videos' && ev.status === 'completed') {
         get().syncGeneratedClipsToTimeline();
       }
+      if (
+        (ev.stage === 'characters' || ev.stage === 'scenes' || ev.stage === 'videos') &&
+        ev.status === 'completed'
+      ) {
+        get().syncProjectMediaSources();
+      }
     }
 
     const isStage2PipelineEvent =
@@ -2137,4 +2547,521 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((s) => ({
       artStylePreviews: { ...s.artStylePreviews, [styleId]: filePath },
     })),
+
+  setDraggingMediaSource: (source) => set({ draggingMediaSource: source }),
+  setPendingSourcePlacement: (pending) => set({ pendingSourcePlacement: pending }),
+
+  syncProjectMediaSources: () => {
+    const project = get().project;
+    if (!project) return;
+    const existing = project.mediaSources ?? [];
+    const dismissed = new Set(project.dismissedSourceKeys ?? []);
+    const now = new Date().toISOString();
+
+    // Build authoritative map of current Step-2 / scene-linked AI assets
+    type LinkedSpec = Omit<MediaSourceItem, 'id' | 'createdAt'> & { linkedKey: string };
+    const activeLinkedSpecs = new Map<string, LinkedSpec>();
+    const validSceneIds = new Set(project.plan.scenes.map((sc) => sc.id));
+    const validCharIds = new Set(project.plan.characters.map((ch) => ch.id));
+
+    for (const ch of project.plan.characters) {
+      if (ch.assetPath) {
+        activeLinkedSpecs.set(`char:${ch.id}`, {
+          name: `캐릭터: ${ch.name || '무제'}`,
+          origin: 'ai',
+          kind: 'image',
+          filePath: ch.assetPath,
+          linkedKey: `char:${ch.id}`,
+        });
+      }
+    }
+
+    for (const sc of project.plan.scenes) {
+      if (sc.imagePath) {
+        activeLinkedSpecs.set(`scene-img:${sc.id}`, {
+          name: `씬 ${sc.index} 이미지${sc.title ? ` · ${sc.title}` : ''}`,
+          origin: 'ai',
+          kind: 'image',
+          filePath: sc.imagePath,
+          linkedKey: `scene-img:${sc.id}`,
+        });
+      }
+      if (sc.clipPath) {
+        activeLinkedSpecs.set(`scene-vid:${sc.id}`, {
+          name: `씬 ${sc.index} 영상${sc.title ? ` · ${sc.title}` : ''}`,
+          origin: 'ai',
+          kind: 'video',
+          filePath: sc.clipPath,
+          durationSec: sc.durationSec || 5,
+          hasAudio: true,
+          linkedKey: `scene-vid:${sc.id}`,
+        });
+      }
+      if (sc.ttsAudioPath) {
+        activeLinkedSpecs.set(`scene-tts:${sc.id}`, {
+          name: `씬 ${sc.index} 내레이션${sc.title ? ` · ${sc.title}` : ''}`,
+          origin: 'ai',
+          kind: 'voice',
+          filePath: sc.ttsAudioPath,
+          durationSec: sc.ttsDurationSec || sc.durationSec || 4,
+          hasAudio: true,
+          linkedKey: `scene-tts:${sc.id}`,
+        });
+      }
+    }
+
+    // Track path replacements (oldPath -> newPath) so already-placed timeline clips auto-update
+    const pathReplacements = new Map<string, { newPath: string; durationSec?: number }>();
+    let mutated = false;
+
+    // 1) Reconcile existing mediaSources against activeLinkedSpecs (update changed paths, remove deleted Step-2 assets)
+    const nextSources: MediaSourceItem[] = [];
+    const seenKeys = new Set<string>();
+    const seenPaths = new Set<string>();
+
+    for (const item of existing) {
+      const lk = item.linkedKey;
+      if (
+        lk &&
+        (lk.startsWith('char:') ||
+          lk.startsWith('scene-img:') ||
+          lk.startsWith('scene-vid:') ||
+          lk.startsWith('scene-tts:'))
+      ) {
+        const spec = activeLinkedSpecs.get(lk);
+        if (!spec) {
+          // Asset was deleted in Step 2 — remember old path for regeneration replacement
+          const refId = lk.slice(lk.indexOf(':') + 1);
+          if (
+            (lk.startsWith('char:') && validCharIds.has(refId)) ||
+            (!lk.startsWith('char:') && validSceneIds.has(refId))
+          ) {
+            if (item.filePath) {
+              deletedLinkedAssetPaths.set(`${project.id}:${lk}`, item.filePath);
+            }
+          }
+          mutated = true;
+          continue;
+        }
+        if (item.filePath !== spec.filePath) {
+          if (item.filePath) {
+            pathReplacements.set(item.filePath, {
+              newPath: spec.filePath,
+              durationSec: spec.durationSec,
+            });
+          }
+          mutated = true;
+          const updated: MediaSourceItem = {
+            ...item,
+            filePath: spec.filePath,
+            durationSec: spec.durationSec ?? item.durationSec,
+          };
+          nextSources.push(updated);
+          seenKeys.add(lk);
+          seenPaths.add(spec.filePath);
+          continue;
+        }
+        seenKeys.add(lk);
+        seenPaths.add(item.filePath);
+        nextSources.push(item);
+        continue;
+      }
+
+      if (lk) seenKeys.add(lk);
+      seenPaths.add(item.filePath);
+      nextSources.push(item);
+    }
+
+    const maybeAdd = (item: Omit<MediaSourceItem, 'id' | 'createdAt'>) => {
+      if (!item.filePath) return;
+      if (item.linkedKey) {
+        const prevDeletedPath = deletedLinkedAssetPaths.get(`${project.id}:${item.linkedKey}`);
+        if (prevDeletedPath && prevDeletedPath !== item.filePath) {
+          pathReplacements.set(prevDeletedPath, {
+            newPath: item.filePath,
+            durationSec: item.durationSec,
+          });
+        }
+        if (prevDeletedPath) {
+          deletedLinkedAssetPaths.delete(`${project.id}:${item.linkedKey}`);
+        }
+        if (seenKeys.has(item.linkedKey)) return;
+        // Never suppress AI linked assets via dismissedSourceKeys
+        if (item.origin !== 'ai' && dismissed.has(item.linkedKey)) return;
+      }
+      if (seenPaths.has(item.filePath)) return;
+      if (item.linkedKey) seenKeys.add(item.linkedKey);
+      seenPaths.add(item.filePath);
+      mutated = true;
+      nextSources.push({
+        ...item,
+        id: uuidv4(),
+        createdAt: now,
+      });
+    };
+
+    for (const spec of activeLinkedSpecs.values()) {
+      maybeAdd(spec);
+    }
+
+    if (project.thumbnail.baseImagePath) {
+      maybeAdd({
+        name: '썸네일 배경 이미지',
+        origin: 'ai',
+        kind: 'image',
+        filePath: project.thumbnail.baseImagePath,
+        linkedKey: `thumb:${project.thumbnail.baseImagePath}`,
+      });
+    }
+
+    for (const vc of project.timeline.videoClips) {
+      if (!vc.filePath) continue;
+      const isAi = Boolean(vc.sceneId) || /bridge_|scene_|flow_|muse_|veo_/i.test(vc.filePath);
+      maybeAdd({
+        name: vc.name || '영상 클립',
+        origin: isAi ? 'ai' : 'user',
+        kind: 'video',
+        filePath: vc.filePath,
+        durationSec: vc.sourceDurationSec || 5,
+        hasAudio: vc.hasAudio,
+        linkedKey: `vclip:${vc.id}`,
+      });
+    }
+
+    for (const ac of project.timeline.audioClips) {
+      if (!ac.filePath) continue;
+      const isBgm = ac.track === 'bgm';
+      const isAi =
+        Boolean(ac.sceneId) ||
+        /tts_|bgm_ai|sa3|lyria|gemini/i.test(ac.filePath) ||
+        ac.name.includes('AI') ||
+        ac.name.includes('내레이션');
+      maybeAdd({
+        name: ac.name || (isBgm ? '배경음악' : '음성'),
+        origin: isAi ? 'ai' : 'user',
+        kind: isBgm ? 'music' : 'voice',
+        filePath: ac.filePath,
+        durationSec: ac.sourceDurationSec || 5,
+        hasAudio: true,
+        linkedKey: `aclip:${ac.id}`,
+      });
+    }
+
+    if (!mutated && pathReplacements.size === 0 && project.mediaSources) return;
+
+    get().updateProject(
+      (p) => {
+        let nextVideoClips = p.timeline.videoClips;
+        let nextPipClips = p.timeline.pipClips ?? [];
+        if (pathReplacements.size > 0) {
+          nextVideoClips = p.timeline.videoClips.map((vc) => {
+            const rep = pathReplacements.get(vc.filePath);
+            if (!rep) return vc;
+            const nextDur = rep.durationSec || vc.sourceDurationSec || 5;
+            return {
+              ...vc,
+              filePath: rep.newPath,
+              sourceDurationSec: nextDur,
+              trimEndSec: Math.min(nextDur, Math.max(0.5, vc.trimEndSec || nextDur)),
+            };
+          });
+          nextPipClips = (p.timeline.pipClips ?? []).map((pc) => {
+            const rep = pathReplacements.get(pc.filePath);
+            if (!rep) return pc;
+            return {
+              ...pc,
+              filePath: rep.newPath,
+            };
+          });
+        }
+        return {
+          ...p,
+          mediaSources: nextSources,
+          timeline: {
+            ...p.timeline,
+            videoClips: nextVideoClips,
+            pipClips: nextPipClips,
+          },
+        };
+      },
+      false,
+    );
+  },
+
+  addMediaSources: (items) => {
+    if (items.length === 0) return;
+    get().updateProject(
+      (p) => ({
+        ...p,
+        mediaSources: [...items, ...(p.mediaSources ?? [])],
+      }),
+      true,
+    );
+  },
+
+  updateMediaSourceFile: (id, patch) => {
+    get().updateProject(
+      (p) => {
+        const prevItem = (p.mediaSources ?? []).find((s) => s.id === id);
+        const oldPath = prevItem?.filePath;
+        const nextSources = (p.mediaSources ?? []).map((s) =>
+          s.id === id
+            ? {
+                ...s,
+                filePath: patch.filePath,
+                vectorSvgPath: patch.vectorSvgPath ?? s.vectorSvgPath,
+                isVector: patch.isVector ?? s.isVector,
+              }
+            : s,
+        );
+        const nextVideoClips =
+          oldPath && oldPath !== patch.filePath
+            ? p.timeline.videoClips.map((vc) =>
+                vc.filePath === oldPath ? { ...vc, filePath: patch.filePath } : vc,
+              )
+            : p.timeline.videoClips;
+        const nextPipClips =
+          oldPath && oldPath !== patch.filePath
+            ? (p.timeline.pipClips ?? []).map((pc) =>
+                pc.filePath === oldPath ? { ...pc, filePath: patch.filePath } : pc,
+              )
+            : p.timeline.pipClips;
+        return {
+          ...p,
+          mediaSources: nextSources,
+          timeline: {
+            ...p.timeline,
+            videoClips: nextVideoClips,
+            pipClips: nextPipClips,
+          },
+        };
+      },
+      true,
+    );
+  },
+
+  renameMediaSource: (id, newName) => {
+    const trimmed = newName.trim();
+    if (!trimmed) return;
+    get().updateProject(
+      (p) => ({
+        ...p,
+        mediaSources: (p.mediaSources ?? []).map((s) =>
+          s.id === id ? { ...s, name: trimmed } : s,
+        ),
+      }),
+      true,
+    );
+  },
+
+  deleteMediaSources: (ids) => {
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    get().updateProject(
+      (p) => {
+        const current = p.mediaSources ?? [];
+        // Never allow deleting AI sources from Source Panel
+        const removable = new Set(
+          current.filter((s) => idSet.has(s.id) && s.origin !== 'ai').map((s) => s.id),
+        );
+        if (removable.size === 0) return p;
+        const removedKeys = current
+          .filter((s) => removable.has(s.id) && s.linkedKey)
+          .map((s) => s.linkedKey!);
+        const nextDismissed = Array.from(
+          new Set([...(p.dismissedSourceKeys ?? []), ...removedKeys]),
+        );
+        return {
+          ...p,
+          mediaSources: current.filter((s) => !removable.has(s.id)),
+          dismissedSourceKeys: nextDismissed,
+        };
+      },
+      true,
+    );
+  },
+
+  placeMediaSourceOnTimeline: async (source, targetTimeSec, options) => {
+    const state = get();
+    const project = state.project;
+    if (!project) return 'failed';
+
+    const targetTrack = options?.targetTrackOverride ?? getTargetTrackForSourceKind(source.kind);
+    const safeTime = Math.max(0, Number(targetTimeSec.toFixed(2)));
+    const estimatedDur =
+      source.durationSec && source.durationSec > 0
+        ? source.durationSec
+        : source.kind === 'image'
+          ? 5
+          : source.kind === 'music'
+            ? 30
+            : 5;
+
+    if (!options?.skipOverlapCheck) {
+      const overlaps = findOverlappingTrackItems(
+        project.timeline,
+        targetTrack,
+        safeTime,
+        estimatedDur,
+      );
+      if (overlaps.length > 0) {
+        set({
+          pendingSourcePlacement: {
+            source,
+            targetTimeSec: safeTime,
+            targetTrack,
+            overlaps,
+          },
+        });
+        return 'needs_confirm';
+      }
+    }
+
+    set({ placingMediaSourceId: source.id, pendingSourcePlacement: null });
+    try {
+      if (targetTrack === 'pip' && (source.kind === 'image' || source.kind === 'video')) {
+        let dur = estimatedDur;
+        if (source.kind === 'video' && (!source.durationSec || source.durationSec <= 0)) {
+          try {
+            const meta = await window.flowcut.inspectMedia(source.filePath);
+            if (meta.durationSec && meta.durationSec > 0) dur = meta.durationSec;
+          } catch {
+            // keep estimatedDur
+          }
+        }
+        const newPip: PipClip = {
+          id: uuidv4(),
+          name: source.name,
+          kind: source.kind,
+          filePath: source.filePath,
+          startSec: safeTime,
+          durationSec: dur,
+          sourceDurationSec: dur,
+          trimStartSec: 0,
+          trimEndSec: dur,
+          xPercent: options?.pipPosition
+            ? Math.max(5, Math.min(95, Number(options.pipPosition.xPercent.toFixed(1))))
+            : 76,
+          yPercent: options?.pipPosition
+            ? Math.max(5, Math.min(95, Number(options.pipPosition.yPercent.toFixed(1))))
+            : 24,
+          widthPercent: 32,
+          opacity: 1,
+          borderRadius: 12,
+          borderEnabled: false,
+          borderColor: '#FFFFFF',
+          borderWidth: 4,
+          rotation: 0,
+          volume: 1,
+          muted: source.kind === 'video',
+          hasAudio: source.kind === 'video' ? Boolean(source.hasAudio) : false,
+          fadeInSec: 0,
+          fadeOutSec: 0,
+        };
+        get().addPipClip(newPip);
+        get().setToast(
+          `'${source.name}'을(를) V2 PIP(${formatTimecode(safeTime)})에 배치했습니다.`,
+        );
+        return 'placed';
+      }
+
+      if (source.kind === 'image' || source.kind === 'video') {
+        let clipFilePath = source.filePath;
+        let clipDur = estimatedDur;
+        let hasAudio = Boolean(source.hasAudio);
+
+        if (source.kind === 'image') {
+          const safeFile = `img_clip_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.mp4`;
+          const converted = await window.flowcut.convertImageToVideo({
+            projectId: project.id,
+            imagePath: source.filePath,
+            durationSec: estimatedDur,
+            format: project.format,
+            filename: safeFile,
+          });
+          clipFilePath = converted.filePath;
+          clipDur = converted.durationSec || estimatedDur;
+          hasAudio = false;
+        } else if (!source.durationSec || source.durationSec <= 0) {
+          try {
+            const meta = await window.flowcut.inspectMedia(source.filePath);
+            if (meta.durationSec && meta.durationSec > 0) clipDur = meta.durationSec;
+          } catch {
+            // keep estimatedDur
+          }
+        }
+
+        const newClipId = uuidv4();
+        const newClip: VideoClip = {
+          id: newClipId,
+          name: source.name,
+          filePath: clipFilePath,
+          sourceDurationSec: clipDur,
+          trimStartSec: 0,
+          trimEndSec: clipDur,
+          speed: 1,
+          volume: 1,
+          muted: false,
+          hasAudio,
+        };
+
+        get().updateProject(
+          (p) => ({
+            ...p,
+            timeline: {
+              ...p.timeline,
+              videoClips: insertVideoClipAtTime(p.timeline, newClip, safeTime),
+            },
+          }),
+          true,
+        );
+        get().selectClip(newClipId);
+        get().setToast(
+          `'${source.name}'을(를) ${getTargetTrackLabel(targetTrack)}(${formatTimecode(safeTime)})에 배치했습니다.`,
+        );
+        return 'placed';
+      }
+
+      // Audio: voice -> A2 (tts), music -> A3 (bgm)
+      let audioDur = estimatedDur;
+      if (!source.durationSec || source.durationSec <= 0) {
+        try {
+          const meta = await window.flowcut.inspectMedia(source.filePath);
+          if (meta.durationSec && meta.durationSec > 0) audioDur = meta.durationSec;
+        } catch {
+          // keep estimatedDur
+        }
+      }
+
+      const newAudioId = uuidv4();
+      const isBgm = targetTrack === 'bgm';
+      get().addAudioClip({
+        id: newAudioId,
+        track: isBgm ? 'bgm' : 'tts',
+        name: source.name,
+        filePath: source.filePath,
+        sourceDurationSec: audioDur,
+        startSec: safeTime,
+        trimStartSec: 0,
+        trimEndSec: audioDur,
+        durationSec: isBgm ? audioDur : undefined,
+        volume: 1,
+        fadeInSec: isBgm ? 0.5 : 0,
+        fadeOutSec: isBgm ? 1.0 : 0,
+        loop: false,
+      });
+      get().selectAudio(newAudioId);
+      get().setToast(
+        `'${source.name}'을(를) ${getTargetTrackLabel(targetTrack)}(${formatTimecode(safeTime)})에 배치했습니다.`,
+      );
+      return 'placed';
+    } catch (err) {
+      get().setToast(
+        `소스 배치 실패: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return 'failed';
+    } finally {
+      set({ placingMediaSourceId: null });
+    }
+  },
 }));

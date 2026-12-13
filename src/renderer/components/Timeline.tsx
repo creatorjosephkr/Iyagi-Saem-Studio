@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { v4 as uuidv4 } from 'uuid';
 import {
   Scissors,
@@ -23,6 +24,12 @@ import {
   VolumeX,
   ChevronDown,
   Keyboard,
+  MousePointer2,
+  Hand,
+  Gauge,
+  ArrowLeftToLine,
+  ArrowRightToLine,
+  SplitSquareHorizontal,
 } from 'lucide-react';
 import {
   buildSmoothConnectionPatch,
@@ -34,7 +41,9 @@ import {
   computeVideoTimelineGaps,
   formatTimecode,
   getAudioClipTimelineDuration,
+  getTargetTrackForSourceKind,
   getTimelineAllTrackBoundaries,
+  isSourceAllowedOnTrack,
   normalizeMarqueeRect,
   rectsIntersect,
   resolveAiDisclosure,
@@ -43,6 +52,7 @@ import {
   snapTimelineSpanMove,
   type MultiMoveSnapshot,
   type SnapExcludeTarget,
+  type SourceTargetTrack,
   type StillInfoByClipId,
   type TimelineGapTrack,
   type TimelineTrackGap,
@@ -51,7 +61,8 @@ import { useAppStore } from '../store/useAppStore';
 import { AudioWaveform } from './AudioWaveform';
 import { BgmGeneratorModal } from './BgmGeneratorModal';
 import { ClipThumbnail } from './ClipThumbnail';
-import type { AudioClip } from '../../shared/types';
+import { toMediaUrl } from '../utils/mediaUrl';
+import type { AudioClip, PipClip } from '../../shared/types';
 
 const LABEL_COL_PX = 204;
 
@@ -65,6 +76,8 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
     timelineZoom,
     selectedClipId,
     selectedClipIds,
+    selectedPipId,
+    selectedPipIds,
     selectedAudioId,
     selectedAudioIds,
     selectedSubtitleId,
@@ -80,6 +93,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
     playRange,
     setTimelineZoom,
     selectClip,
+    selectPip,
     toggleClipSelection,
     selectClipPairRange,
     focusClipBridge,
@@ -92,6 +106,8 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
     setMarqueeSelection,
     clearSelection,
     splitSelectedClipAtPlayhead,
+    splitTimelineItemAtTime,
+    trimSelectedTimelineItemAtPlayhead,
     deleteSelectedClip,
     deleteTimelineGap,
     deleteSelectedTimelineItems,
@@ -100,6 +116,9 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
     reorderClips,
     reorderSelectedClips,
     updateClip,
+    addPipClip,
+    updatePipClip,
+    deletePipClip,
     addAudioClip,
     updateAudioClip,
     deleteAudioClip,
@@ -121,6 +140,9 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
     setSettingsOpen,
     updateSettings,
     setToast,
+    draggingMediaSource,
+    setDraggingMediaSource,
+    placeMediaSourceOnTimeline,
   } = useAppStore();
 
   const autoFitVideoToTts = Boolean(settings?.autoFitVideoToTts);
@@ -133,6 +155,11 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
   const sceneClipPickerRef = useRef<HTMLDivElement | null>(null);
   const [draggedClipIndex, setDraggedClipIndex] = useState<number | null>(null);
+  const [sourceDropHover, setSourceDropHover] = useState<{
+    track: SourceTargetTrack;
+    timeSec: number;
+    valid: boolean;
+  } | null>(null);
   const [smoothConnecting, setSmoothConnecting] = useState(false);
   const [ttsGenerating, setTtsGenerating] = useState(false);
   const [bgmModalOpen, setBgmModalOpen] = useState(false);
@@ -140,6 +167,26 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
   const [activeSnapSec, setActiveSnapSec] = useState<number | null>(null);
   const [tracksClientWidth, setTracksClientWidth] = useState(1044);
   const [videoAudioExpanded, setVideoAudioExpanded] = useState(false);
+  const [timelineTool, setTimelineTool] = useState<'select' | 'hand' | 'rate' | 'razor'>('select');
+  const [isHandPanning, setIsHandPanning] = useState(false);
+  const [razorHoverSec, setRazorHoverSec] = useState<number | null>(null);
+  const [toolbarTooltip, setToolbarTooltip] = useState<{
+    title: string;
+    desc: string;
+    shortcut?: string;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  const getToolTipHandlers = (title: string, desc: string, shortcut?: string) => ({
+    onMouseEnter: (e: React.MouseEvent<HTMLElement>) => {
+      const rect = e.currentTarget.getBoundingClientRect();
+      const x = Math.max(124, Math.min(window.innerWidth - 124, rect.left + rect.width / 2));
+      setToolbarTooltip({ title, desc, shortcut, x, y: rect.top });
+    },
+    onMouseLeave: () => setToolbarTooltip(null),
+    onMouseDown: () => setToolbarTooltip(null),
+  });
   const [audioTrackHeights, setAudioTrackHeights] = useState<{
     a1: number;
     a2: number;
@@ -417,11 +464,47 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
       } else if (e.code === 'Backslash' || e.key === '\\' || e.key === '₩') {
         e.preventDefault();
         handleFitToView();
+      } else if (!e.shiftKey && (e.code === 'KeyV' || e.key.toLowerCase() === 'v')) {
+        e.preventDefault();
+        setTimelineTool('select');
+        setRazorHoverSec(null);
+      } else if (!e.shiftKey && (e.code === 'KeyH' || e.key.toLowerCase() === 'h')) {
+        e.preventDefault();
+        setTimelineTool('hand');
+        setRazorHoverSec(null);
+      } else if (!e.shiftKey && (e.code === 'KeyR' || e.key.toLowerCase() === 'r')) {
+        e.preventDefault();
+        setTimelineTool('rate');
+        setRazorHoverSec(null);
+      } else if (!e.shiftKey && (e.code === 'KeyC' || e.key.toLowerCase() === 'c')) {
+        e.preventDefault();
+        setTimelineTool('razor');
+      } else if (e.key === 'Home') {
+        if (tracksRef.current) tracksRef.current.scrollLeft = 0;
+      } else if (e.key === 'End') {
+        if (tracksRef.current) {
+          tracksRef.current.scrollLeft = Math.max(
+            0,
+            tracksRef.current.scrollWidth - tracksRef.current.clientWidth,
+          );
+        }
+      } else if (e.key === 'Escape') {
+        setTimelineTool((prev) => (prev !== 'select' ? 'select' : prev));
+        setRazorHoverSec(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleZoomIn, handleZoomOut, handleFitToView]);
+
+  const prevCurrentTimeRef = useRef<number>(currentTimeSec);
+  useEffect(() => {
+    const prev = prevCurrentTimeRef.current;
+    prevCurrentTimeRef.current = currentTimeSec;
+    if (currentTimeSec === 0 && prev > 0 && tracksRef.current && tracksRef.current.scrollLeft > 0) {
+      tracksRef.current.scrollLeft = 0;
+    }
+  }, [currentTimeSec]);
 
   const hasProject = Boolean(project);
   useEffect(() => {
@@ -440,8 +523,8 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
     const el = tracksRef.current;
     if (!el || !hasProject) return;
     const onWheel = (e: WheelEvent) => {
-      e.preventDefault();
       if (e.altKey) {
+        e.preventDefault();
         const delta = e.deltaY !== 0 ? e.deltaY : e.deltaX;
         if (delta === 0) return;
         const cur = useAppStore.getState().timelineZoom;
@@ -449,10 +532,13 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
         zoomTo(cur * factor, e.clientX);
         return;
       }
-      const unit = e.deltaMode === 1 ? 24 : e.deltaMode === 2 ? el.clientWidth : 1;
-      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
-      if (delta !== 0) {
-        el.scrollLeft += delta * unit;
+      if (e.shiftKey) {
+        e.preventDefault();
+        const unit = e.deltaMode === 1 ? 24 : e.deltaMode === 2 ? el.clientWidth : 1;
+        const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+        if (delta !== 0) {
+          el.scrollLeft += delta * unit;
+        }
       }
     };
     el.addEventListener('wheel', onWheel, { passive: false });
@@ -470,6 +556,12 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
       el.scrollLeft = 0;
     }
   }, [trackLayout.hasHorizontalOverflow, trackLayout.timelineWidthPx]);
+
+  useEffect(() => {
+    if (!draggingMediaSource) {
+      setSourceDropHover(null);
+    }
+  }, [draggingMediaSource]);
 
   if (!project) return null;
 
@@ -543,6 +635,96 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
       setActiveSnapSec(null);
       setCurrentTime(rawSec);
     }
+  };
+
+  const handleTracksMouseDownCapture = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    if (timelineTool !== 'hand' && timelineTool !== 'razor') return;
+    const contentEl = tracksContentRef.current;
+    const tracksEl = tracksRef.current;
+    if (!contentEl || !tracksEl) return;
+    const contentRect = contentEl.getBoundingClientRect();
+    const localX = e.clientX - contentRect.left;
+    const localY = e.clientY - contentRect.top;
+    // Allow track header buttons & ruler scrubbing as usual
+    if (localX < LABEL_COL_PX || localY < 20) return;
+
+    if (timelineTool === 'hand') {
+      e.preventDefault();
+      e.stopPropagation();
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const startScrollLeft = tracksEl.scrollLeft;
+      const startScrollTop = tracksEl.scrollTop;
+      setIsHandPanning(true);
+
+      const onMove = (ev: MouseEvent) => {
+        tracksEl.scrollLeft = startScrollLeft - (ev.clientX - startX);
+        tracksEl.scrollTop = startScrollTop - (ev.clientY - startY);
+      };
+      const onUp = () => {
+        setIsHandPanning(false);
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+      return;
+    }
+
+    if (timelineTool === 'razor') {
+      e.preventDefault();
+      e.stopPropagation();
+      const zoom = Math.max(5, useAppStore.getState().timelineZoom);
+      const rawSec = Math.max(0, (localX - LABEL_COL_PX) / zoom);
+      const playhead = useAppStore.getState().currentTimeSec;
+      const threshold = getSnapThresholdSec();
+      const splitSec =
+        threshold > 0 && Math.abs(rawSec - playhead) <= threshold ? playhead : rawSec;
+
+      const itemEl = (e.target as HTMLElement | null)?.closest(
+        '[data-timeline-item-kind]',
+      ) as HTMLElement | null;
+      if (!itemEl) return;
+      const kind = itemEl.dataset.timelineItemKind;
+      const id = itemEl.dataset.timelineItemId;
+      if (
+        id &&
+        (kind === 'video' ||
+          kind === 'pip' ||
+          kind === 'audio' ||
+          kind === 'subtitle' ||
+          kind === 'text')
+      ) {
+        splitTimelineItemAtTime(kind, id, splitSec);
+      }
+    }
+  };
+
+  const handleTracksMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (timelineTool !== 'razor') {
+      if (razorHoverSec !== null) setRazorHoverSec(null);
+      return;
+    }
+    const contentEl = tracksContentRef.current;
+    if (!contentEl) return;
+    const contentRect = contentEl.getBoundingClientRect();
+    const localX = e.clientX - contentRect.left;
+    const localY = e.clientY - contentRect.top;
+    if (localX < LABEL_COL_PX || localY < 20) {
+      if (razorHoverSec !== null) setRazorHoverSec(null);
+      return;
+    }
+    const zoom = Math.max(5, useAppStore.getState().timelineZoom);
+    const rawSec = Math.max(0, (localX - LABEL_COL_PX) / zoom);
+    const playhead = useAppStore.getState().currentTimeSec;
+    const threshold = getSnapThresholdSec();
+    const nextSec = threshold > 0 && Math.abs(rawSec - playhead) <= threshold ? playhead : rawSec;
+    setRazorHoverSec(nextSec);
+  };
+
+  const handleTracksMouseLeave = () => {
+    if (razorHoverSec !== null) setRazorHoverSec(null);
   };
 
   const startMarqueeSelection = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -724,6 +906,134 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
     window.addEventListener('mouseup', cleanup);
   };
 
+  const computeDropTimeSec = (e: React.DragEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    let timeSec = Math.max(0, (e.clientX - rect.left) / timelineZoom);
+    if (snapEnabled) {
+      const thresholdSec = 10 / Math.max(10, timelineZoom);
+      const snap = snapTimelinePoint(
+        timeSec,
+        currentTimeSec,
+        getTimelineAllTrackBoundaries(timeline),
+        thresholdSec,
+      );
+      timeSec = snap.valueSec;
+    }
+    return Number(timeSec.toFixed(2));
+  };
+
+  const getTrackDropHandlers = (track: SourceTargetTrack) => ({
+    onDragOver: (e: React.DragEvent<HTMLDivElement>) => {
+      if (!draggingMediaSource) return;
+      const valid = isSourceAllowedOnTrack(draggingMediaSource.kind, track);
+      const timeSec = computeDropTimeSec(e);
+      if (valid) {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+      } else {
+        e.dataTransfer.dropEffect = 'none';
+      }
+      setSourceDropHover({ track, timeSec, valid });
+    },
+    onDragLeave: (e: React.DragEvent<HTMLDivElement>) => {
+      if (!draggingMediaSource) return;
+      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+        setSourceDropHover((prev) => (prev?.track === track ? null : prev));
+      }
+    },
+    onDrop: (e: React.DragEvent<HTMLDivElement>) => {
+      if (!draggingMediaSource) return;
+      if (!isSourceAllowedOnTrack(draggingMediaSource.kind, track)) {
+        setSourceDropHover(null);
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      const timeSec = computeDropTimeSec(e);
+      const source = draggingMediaSource;
+      setSourceDropHover(null);
+      setDraggingMediaSource(null);
+      void placeMediaSourceOnTimeline(source, timeSec, { targetTrackOverride: track });
+    },
+  });
+
+  const getTrackDropHighlightClass = (track: SourceTargetTrack) => {
+    if (!draggingMediaSource) return '';
+    const allowed = isSourceAllowedOnTrack(draggingMediaSource.kind, track);
+    if (sourceDropHover?.track === track) {
+      return sourceDropHover.valid
+        ? 'ring-2 ring-inset ring-indigo-400/80 bg-indigo-500/15'
+        : 'ring-1 ring-inset ring-rose-500/60 bg-rose-500/10';
+    }
+    if (allowed) {
+      return 'ring-1 ring-inset ring-indigo-400/35 bg-indigo-500/5';
+    }
+    return '';
+  };
+
+  const handleImportPipClip = async () => {
+    const picked = await window.flowcut.pickFile({
+      title: 'V2 PIP 이미지/영상 가져오기',
+      filters: [
+        { name: '이미지/영상', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'mp4', 'mov', 'webm'] },
+      ],
+    });
+    if (!picked) return;
+    const ext = picked.split('.').pop()?.toLowerCase() || '';
+    const isVideo = ['mp4', 'mov', 'webm'].includes(ext);
+    const res = await window.flowcut.importAsset({
+      projectId: project.id,
+      sourcePath: picked,
+      subdir: isVideo ? 'assets/clips' : 'assets/scenes',
+    });
+    const name = picked.split(/[\\/]/).pop() || 'PIP 클립';
+    const dur = isVideo ? res.durationSec || 5 : 5;
+    const newPip: PipClip = {
+      id: uuidv4(),
+      name,
+      kind: isVideo ? 'video' : 'image',
+      filePath: res.filePath,
+      startSec: Math.max(0, Number(currentTimeSec.toFixed(2))),
+      durationSec: dur,
+      sourceDurationSec: dur,
+      trimStartSec: 0,
+      trimEndSec: dur,
+      xPercent: 76,
+      yPercent: 24,
+      widthPercent: 32,
+      opacity: 1,
+      borderRadius: 12,
+      borderEnabled: false,
+      borderColor: '#FFFFFF',
+      borderWidth: 4,
+      rotation: 0,
+      volume: 1,
+      muted: isVideo,
+      hasAudio: isVideo ? Boolean(res.hasAudio) : false,
+      fadeInSec: 0,
+      fadeOutSec: 0,
+    };
+    addPipClip(newPip);
+    setToast(`'${name}'을(를) V2 PIP 트랙에 추가했습니다.`);
+  };
+
+  const renderSourceDropIndicator = (track: SourceTargetTrack) => {
+    if (!sourceDropHover || sourceDropHover.track !== track || !sourceDropHover.valid) {
+      return null;
+    }
+    const leftPx = sourceDropHover.timeSec * timelineZoom;
+    return (
+      <div
+        style={{ left: `${leftPx}px` }}
+        className="absolute top-0 bottom-0 w-0.5 bg-indigo-400 pointer-events-none z-30"
+      >
+        <div className="absolute -top-0.5 left-1 px-1 py-0.5 rounded bg-indigo-500 text-white text-[9px] font-mono whitespace-nowrap shadow">
+          {formatTimecode(sourceDropHover.timeSec)}
+        </div>
+      </div>
+    );
+  };
+
   const handleImportClip = async () => {
     const picked = await window.flowcut.pickFile({
       title: '영상 클립 가져오기',
@@ -860,6 +1170,42 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
       const dxSec = dxTimelineSec * speed;
       const shouldRecord = !recordedUndo;
       recordedUndo = true;
+
+      if (timelineTool === 'rate') {
+        const sourceSpan = Math.max(0.1, origTrimEnd - origTrimStart);
+        if (edge === 'left') {
+          const rawTimelineStart = Math.max(
+            minTimelineStart,
+            Math.min(origTimelineEnd - 0.25, winTimelineStartSec + dxTimelineSec),
+          );
+          const snap = snapTimelinePoint(rawTimelineStart, playhead, targets, threshold);
+          setActiveSnapSec(snap.snappedToSec);
+          const nextTimelineStart = Math.max(
+            minTimelineStart,
+            Math.min(origTimelineEnd - 0.25, snap.valueSec),
+          );
+          const targetDur = Math.max(0.25, origTimelineEnd - nextTimelineStart);
+          const nextSpeed = Number(Math.max(0.25, Math.min(4, sourceSpan / targetDur)).toFixed(2));
+          const actualStart = Math.max(minTimelineStart, origTimelineEnd - sourceSpan / nextSpeed);
+          updateClip(
+            clipId,
+            {
+              startSec: Number(actualStart.toFixed(2)),
+              speed: nextSpeed,
+            },
+            shouldRecord,
+          );
+        } else {
+          const rawTimelineEnd = Math.max(winTimelineStartSec + 0.25, origTimelineEnd + dxTimelineSec);
+          const snap = snapTimelinePoint(rawTimelineEnd, playhead, targets, threshold);
+          setActiveSnapSec(snap.snappedToSec);
+          const nextTimelineEnd = Math.max(winTimelineStartSec + 0.25, snap.valueSec);
+          const targetDur = Math.max(0.25, nextTimelineEnd - winTimelineStartSec);
+          const nextSpeed = Number(Math.max(0.25, Math.min(4, sourceSpan / targetDur)).toFixed(2));
+          updateClip(clipId, { speed: nextSpeed }, shouldRecord);
+        }
+        return;
+      }
 
       if (edge === 'left') {
         const minBySource = winTimelineStartSec - origTrimStart / speed;
@@ -1123,6 +1469,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
     if (
       opts.mode === 'move' &&
       opts.excludeTarget.kind !== 'video' &&
+      opts.excludeTarget.kind !== 'pip' &&
       isMovableMultiSelected(
         opts.excludeTarget.kind,
         opts.excludeTarget.id ?? 'ai-disclosure',
@@ -1549,8 +1896,8 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
               <button
                 type="button"
                 onClick={onOpenShortcuts}
-                className="flex items-center gap-1 px-0.5 py-0 text-xs font-medium text-zinc-200 hover:text-zinc-100 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
-                title="단축키 안내"
+                className="flex items-center gap-1 px-0.5 py-0 text-[11.5px] font-medium text-zinc-200 hover:text-zinc-100 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+                {...getToolTipHandlers('단축키 안내', '편집에 유용한 전체 키보드 단축키 목록을 확인합니다.')}
               >
                 <Keyboard className="w-3.5 h-3.5 text-indigo-400" />
                 <span>단축키 안내</span>
@@ -1558,59 +1905,161 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
               <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
             </>
           )}
-          <button
-            onClick={undoTimeline}
-            disabled={pastTimelines.length === 0}
-            className="p-0.5 disabled:opacity-30 text-zinc-300 hover:text-zinc-100 cursor-pointer shrink-0 transition-colors"
-            title="실행 취소 (Ctrl/Cmd+Z)"
+          <span
+            className="inline-flex shrink-0"
+            {...getToolTipHandlers('실행 취소', '방금 수행한 타임라인 편집 작업을 되돌립니다.', 'Ctrl/Cmd+Z')}
           >
-            <Undo2 className="w-3.5 h-3.5" />
+            <button
+              onClick={undoTimeline}
+              disabled={pastTimelines.length === 0}
+              className="p-0.5 disabled:opacity-30 text-zinc-300 hover:text-zinc-100 cursor-pointer shrink-0 transition-colors"
+              aria-label="실행 취소"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+            </button>
+          </span>
+          <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
+          <span
+            className="inline-flex shrink-0"
+            {...getToolTipHandlers('다시 실행', '실행 취소한 타임라인 편집 작업을 다시 적용합니다.', 'Ctrl/Cmd+Shift+Z')}
+          >
+            <button
+              onClick={redoTimeline}
+              disabled={futureTimelines.length === 0}
+              className="p-0.5 disabled:opacity-30 text-zinc-300 hover:text-zinc-100 cursor-pointer shrink-0 transition-colors"
+              aria-label="다시 실행"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+            </button>
+          </span>
+          <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
+          <button
+            type="button"
+            onClick={() => {
+              setTimelineTool('select');
+              setRazorHoverSec(null);
+            }}
+            className={`p-0.5 rounded cursor-pointer shrink-0 transition-colors ${
+              timelineTool === 'select'
+                ? 'bg-indigo-500/25 text-indigo-300 ring-1 ring-indigo-400/50'
+                : 'text-zinc-300 hover:text-zinc-100'
+            }`}
+            aria-label="선택 도구"
+            {...getToolTipHandlers('선택 도구', '클립을 선택·이동하거나 가장자리를 드래그해 길이를 조절합니다.', 'V')}
+          >
+            <MousePointer2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setTimelineTool('hand');
+              setRazorHoverSec(null);
+            }}
+            className={`p-0.5 rounded cursor-pointer shrink-0 transition-colors ${
+              timelineTool === 'hand'
+                ? 'bg-indigo-500/25 text-indigo-300 ring-1 ring-indigo-400/50'
+                : 'text-zinc-300 hover:text-zinc-100'
+            }`}
+            aria-label="손바닥 도구"
+            {...getToolTipHandlers('손바닥 도구', '타임라인 작업영역을 드래그해 좌우·상하로 이동합니다.', 'H')}
+          >
+            <Hand className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setTimelineTool('rate');
+              setRazorHoverSec(null);
+            }}
+            className={`p-0.5 rounded cursor-pointer shrink-0 transition-colors ${
+              timelineTool === 'rate'
+                ? 'bg-indigo-500/25 text-indigo-300 ring-1 ring-indigo-400/50'
+                : 'text-zinc-300 hover:text-zinc-100'
+            }`}
+            aria-label="속도 조절 도구"
+            {...getToolTipHandlers('속도 조절 도구', '클립의 길이를 드래그해 늘리거나 줄여 재생 속도를 조절합니다.', 'R')}
+          >
+            <Gauge className="w-3.5 h-3.5" />
           </button>
           <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
           <button
-            onClick={redoTimeline}
-            disabled={futureTimelines.length === 0}
-            className="p-0.5 disabled:opacity-30 text-zinc-300 hover:text-zinc-100 cursor-pointer shrink-0 transition-colors"
-            title="다시 실행 (Ctrl/Cmd+Shift+Z)"
+            type="button"
+            onClick={() => trimSelectedTimelineItemAtPlayhead('left')}
+            className="p-0.5 text-zinc-200 hover:text-sky-300 cursor-pointer shrink-0 transition-colors"
+            aria-label="재생헤드 왼쪽 지우기"
+            {...getToolTipHandlers('재생헤드 왼쪽 지우기', '선택한 클립에서 재생헤드 기준 왼쪽 앞부분을 잘라냅니다.', 'Q')}
           >
-            <Redo2 className="w-3.5 h-3.5" />
+            <ArrowLeftToLine className="w-3.5 h-3.5" />
           </button>
-          <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
           <button
+            type="button"
+            onClick={() => trimSelectedTimelineItemAtPlayhead('right')}
+            className="p-0.5 text-zinc-200 hover:text-sky-300 cursor-pointer shrink-0 transition-colors"
+            aria-label="재생헤드 오른쪽 지우기"
+            {...getToolTipHandlers('재생헤드 오른쪽 지우기', '선택한 클립에서 재생헤드 기준 오른쪽 뒷부분을 잘라냅니다.', 'W')}
+          >
+            <ArrowRightToLine className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
             onClick={splitSelectedClipAtPlayhead}
             className="p-0.5 text-zinc-200 hover:text-amber-300 cursor-pointer shrink-0 transition-colors"
-            title="클립 분할 (Ctrl/Cmd+B)"
             aria-label="분할"
+            {...getToolTipHandlers('분할', '현재 재생헤드 위치에서 클립을 두 조각으로 즉시 분할합니다.', 'Ctrl/Cmd+B')}
+          >
+            <SplitSquareHorizontal className="w-3.5 h-3.5" />
+          </button>
+          <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
+          <button
+            type="button"
+            onClick={() => setTimelineTool('razor')}
+            className={`p-0.5 rounded cursor-pointer shrink-0 transition-colors ${
+              timelineTool === 'razor'
+                ? 'bg-amber-500/25 text-amber-300 ring-1 ring-amber-400/50'
+                : 'text-zinc-200 hover:text-amber-300'
+            }`}
+            aria-label="가위 도구"
+            {...getToolTipHandlers('가위 도구', '타임라인에서 원하는 클립의 분할할 위치를 직접 클릭해 자릅니다.', 'C')}
           >
             <Scissors className="w-3.5 h-3.5 text-amber-400" />
           </button>
           <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
-          <button
-            onClick={duplicateSelectedClip}
-            disabled={!selectedClipId}
-            className="p-0.5 disabled:opacity-40 text-zinc-200 hover:text-zinc-100 cursor-pointer shrink-0 transition-colors"
-            title="클립 복제"
-            aria-label="복제"
+          <span
+            className="inline-flex shrink-0"
+            {...getToolTipHandlers('클립 복제', '선택한 영상 클립을 바로 뒤에 복제해 추가합니다.')}
           >
-            <Copy className="w-3.5 h-3.5" />
-          </button>
+            <button
+              onClick={duplicateSelectedClip}
+              disabled={!selectedClipId}
+              className="p-0.5 disabled:opacity-40 text-zinc-200 hover:text-zinc-100 cursor-pointer shrink-0 transition-colors"
+              aria-label="복제"
+            >
+              <Copy className="w-3.5 h-3.5" />
+            </button>
+          </span>
           <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
-          <button
-            onClick={deleteSelectedTimelineItems}
-            disabled={deletableSelectedCount === 0}
-            className="p-0.5 disabled:opacity-40 text-zinc-200 hover:text-red-300 cursor-pointer shrink-0 flex items-center gap-1 transition-colors"
-            title={
+          <span
+            className="inline-flex shrink-0"
+            {...getToolTipHandlers(
+              '삭제',
               deletableSelectedCount > 1
-                ? `선택한 ${deletableSelectedCount}개 삭제 (Delete)`
-                : '선택한 소스 삭제 (Delete)'
-            }
-            aria-label="삭제"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            {deletableSelectedCount > 1 && (
-              <span className="text-[11px] font-semibold leading-none">{deletableSelectedCount}</span>
+                ? `선택한 ${deletableSelectedCount}개 항목을 타임라인에서 삭제합니다.`
+                : '선택한 클립이나 빈 공간을 타임라인에서 삭제합니다.',
+              'Delete',
             )}
-          </button>
+          >
+            <button
+              onClick={deleteSelectedTimelineItems}
+              disabled={deletableSelectedCount === 0}
+              className="p-0.5 disabled:opacity-40 text-zinc-200 hover:text-red-300 cursor-pointer shrink-0 flex items-center gap-1 transition-colors"
+              aria-label="삭제"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              {deletableSelectedCount > 1 && (
+                <span className="text-[11px] font-semibold leading-none">{deletableSelectedCount}</span>
+              )}
+            </button>
+          </span>
 
           {totalSelectedCount >= 2 && (
             <>
@@ -1619,7 +2068,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                 type="button"
                 onClick={clearSelection}
                 title="클릭하여 선택 해제"
-                className="px-0.5 py-0 text-xs font-semibold text-sky-300 hover:text-sky-200 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+                className="px-0.5 py-0 text-[11.5px] font-semibold text-sky-300 hover:text-sky-200 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
               >
                 {totalSelectedCount}개 선택됨
               </button>
@@ -1630,7 +2079,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
           <button
             onClick={() => void handleSmoothConnectSelected()}
             disabled={selectedClipIds.length !== 2 || smoothConnecting}
-            className={`flex items-center gap-1 px-0.5 py-0 text-xs font-medium cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+            className={`flex items-center gap-1 px-0.5 py-0 text-[11.5px] font-medium cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
               selectedClipIds.length === 2
                 ? 'text-indigo-300 hover:text-indigo-200 font-semibold'
                 : 'text-zinc-400 opacity-50'
@@ -1649,7 +2098,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
           <button
             onClick={matchVideoClipsToTtsDurations}
             disabled={!canMatchNarrationDuration}
-            className="flex items-center gap-1 px-0.5 py-0 disabled:opacity-40 text-xs text-zinc-200 hover:text-violet-200 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+            className="flex items-center gap-1 px-0.5 py-0 disabled:opacity-40 text-[11.5px] text-zinc-200 hover:text-violet-200 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
             title="각 장면 영상 클립의 길이·배속을 해당 장면 내레이션(TTS) 길이에 자동으로 맞춥니다"
           >
             <Timer className="w-3.5 h-3.5 text-violet-300" />
@@ -1659,7 +2108,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
           <button
             type="button"
             onClick={() => void updateSettings({ autoFitVideoToTts: !autoFitVideoToTts })}
-            className={`flex items-center gap-1 px-0.5 py-0 text-xs font-medium cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+            className={`flex items-center gap-1 px-0.5 py-0 text-[11.5px] font-medium cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
               autoFitVideoToTts
                 ? 'text-violet-300 hover:text-violet-200 font-semibold'
                 : 'text-zinc-400 hover:text-zinc-200'
@@ -1673,7 +2122,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             onClick={() => void handleImportClip()}
-            className="flex items-center gap-1 px-0.5 py-0 text-xs text-zinc-200 hover:text-zinc-100 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+            className="flex items-center gap-1 px-0.5 py-0 text-[11.5px] text-zinc-200 hover:text-zinc-100 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
           >
             <Plus className="w-3.5 h-3.5 text-sky-400" />
             클립 추가
@@ -1681,7 +2130,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
           <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
           <button
             onClick={() => void handleImportBgm()}
-            className="flex items-center gap-1 px-0.5 py-0 text-xs text-zinc-200 hover:text-zinc-100 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+            className="flex items-center gap-1 px-0.5 py-0 text-[11.5px] text-zinc-200 hover:text-zinc-100 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
           >
             <Music className="w-3.5 h-3.5 text-emerald-400" />
             BGM 추가
@@ -1689,7 +2138,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
           <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
           <button
             onClick={() => setBgmModalOpen(true)}
-            className="flex items-center gap-1 px-0.5 py-0 text-xs font-medium text-emerald-300 hover:text-emerald-200 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+            className="flex items-center gap-1 px-0.5 py-0 text-[11.5px] font-medium text-emerald-300 hover:text-emerald-200 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
             title="SA3 또는 Gemini Lyria 3.5로 영상에 맞는 배경음악을 AI로 생성합니다"
           >
             <Sparkles className="w-3.5 h-3.5 text-emerald-300" />
@@ -1699,7 +2148,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
           <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
           <button
             onClick={() => setAudioScrubEnabled(!audioScrubEnabled)}
-            className={`flex items-center gap-1 px-0.5 py-0 text-xs font-medium cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+            className={`flex items-center gap-1 px-0.5 py-0 text-[11.5px] font-medium cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
               audioScrubEnabled
                 ? 'text-sky-300 hover:text-sky-200 font-semibold'
                 : 'text-zinc-400 hover:text-zinc-200'
@@ -1721,8 +2170,8 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                 ? 'text-amber-300 hover:text-amber-200'
                 : 'text-zinc-400 hover:text-zinc-200'
             }`}
-            title="스냅: 드래그 시 재생헤드 및 클립 경계에 자석처럼 맞춤"
             aria-label="스냅"
+            {...getToolTipHandlers('자석 스냅', '드래그 시 재생헤드와 클립 경계에 자동으로 맞춰줍니다.')}
           >
             <Magnet className="w-3.5 h-3.5" />
           </button>
@@ -1731,7 +2180,8 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
             <button
               onClick={handleZoomOut}
               className="p-0.5 text-zinc-400 hover:text-zinc-100 cursor-pointer transition-colors"
-              title="축소 (-)"
+              aria-label="축소"
+              {...getToolTipHandlers('타임라인 축소', '타임라인 표시 배율을 줄여 더 긴 구간을 한눈에 봅니다.', '-')}
             >
               <ZoomOut className="w-3.5 h-3.5" />
             </button>
@@ -1742,12 +2192,13 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
               value={timelineZoom}
               onChange={(e) => zoomTo(Number(e.target.value))}
               className="w-16 thumb-slim-range"
-              title="배율 조절 (Option/Alt+마우스 휠)"
+              {...getToolTipHandlers('배율 슬라이더', '타임라인 확대/축소 배율을 조절합니다.', 'Alt+휠')}
             />
             <button
               onClick={handleZoomIn}
               className="p-0.5 text-zinc-400 hover:text-zinc-100 cursor-pointer transition-colors"
-              title="확대 (=)"
+              aria-label="확대"
+              {...getToolTipHandlers('타임라인 확대', '타임라인 표시 배율을 키워 세밀하게 편집합니다.', '=')}
             >
               <ZoomIn className="w-3.5 h-3.5" />
             </button>
@@ -1755,9 +2206,9 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
           <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
           <button
             onClick={handleFitToView}
-            className="flex items-center gap-1 px-0.5 py-0 text-xs tabular-nums text-zinc-200 hover:text-zinc-100 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
-            title="전체보기 (화면 너비 85% 배율, \)"
+            className="flex items-center gap-1 px-0.5 py-0 text-[11.5px] tabular-nums text-zinc-200 hover:text-zinc-100 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
             aria-label="전체보기"
+            {...getToolTipHandlers('전체보기', '전체 영상 길이가 타임라인 화면에 맞도록 배율을 자동 조절합니다.', '\\')}
           >
             <MoveHorizontal className="w-3.5 h-3.5" />
             <span>{zoomPercent}%</span>
@@ -1773,8 +2224,19 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
         <div
           ref={tracksContentRef}
           style={{ width: `${timelineWidthPx + LABEL_COL_PX}px` }}
+          onMouseDownCapture={handleTracksMouseDownCapture}
+          onMouseMove={handleTracksMouseMove}
+          onMouseLeave={handleTracksMouseLeave}
           onMouseDown={startMarqueeSelection}
-          className="relative min-h-full"
+          className={`relative min-h-full ${
+            timelineTool === 'hand'
+              ? isHandPanning
+                ? 'cursor-grabbing'
+                : 'cursor-grab'
+              : timelineTool === 'razor'
+                ? 'cursor-crosshair'
+                : ''
+          }`}
         >
           {marqueeBox && (
             <div
@@ -1806,6 +2268,14 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
             <div
               className="absolute top-0 bottom-0 w-0.5 bg-amber-300 z-[36] pointer-events-none shadow-[0_0_8px_rgba(252,211,77,0.95)]"
               style={{ left: `${LABEL_COL_PX + activeSnapSec * timelineZoom}px` }}
+            />
+          )}
+
+          {/* Razor Tool Cut Preview Line */}
+          {timelineTool === 'razor' && razorHoverSec !== null && (
+            <div
+              className="absolute top-5 bottom-0 w-px border-l border-dashed border-amber-400 z-[37] pointer-events-none"
+              style={{ left: `${LABEL_COL_PX + razorHoverSec * timelineZoom}px` }}
             />
           )}
 
@@ -1870,7 +2340,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                   }}
                   className="w-3.5 h-3.5 rounded accent-emerald-500 cursor-pointer shrink-0"
                 />
-                <span className="text-xs font-medium text-emerald-300 truncate">
+                <span className="text-[11.5px] font-medium text-emerald-300 truncate">
                   AI 표시 문구 사용
                 </span>
               </div>
@@ -1905,7 +2375,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                     width: `${Math.max(28, aiDisclosure.durationSec * timelineZoom)}px`,
                   }}
                   title="드래그하여 시작 위치 이동 / 좌우 끝을 드래그하여 길이 조절"
-                  className={`absolute top-1 bottom-1 rounded px-2.5 text-xs font-medium flex items-center justify-between cursor-grab active:cursor-grabbing border group ${
+                  className={`absolute top-1 bottom-1 rounded px-2.5 text-[11px] font-medium flex items-center justify-between cursor-grab active:cursor-grabbing border group ${
                     selectedAiDisclosure
                       ? 'bg-emerald-600/50 border-emerald-300 ring-1 ring-emerald-400/60 text-white'
                       : 'bg-emerald-600/25 border-emerald-500/45 text-emerald-100 hover:border-emerald-300'
@@ -1921,7 +2391,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                   <span className="truncate pointer-events-none">
                     {aiDisclosure.text || 'AI 활용 제작'}
                   </span>
-                  <span className="text-xs text-emerald-200 opacity-80 ml-1.5 shrink-0 pointer-events-none">
+                  <span className="text-[10px] text-emerald-200 opacity-80 ml-1.5 shrink-0 pointer-events-none">
                     {aiDisclosure.durationSec.toFixed(1)}s
                   </span>
                   <div
@@ -1951,7 +2421,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                     width: `${Math.max(150, aiDisclosure.durationSec * timelineZoom)}px`,
                   }}
                   data-timeline-item-kind="ai-disclosure-placeholder"
-                  className="absolute top-1 bottom-1 rounded px-2.5 text-xs font-medium border border-dashed border-emerald-700/60 bg-emerald-950/20 text-emerald-300 hover:border-emerald-400 hover:text-emerald-200 truncate text-left cursor-pointer"
+                  className="absolute top-1 bottom-1 rounded px-2.5 text-[11px] font-medium border border-dashed border-emerald-700/60 bg-emerald-950/20 text-emerald-300 hover:border-emerald-400 hover:text-emerald-200 truncate text-left cursor-pointer"
                   title="클릭하거나 왼쪽 'AI 표시 문구' 체크박스를 켜면 활성화됩니다"
                 >
                   체크 시 "{aiDisclosure.text || 'AI 활용 제작'}" ({aiDisclosure.startSec.toFixed(1)}~
@@ -1965,7 +2435,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
           <div className="h-7 flex border-b border-zinc-800/70">
             <div
               onMouseDown={(e) => e.stopPropagation()}
-              className="w-[204px] shrink-0 border-r border-zinc-800 px-2.5 flex items-center text-xs font-medium text-fuchsia-300 bg-zinc-900 sticky left-0 z-40"
+              className="w-[204px] shrink-0 border-r border-zinc-800 px-2.5 flex items-center text-[11.5px] font-medium text-fuchsia-300 bg-zinc-900 sticky left-0 z-40"
             >
               T2 자유 텍스트
             </div>
@@ -1999,7 +2469,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                     width: `${txtWidthPx}px`,
                   }}
                   title="드래그: 이동 · 좌우 끝 클릭: 페이드 인/아웃 · 좌우 끝 드래그: 길이 조절"
-                  className={`absolute top-1 bottom-1 rounded px-2 text-xs font-medium flex items-center cursor-grab active:cursor-grabbing border overflow-hidden ${
+                  className={`absolute top-1 bottom-1 rounded px-2 text-[11px] font-medium flex items-center cursor-grab active:cursor-grabbing border overflow-hidden ${
                     selectedTextIds.includes(txt.id) || selectedTextId === txt.id
                       ? 'bg-fuchsia-600/50 border-fuchsia-300 ring-1 ring-fuchsia-400/60 text-white'
                       : 'bg-fuchsia-600/25 border-fuchsia-500/40 text-fuchsia-200'
@@ -2078,7 +2548,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
           <div className="h-7 flex border-b border-zinc-800/70">
             <div
               onMouseDown={(e) => e.stopPropagation()}
-              className="w-[204px] shrink-0 border-r border-zinc-800 px-2.5 flex items-center text-xs font-medium text-amber-300 bg-zinc-900 sticky left-0 z-40"
+              className="w-[204px] shrink-0 border-r border-zinc-800 px-2.5 flex items-center text-[11.5px] font-medium text-amber-300 bg-zinc-900 sticky left-0 z-40"
             >
               T1 자동 자막
             </div>
@@ -2115,7 +2585,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                     width: `${subWidthPx}px`,
                   }}
                   title="드래그: 이동 · 좌우 끝 클릭: 페이드 인/아웃 · 좌우 끝 드래그: 길이 조절"
-                  className={`absolute top-1 bottom-1 rounded px-1.5 text-xs flex items-center cursor-grab active:cursor-grabbing border overflow-hidden ${
+                  className={`absolute top-1 bottom-1 rounded px-1.5 text-[11px] flex items-center cursor-grab active:cursor-grabbing border overflow-hidden ${
                     selectedSubtitleIds.includes(sub.id) || selectedSubtitleId === sub.id
                       ? 'bg-amber-500/50 border-amber-200 ring-1 ring-amber-300/60 text-white'
                       : 'bg-amber-500/25 border-amber-500/40 text-amber-100'
@@ -2190,11 +2660,177 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
             </div>
           </div>
 
+          {/* V2: PIP (Image / Video Overlay) */}
+          <div className="h-9 flex border-b border-zinc-800/70">
+            <div
+              onMouseDown={(e) => e.stopPropagation()}
+              className="w-[204px] shrink-0 border-r border-zinc-800 px-2.5 flex items-center justify-between gap-1 text-[11.5px] font-semibold text-cyan-300 bg-zinc-900 sticky left-0 z-40"
+            >
+              <span className="whitespace-nowrap">V2 PIP</span>
+              <button
+                type="button"
+                onClick={() => void handleImportPipClip()}
+                className="px-1.5 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 border border-cyan-500/30 text-[11px] text-cyan-200 cursor-pointer shrink-0 transition"
+                title="V2 PIP 트랙에 이미지 또는 영상 추가 (소스 패널에서 드래그도 가능)"
+              >
+                + 추가
+              </button>
+            </div>
+            <div
+              {...getTrackDropHandlers('pip')}
+              className={`relative flex-1 bg-zinc-950/35 transition-colors ${getTrackDropHighlightClass('pip')}`}
+            >
+              {renderSourceDropIndicator('pip')}
+              {(timeline.pipClips ?? []).map((pip) => {
+                const isSelected = selectedPipId === pip.id || selectedPipIds.includes(pip.id);
+                const dur = Math.max(0.2, pip.durationSec);
+                const leftPx = pip.startSec * timelineZoom;
+                const widthPx = Math.max(32, dur * timelineZoom);
+
+                return (
+                  <div
+                    key={pip.id}
+                    data-timeline-item-kind="pip"
+                    data-timeline-item-id={pip.id}
+                    onMouseDown={(e) => {
+                      if (e.button !== 0) return;
+                      startRangeTrackDrag(e, {
+                        mode: 'move',
+                        origStart: pip.startSec,
+                        origEnd: pip.startSec + dur,
+                        minDurationSec: 0.2,
+                        excludeTarget: { kind: 'pip', id: pip.id },
+                        onSelect: () => selectPip(pip.id),
+                        onUpdate: (nextStart, _nextEnd, recordUndo) =>
+                          updatePipClip(pip.id, { startSec: nextStart }, recordUndo),
+                      });
+                    }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      selectPip(pip.id);
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      selectPip(pip.id);
+                      if (window.confirm(`'${pip.name}' PIP 클립을 삭제하시겠습니까?`)) {
+                        deletePipClip(pip.id);
+                      }
+                    }}
+                    style={{ left: `${leftPx}px`, width: `${widthPx}px` }}
+                    title={`${pip.name} (${pip.kind === 'image' ? '이미지' : '영상'} PIP) · 드래그하여 위치/길이 조절`}
+                    className={`absolute top-1 bottom-1 rounded-md border overflow-hidden cursor-grab active:cursor-grabbing flex items-center gap-1.5 pl-1 pr-2 select-none ${
+                      isSelected
+                        ? 'bg-cyan-600/40 border-cyan-300 ring-1 ring-cyan-400/70 text-white'
+                        : 'bg-cyan-950/55 border-cyan-600/50 text-cyan-100 hover:border-cyan-400'
+                    }`}
+                  >
+                    {/* Left resize handle */}
+                    <div
+                      onMouseDown={(e) =>
+                        startRangeTrackDrag(e, {
+                          mode: 'left',
+                          origStart: pip.startSec,
+                          origEnd: pip.startSec + dur,
+                          minDurationSec: 0.2,
+                          excludeTarget: { kind: 'pip', id: pip.id },
+                          onSelect: () => selectPip(pip.id),
+                          onUpdate: (nextStart, nextEnd, recordUndo) => {
+                            const nextDur = Math.max(0.2, Number((nextEnd - nextStart).toFixed(2)));
+                            const deltaStart = nextStart - pip.startSec;
+                            const nextTrimStart =
+                              pip.kind === 'video'
+                                ? Math.max(
+                                    0,
+                                    Math.min(
+                                      pip.sourceDurationSec - 0.2,
+                                      Number((pip.trimStartSec + deltaStart).toFixed(2)),
+                                    ),
+                                  )
+                                : 0;
+                            updatePipClip(
+                              pip.id,
+                              {
+                                startSec: nextStart,
+                                durationSec: nextDur,
+                                trimStartSec: nextTrimStart,
+                                trimEndSec:
+                                  pip.kind === 'video'
+                                    ? Math.min(pip.sourceDurationSec, nextTrimStart + nextDur)
+                                    : nextDur,
+                              },
+                              recordUndo,
+                            );
+                          },
+                        })
+                      }
+                      className="z-10 absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize bg-cyan-300/0 hover:bg-cyan-300/75 rounded-l"
+                    />
+                    {/* Mini thumbnail */}
+                    <div className="theme-keep-dark w-8 h-5 shrink-0 rounded-sm overflow-hidden bg-black/70 pointer-events-none">
+                      {pip.kind === 'image' ? (
+                        <img
+                          src={toMediaUrl(pip.filePath)}
+                          alt=""
+                          className="w-full h-full object-contain"
+                        />
+                      ) : (
+                        <video
+                          src={`${toMediaUrl(pip.filePath)}#t=0.1`}
+                          muted
+                          playsInline
+                          preload="metadata"
+                          className="w-full h-full object-contain"
+                        />
+                      )}
+                    </div>
+                    <span className="text-[11px] truncate pointer-events-none">{pip.name}</span>
+                    {/* Right resize handle */}
+                    <div
+                      onMouseDown={(e) =>
+                        startRangeTrackDrag(e, {
+                          mode: 'right',
+                          origStart: pip.startSec,
+                          origEnd: pip.startSec + dur,
+                          minDurationSec: 0.2,
+                          excludeTarget: { kind: 'pip', id: pip.id },
+                          onSelect: () => selectPip(pip.id),
+                          onUpdate: (_nextStart, nextEnd, recordUndo) => {
+                            const maxVideoDur =
+                              pip.kind === 'video'
+                                ? Math.max(0.2, pip.sourceDurationSec - pip.trimStartSec)
+                                : 3600;
+                            const nextDur = Math.max(
+                              0.2,
+                              Math.min(maxVideoDur, Number((nextEnd - pip.startSec).toFixed(2))),
+                            );
+                            updatePipClip(
+                              pip.id,
+                              {
+                                durationSec: nextDur,
+                                trimEndSec:
+                                  pip.kind === 'video'
+                                    ? Math.min(pip.sourceDurationSec, pip.trimStartSec + nextDur)
+                                    : nextDur,
+                              },
+                              recordUndo,
+                            );
+                          },
+                        })
+                      }
+                      className="z-10 absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize bg-cyan-300/0 hover:bg-cyan-300/75 rounded-r"
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
           {/* V1: Main Video Clips */}
           <div className="h-11 flex border-b border-zinc-800/70">
             <div
               onMouseDown={(e) => e.stopPropagation()}
-              className="w-[204px] shrink-0 border-r border-zinc-800 px-2.5 flex items-center justify-between gap-1 text-xs font-semibold text-sky-300 bg-zinc-900 sticky left-0 z-40"
+              className="w-[204px] shrink-0 border-r border-zinc-800 px-2.5 flex items-center justify-between gap-1 text-[11.5px] font-semibold text-sky-300 bg-zinc-900 sticky left-0 z-40"
             >
               <span className="whitespace-nowrap">V1 영상 클립</span>
               <button
@@ -2214,7 +2850,11 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                 />
               </button>
             </div>
-            <div className="relative flex-1 bg-zinc-950/40">
+            <div
+              {...getTrackDropHandlers('video')}
+              className={`relative flex-1 bg-zinc-950/40 transition-colors ${getTrackDropHighlightClass('video')}`}
+            >
+              {renderSourceDropIndicator('video')}
               {renderTrackGaps(videoGaps)}
               {windows.map((win, idx) => {
                 const selectionOrder = selectedClipIds.indexOf(win.clip.id);
@@ -2236,6 +2876,22 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                       data-timeline-item-id={win.clip.id}
                       onMouseDown={(e) => {
                         if (e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+                          if (timelineTool === 'rate') {
+                            selectClip(win.clip.id);
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            const edge = e.clientX - rect.left < rect.width * 0.35 ? 'left' : 'right';
+                            startTrimDrag(
+                              e,
+                              win.clip.id,
+                              edge,
+                              win.timelineStartSec,
+                              win.clip.trimStartSec,
+                              win.clip.trimEndSec,
+                              win.clip.sourceDurationSec,
+                              win.clip.speed || 1,
+                            );
+                            return;
+                          }
                           if (!isMovableMultiSelected('video', win.clip.id)) {
                             selectClip(win.clip.id);
                           }
@@ -2262,7 +2918,17 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                       }}
                       onContextMenu={(e) => openItemContextMenu(e, 'video', win.clip.id, win.clip.name)}
                       style={{ left: `${leftPx}px`, width: `${widthPx}px` }}
-                      className={`absolute top-1 bottom-1 rounded-md border overflow-hidden cursor-pointer flex items-center gap-1.5 pl-1.5 pr-2 group ${
+                      className={`absolute top-1 bottom-1 rounded-md border overflow-hidden flex items-center gap-1.5 pl-1.5 pr-2 group ${
+                        timelineTool === 'rate'
+                          ? 'cursor-ew-resize'
+                          : timelineTool === 'hand'
+                            ? isHandPanning
+                              ? 'cursor-grabbing'
+                              : 'cursor-grab'
+                            : timelineTool === 'razor'
+                              ? 'cursor-crosshair'
+                              : 'cursor-pointer'
+                      } ${
                         isSelected
                           ? selectedClipIds.length >= 2 && selectionOrder !== -1
                             ? 'bg-indigo-600/45 border-indigo-300 ring-2 ring-indigo-400/70 text-white'
@@ -2438,7 +3104,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
             >
               <div
                 onMouseDown={(e) => e.stopPropagation()}
-                className="w-[204px] shrink-0 border-r border-zinc-800 px-2.5 flex items-center justify-between gap-1 text-xs font-medium text-sky-300 bg-zinc-900 sticky left-0 z-40"
+                className="w-[204px] shrink-0 border-r border-zinc-800 px-2.5 flex items-center justify-between gap-1 text-[11.5px] font-medium text-sky-300 bg-zinc-900 sticky left-0 z-40"
               >
                 <span className="truncate">A1 영상 오디오</span>
                 <button
@@ -2504,7 +3170,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
           >
             <div
               onMouseDown={(e) => e.stopPropagation()}
-              className="w-[204px] shrink-0 border-r border-zinc-800 px-2 flex items-center justify-between gap-1 text-xs font-medium text-violet-300 bg-zinc-900 sticky left-0 z-40"
+              className="w-[204px] shrink-0 border-r border-zinc-800 px-2 flex items-center justify-between gap-1 text-[11.5px] font-medium text-violet-300 bg-zinc-900 sticky left-0 z-40"
             >
               <span className="truncate">A2 TTS</span>
               <div className="flex items-center gap-1 shrink-0">
@@ -2528,7 +3194,11 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                 </button>
               </div>
             </div>
-            <div className="relative flex-1 bg-zinc-950/30">
+            <div
+              {...getTrackDropHandlers('tts')}
+              className={`relative flex-1 bg-zinc-950/30 transition-colors ${getTrackDropHighlightClass('tts')}`}
+            >
+              {renderSourceDropIndicator('tts')}
               {renderTrackGaps(ttsGaps)}
               {timeline.audioClips
                 .filter((a) => a.track !== 'bgm')
@@ -2560,7 +3230,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                         color="#c4b5fd"
                         volume={ac.volume}
                       />
-                      <div className="relative z-10 px-2 py-0.5 text-xs truncate pointer-events-none drop-shadow">
+                      <div className="relative z-10 px-2 py-0.5 text-[11px] truncate pointer-events-none drop-shadow">
                         {ac.name}
                       </div>
                     </div>
@@ -2581,7 +3251,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
           >
             <div
               onMouseDown={(e) => e.stopPropagation()}
-              className="w-[204px] shrink-0 border-r border-zinc-800 px-2 flex items-center justify-between gap-1 text-xs font-medium text-emerald-300 bg-zinc-900 sticky left-0 z-40"
+              className="w-[204px] shrink-0 border-r border-zinc-800 px-2 flex items-center justify-between gap-1 text-[11.5px] font-medium text-emerald-300 bg-zinc-900 sticky left-0 z-40"
             >
               <span className="truncate">A3 배경음악</span>
               <div className="flex items-center gap-1 shrink-0">
@@ -2603,7 +3273,11 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                 </button>
               </div>
             </div>
-            <div className="relative flex-1 bg-zinc-950/30">
+            <div
+              {...getTrackDropHandlers('bgm')}
+              className={`relative flex-1 bg-zinc-950/30 transition-colors ${getTrackDropHighlightClass('bgm')}`}
+            >
+              {renderSourceDropIndicator('bgm')}
               {renderTrackGaps(bgmGaps)}
               {timeline.audioClips
                 .filter((a) => a.track === 'bgm')
@@ -2645,11 +3319,11 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                         displayDurationSec={visDur}
                         volume={ac.volume}
                       />
-                      <div className="relative z-10 px-2.5 py-0.5 text-xs truncate flex items-center justify-between pointer-events-none drop-shadow">
+                      <div className="relative z-10 px-2.5 py-0.5 text-[11px] truncate flex items-center justify-between pointer-events-none drop-shadow">
                         <span className="truncate">
                           ♫ {ac.name} {ac.loop ? '(반복)' : ''}
                         </span>
-                        <span className="text-xs opacity-75 ml-2 shrink-0">
+                        <span className="text-[10px] opacity-75 ml-2 shrink-0">
                           {visDur.toFixed(1)}s · 볼륨 {Math.round(ac.volume * 100)}%
                         </span>
                       </div>
@@ -2864,6 +3538,27 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
           </div>
         </div>
       )}
+
+      {toolbarTooltip &&
+        createPortal(
+          <div
+            style={{ left: `${toolbarTooltip.x}px`, top: `${toolbarTooltip.y - 8}px` }}
+            className="fixed z-[9999] pointer-events-none -translate-x-1/2 -translate-y-full bg-zinc-900/95 border border-zinc-700/90 rounded-lg px-2.5 py-1.5 shadow-xl max-w-[240px]"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11.5px] font-semibold text-zinc-100 whitespace-nowrap">
+                {toolbarTooltip.title}
+              </span>
+              {toolbarTooltip.shortcut && (
+                <span className="text-[10px] font-mono px-1 py-0.5 rounded bg-zinc-800 border border-zinc-700 text-zinc-300 whitespace-nowrap">
+                  {toolbarTooltip.shortcut}
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-zinc-300 leading-snug mt-0.5">{toolbarTooltip.desc}</p>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 };

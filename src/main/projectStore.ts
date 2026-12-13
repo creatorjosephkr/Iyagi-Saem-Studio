@@ -12,6 +12,7 @@ export const PROJECT_SUBDIRS = [
   'assets/clips',
   'assets/audio',
   'assets/thumbnails',
+  'assets/vectors',
   'cache',
   'exports',
 ] as const;
@@ -381,6 +382,17 @@ export class ProjectStore {
     const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
     const dest = await this.getAssetPath(projectId, subdir, filename);
     await fs.writeFile(dest, Buffer.from(base64, 'base64'));
+    return dest;
+  }
+
+  async saveTextAsset(
+    projectId: string,
+    subdir: (typeof PROJECT_SUBDIRS)[number],
+    filename: string,
+    content: string,
+  ): Promise<string> {
+    const dest = await this.getAssetPath(projectId, subdir, filename);
+    await fs.writeFile(dest, content, 'utf-8');
     return dest;
   }
 
