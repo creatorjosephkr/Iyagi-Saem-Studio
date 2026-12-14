@@ -11,6 +11,7 @@ interface EgoProfileSelectorProps {
   layout?: 'row' | 'stacked' | 'inline';
   label?: string;
   disabled?: boolean;
+  compact?: boolean;
   className?: string;
 }
 
@@ -20,6 +21,7 @@ export const EgoProfileSelector: React.FC<EgoProfileSelectorProps> = ({
   layout = 'row',
   label = 'Ego 프로필',
   disabled = false,
+  compact = false,
   className = '',
 }) => {
   const {
@@ -60,7 +62,9 @@ export const EgoProfileSelector: React.FC<EgoProfileSelectorProps> = ({
         title="웹 AI(ChatGPT · Gemini · Google Flow · Muse AI) 실행에 사용할 Ego 브라우저 프로필"
         className={
           layout === 'stacked'
-            ? 'flex-1 min-w-0 px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-sm text-white disabled:opacity-50'
+            ? compact
+              ? 'flex-1 min-w-0 px-2.5 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-xs text-white disabled:opacity-50'
+              : 'flex-1 min-w-0 px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-sm text-white disabled:opacity-50'
             : layout === 'inline'
               ? 'px-2 py-1.5 rounded-lg bg-zinc-950 border border-zinc-700 text-xs text-white max-w-[190px] disabled:opacity-50'
               : 'px-2.5 py-1 rounded-lg bg-zinc-950 border border-zinc-700 text-xs text-white max-w-[200px] disabled:opacity-50'
@@ -84,7 +88,9 @@ export const EgoProfileSelector: React.FC<EgoProfileSelectorProps> = ({
         title="Ego 브라우저 프로필 목록 새로고침"
         className={
           layout === 'stacked'
-            ? 'p-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-300 cursor-pointer disabled:opacity-50 shrink-0'
+            ? compact
+              ? 'p-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-300 cursor-pointer disabled:opacity-50 shrink-0'
+              : 'p-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-300 cursor-pointer disabled:opacity-50 shrink-0'
             : 'p-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-300 cursor-pointer disabled:opacity-50 shrink-0'
         }
       >
@@ -96,8 +102,12 @@ export const EgoProfileSelector: React.FC<EgoProfileSelectorProps> = ({
   if (layout === 'stacked') {
     return (
       <div className={className}>
-        <label className="flex items-center gap-1.5 text-xs text-zinc-300 mb-1 font-medium">
-          <UserCircle2 className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+        <label
+          className={`flex items-center gap-1 text-zinc-300 mb-1 font-medium ${
+            compact ? 'text-[11px]' : 'text-xs gap-1.5'
+          }`}
+        >
+          <UserCircle2 className={`${compact ? 'w-3 h-3' : 'w-3.5 h-3.5'} text-sky-400 shrink-0`} />
           <span className="truncate">{label}</span>
         </label>
         {selectControl}

@@ -939,9 +939,9 @@ export const GeneratorView: React.FC = () => {
         </div>
 
         {/* Simple Provider Selection & Quick Login Row */}
-        <div className="pt-3 border-t border-zinc-800 flex flex-wrap xl:flex-nowrap items-end gap-2.5">
-          <div className="w-full sm:w-[270px] xl:w-[275px] shrink-0">
-            <label className="block text-xs font-semibold text-zinc-300 mb-1 truncate">
+        <div className="pt-3 border-t border-zinc-800 flex flex-wrap items-end gap-2">
+          <div className="w-full sm:w-[232px] shrink-0">
+            <label className="block text-[11px] font-semibold text-zinc-300 mb-1 truncate">
               이미지 생성 서비스 (캐릭터 · 장면)
             </label>
             <select
@@ -949,7 +949,7 @@ export const GeneratorView: React.FC = () => {
               onChange={(e) =>
                 void updateSettings({ imageProvider: e.target.value as ImageGenerationProvider })
               }
-              className="w-full px-2.5 py-2 rounded-xl bg-zinc-950 border border-zinc-700 text-sm text-white"
+              className="w-full px-2.5 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-xs text-white"
             >
               <option value="browser-flow">Google Flow (무료/유료)</option>
               <option value="browser-muse">Muse AI (Ego 브라우저)</option>
@@ -958,8 +958,8 @@ export const GeneratorView: React.FC = () => {
             </select>
           </div>
 
-          <div className="w-full sm:w-[270px] xl:w-[275px] shrink-0">
-            <label className="block text-xs font-semibold text-zinc-300 mb-1 truncate">
+          <div className="w-full sm:w-[232px] shrink-0">
+            <label className="block text-[11px] font-semibold text-zinc-300 mb-1 truncate">
               영상 클립 만들기 방식
             </label>
             <select
@@ -967,7 +967,7 @@ export const GeneratorView: React.FC = () => {
               onChange={(e) =>
                 void updateSettings({ videoProvider: e.target.value as VideoGenerationProvider })
               }
-              className="w-full px-2.5 py-2 rounded-xl bg-zinc-950 border border-zinc-700 text-sm text-white"
+              className="w-full px-2.5 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-xs text-white"
             >
               <option value="browser-flow">Google Flow (무료/유료)</option>
               <option value="browser-muse">Muse AI (Ego 브라우저)</option>
@@ -979,17 +979,18 @@ export const GeneratorView: React.FC = () => {
 
           <EgoProfileSelector
             layout="stacked"
+            compact
             label="Ego 브라우저 프로필"
             disabled={flowRunning}
-            className="w-full sm:w-[220px] shrink-0"
+            className="w-full sm:w-[195px] shrink-0"
           />
 
-          <div className="flex items-center gap-1.5 ml-auto flex-wrap lg:flex-nowrap shrink-0">
+          <div className="flex items-center gap-1.5 ml-auto flex-wrap">
             <button
               type="button"
               disabled={flowRunning}
               onClick={() => void handleOpenWebAi('gemini-web')}
-              className="px-2.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-xs font-medium text-sky-300 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+              className="px-2.5 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-xs font-medium text-sky-300 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Globe className="w-3.5 h-3.5" />
               Gemini 웹 열기
@@ -998,7 +999,7 @@ export const GeneratorView: React.FC = () => {
               type="button"
               disabled={flowRunning}
               onClick={() => void handleOpenWebAi('chatgpt')}
-              className="px-2.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-xs font-medium text-emerald-300 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+              className="px-2.5 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-xs font-medium text-emerald-300 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Globe className="w-3.5 h-3.5" />
               ChatGPT 열기
@@ -1007,7 +1008,7 @@ export const GeneratorView: React.FC = () => {
               type="button"
               disabled={flowRunning}
               onClick={() => void handleOpenWebAi('google-flow')}
-              className="px-2.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-xs font-medium text-indigo-300 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+              className="px-2.5 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-xs font-medium text-indigo-300 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Globe className="w-3.5 h-3.5" />
               Google Flow 열기
@@ -1016,7 +1017,7 @@ export const GeneratorView: React.FC = () => {
               type="button"
               disabled={flowRunning}
               onClick={() => void handleOpenWebAi('muse-ai')}
-              className="px-2.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-xs font-medium text-fuchsia-300 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+              className="px-2.5 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-xs font-medium text-fuchsia-300 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Globe className="w-3.5 h-3.5" />
               Muse AI 열기
@@ -1032,7 +1033,7 @@ export const GeneratorView: React.FC = () => {
                 )
               }
               title="다른 Google 무료 계정으로 전환"
-              className="px-2.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-xs font-medium text-amber-300 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+              className="px-2.5 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-xs font-medium text-amber-300 flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Users className="w-3.5 h-3.5" />
               Google 계정 변경
