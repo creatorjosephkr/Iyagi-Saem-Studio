@@ -4,6 +4,7 @@ import {
   applyArtStyleToImagePrompt,
   applyConsistencyAssetSheetPrompt,
   buildAssetFilename,
+  buildEffectiveVideoPrompt,
   getConsistencyAssetCategory,
 } from '../../shared/projectUtils';
 import type {
@@ -606,7 +607,7 @@ emitResult({
           stage: 'videos',
           itemId: scene.id,
           mode: 'video',
-          prompt: `${scene.videoPrompt}. Camera: ${scene.cameraMovement}.`,
+          prompt: buildEffectiveVideoPrompt(scene, project.plan),
           referenceFiles: refPaths,
           outputPath: outPath,
           selectors,

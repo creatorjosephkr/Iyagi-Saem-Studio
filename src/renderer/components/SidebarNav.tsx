@@ -117,7 +117,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ onOpenPrivacy }) => {
           <div className="flex items-baseline gap-1.5 mt-0.5 min-w-0">
             <span className="text-base text-zinc-400 truncate">Iyagi Saem Studio</span>
             <span className="text-[11px] font-mono text-zinc-500 shrink-0">
-              v{typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__ ? __APP_VERSION__ : '1.1.0'}
+              v{typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__ ? __APP_VERSION__ : '1.1.1'}
             </span>
           </div>
         </div>

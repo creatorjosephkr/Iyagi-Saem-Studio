@@ -4,6 +4,7 @@ import type {
   FlowVideoModel,
   FlowVideoResolution,
   NarrationLanguage,
+  NarrationStyle,
   SubtitlePresetId,
   ThumbnailScaleProgression,
   TransitionType,
@@ -283,6 +284,26 @@ export const NARRATION_LANGUAGE_OPTIONS: Array<{
     label: '중국어',
     promptName: '중국어 (Chinese)',
     ttsStyleHint: 'clear, natural and engaging Mandarin Chinese narration',
+  },
+];
+
+export const NARRATION_STYLE_OPTIONS: Array<{
+  id: NarrationStyle;
+  label: string;
+  shortLabel: string;
+  description: string;
+}> = [
+  {
+    id: 'dialogue',
+    label: '인물 대사 (영상 포함)',
+    shortLabel: '인물 대사',
+    description: '영상 속 인물이 직접 말하는 대사로 대본을 만들고 영상 변환 프롬프트에 대사를 포함합니다.',
+  },
+  {
+    id: 'voiceover',
+    label: '설명용 내레이션 (TTS)',
+    shortLabel: '설명 내레이션',
+    description: '영상 변환 프롬프트에는 대사를 넣지 않고, 설명용 대본만 만들어 TTS로 음성을 생성합니다.',
   },
 ];
 

@@ -15,6 +15,7 @@ import {
   applyArtStyleToImagePrompt,
   applyConsistencyAssetSheetPrompt,
   applyRevisionToImagePrompt,
+  buildEffectiveVideoPrompt,
   getConsistencyAssetCategory,
   getConsistencyAssetLabel,
   replaceArtStyleInPrompt,
@@ -597,7 +598,53 @@ if (!list.length) {
       includeNarration: true,
       narrationLanguage: 'zh',
     });
-    expect(promptZh).toContain('내레이션 설정: 내레이션 포함 — 각 장면의 narration은 반드시 중국어 (Chinese)로 작성');
+    expect(promptZh).toContain('내레이션 설정: 내레이션 포함 [스타일 2: 설명용 내레이션 (TTS)]');
     expect(promptZh).toContain('중국어 (Chinese)');
+    expect(promptZh).toContain('no spoken dialogue');
+
+    const promptDialogue = buildWebAiPlanPrompt({
+      topic: '서울 산책',
+      format: 'shorts',
+      targetDurationSec: 20,
+      tone: '차분하게',
+      artStyle: 'cinematic',
+      includeNarration: true,
+      narrationStyle: 'dialogue',
+      narrationLanguage: 'ko',
+    });
+    expect(promptDialogue).toContain('내레이션 설정: 내레이션 포함 [스타일 1: 영상 속 인물의 대사]');
+    expect(promptDialogue).toContain('lip-sync');
+
+    const dialogueVideoPrompt = buildEffectiveVideoPrompt(
+      {
+        title: '장면 1',
+        narration: '오늘 정말 좋은 날씨네요!',
+        cameraMovement: 'Slow zoom in',
+        imagePrompt: 'Korean woman smiling in park',
+        videoPrompt: 'The Korean woman smiles warmly in the park',
+      },
+      {
+        includeNarration: true,
+        narrationStyle: 'dialogue',
+        narrationLanguage: 'ko',
+      },
+    );
+    expect(dialogueVideoPrompt).toContain('"오늘 정말 좋은 날씨네요!"');
+
+    const voiceoverVideoPrompt = buildEffectiveVideoPrompt(
+      {
+        title: '장면 1',
+        narration: '서울의 아침은 언제나 활기찹니다.',
+        cameraMovement: 'Slow zoom in',
+        imagePrompt: 'Seoul street at dawn',
+        videoPrompt: 'Gentle panning shot of Seoul street, no spoken dialogue',
+      },
+      {
+        includeNarration: true,
+        narrationStyle: 'voiceover',
+        narrationLanguage: 'ko',
+      },
+    );
+    expect(voiceoverVideoPrompt).not.toContain('서울의 아침은 언제나 활기찹니다.');
   });
 });

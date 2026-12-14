@@ -1,8 +1,11 @@
+import { NARRATION_LANGUAGE_OPTIONS } from './presets';
 import type {
   CharacterSheet,
   ConsistencyAssetCategory,
   ContentPlan,
+  NarrationStyle,
   ProjectData,
+  ScenePlan,
   VideoFormat,
 } from './types';
 
@@ -491,4 +494,52 @@ export function applyRevisionToImagePrompt(
     return `Based on the attached current reference image, strictly apply the following revision while preserving overall composition, identity, and art style: ${rev}. Base description: ${base}`;
   }
   return `${base}. Important revision to apply: ${rev}.`;
+}
+
+/**
+ * Resolve the effective narration style for a scene (scene override > plan default > 'voiceover').
+ */
+export function resolveSceneNarrationStyle(
+  scene: Pick<ScenePlan, 'narrationStyle'>,
+  plan?: Pick<ContentPlan, 'narrationStyle'>,
+): NarrationStyle {
+  return scene.narrationStyle ?? plan?.narrationStyle ?? 'voiceover';
+}
+
+/**
+ * Build the final video generation prompt for a scene, respecting its narration style:
+ * - 'dialogue' (in-video character speech): ensure spoken dialogue is included in the video prompt.
+ * - 'voiceover' (explanatory TTS narration) or narration disabled: never inject narration into video prompt.
+ */
+export function buildEffectiveVideoPrompt(
+  scene: Pick<ScenePlan, 'videoPrompt' | 'imagePrompt' | 'title' | 'cameraMovement' | 'narration' | 'narrationStyle'>,
+  plan?: Pick<ContentPlan, 'includeNarration' | 'narrationStyle' | 'narrationLanguage'>,
+  options?: { includeCamera?: boolean },
+): string {
+  const basePrompt = (scene.videoPrompt || scene.imagePrompt || scene.title || '').trim();
+  const includeCamera = options?.includeCamera !== false;
+  const cameraSuffix =
+    includeCamera && scene.cameraMovement?.trim()
+      ? `${basePrompt.endsWith('.') ? '' : '.'} Camera: ${scene.cameraMovement.trim()}.`
+      : '';
+  let result = `${basePrompt}${cameraSuffix}`.trim();
+
+  const includeNarration = plan?.includeNarration !== false;
+  const style = resolveSceneNarrationStyle(scene, plan);
+  const dialogue = (scene.narration || '').trim();
+
+  if (includeNarration && style === 'dialogue' && dialogue) {
+    const normalizeForMatch = (s: string) => s.replace(/\s+/g, ' ').trim();
+    const normalizedBase = normalizeForMatch(basePrompt);
+    const normalizedDialogue = normalizeForMatch(dialogue);
+    if (!normalizedBase.includes(normalizedDialogue)) {
+      const langMeta =
+        NARRATION_LANGUAGE_OPTIONS.find((opt) => opt.id === (plan?.narrationLanguage ?? 'ko')) ??
+        NARRATION_LANGUAGE_OPTIONS[0];
+      const sep = result && !/[.!?]$/.test(result) ? '.' : '';
+      result = `${result}${sep} The on-screen character speaks naturally in ${langMeta.promptName} with matching lip-sync and facial expression: "${dialogue}".`.trim();
+    }
+  }
+
+  return result;
 }

@@ -7,6 +7,7 @@ import { buildSubtitlesFromWords } from '../../shared/timelineUtils';
 import type {
   ContentPlan,
   NarrationLanguage,
+  NarrationStyle,
   SubtitlePresetId,
   SubtitleSegment,
   SubtitleWord,
@@ -22,6 +23,7 @@ export interface PlanGenerationInput {
   artStyle: string;
   sceneCount?: number;
   includeNarration?: boolean;
+  narrationStyle?: NarrationStyle;
   narrationLanguage?: NarrationLanguage;
   additionalPrompt?: string;
   videoProvider?: VideoGenerationProvider;
@@ -236,6 +238,8 @@ export async function generateContentPlan(
   );
 
   const includeNarration = params.includeNarration !== false;
+  const narrationStyle: NarrationStyle = params.narrationStyle ?? 'voiceover';
+  const isCharacterDialogue = includeNarration && narrationStyle === 'dialogue';
   const narrationLang: NarrationLanguage = params.narrationLanguage ?? 'ko';
   const narrationLangMeta =
     NARRATION_LANGUAGE_OPTIONS.find((opt) => opt.id === narrationLang) ??
@@ -245,7 +249,9 @@ export async function generateContentPlan(
     'You are an expert Korean YouTube Producer and AI Film Director specializing in Google Flow (Imagen + Veo).',
     'Write all Korean user-facing copy (titles, hook, summary, character descriptions, YouTube metadata, thumbnail text) in engaging, natural Korean.',
     includeNarration
-      ? `Write every scene's narration strictly in ${narrationLangMeta.promptName} with natural spoken pacing matching durationSec.`
+      ? isCharacterDialogue
+        ? `This video uses IN-VIDEO CHARACTER DIALOGUE (Style 1). Write every scene's narration strictly in ${narrationLangMeta.promptName} as natural spoken character dialogue matching the character's role, emotion, situation, and durationSec. CRITICAL: You MUST include each scene's exact spoken dialogue in quotes (in ${narrationLangMeta.promptName}) together with natural lip-sync, facial expression, voice tone, and speaking gestures directly inside both videoPrompt and videoPromptKo so the video generator renders the character speaking the line.`
+        : `This video uses EXPLANATORY VOICEOVER NARRATION (Style 2, separate TTS audio). Write every scene's narration strictly in ${narrationLangMeta.promptName} as a clear, engaging explanatory/storytelling voiceover script matching durationSec for TTS synthesis. CRITICAL: Do NOT include any spoken dialogue, speech, talking, or lip-sync in videoPrompt or videoPromptKo; describe silent visual actions, reactions, expressions, and camera movement only (explicitly include "no spoken dialogue, no talking" in videoPrompt).`
       : 'This is a non-verbal, visual-only video with NO spoken narration. Leave every scene narration field as an empty string "" and convey the story purely through visuals, motion, and BGM mood.',
     'Write all visualPrompt, imagePrompt, videoPrompt, and thumbnailPlan.visualPrompt in detailed, production-ready English optimized for Google Flow.',
     'Also write visualPromptKo, imagePromptKo, videoPromptKo, and thumbnailPlan.visualPromptKo in natural Korean that corresponds 1:1 with visualPrompt, imagePrompt, videoPrompt, and thumbnailPlan.visualPrompt so users can read and edit them in Korean.',
@@ -271,7 +277,13 @@ ${additionalPromptText ? `추가 기획 요청 사항 (최우선 반영): ${addi
 사용할 영상 생성 도구: ${videoGuide.label} — ${videoGuide.note}
 톤앤매너: ${hasCustomTone ? params.tone.trim() : '자동 설정 (주제에 가장 잘 어울리는 톤앤매너를 직접 정해 tone 필드에 한국어로 작성하고 전체 대본·연출에 일관되게 반영하세요)'}
 화풍/비주얼 스타일: ${params.artStyle}
-내레이션 설정: ${includeNarration ? `내레이션 포함 — 반드시 ${narrationLangMeta.promptName}로 작성` : '내레이션 미포함 (모든 장면의 narration은 반드시 빈 문자열 ""로 비우고 시각 연출·BGM 중심으로 구성)'}
+내레이션 설정: ${
+    includeNarration
+      ? isCharacterDialogue
+        ? `내레이션 포함 — [스타일 1: 영상 속 인물의 대사] 반드시 ${narrationLangMeta.promptName}로 인물 대사 대본을 작성하고, 각 장면의 영상 변환 프롬프트(videoPrompt, videoPromptKo)에 해당 대사 원문과 발화·입모양·표정 연출을 반드시 포함하세요.`
+        : `내레이션 포함 — [스타일 2: 설명용 내레이션 (TTS)] 반드시 ${narrationLangMeta.promptName}로 설명용 보이스오버 대본만 작성하고, 영상 변환 프롬프트(videoPrompt, videoPromptKo)에는 대사나 말하는 연출을 절대 포함하지 마세요.`
+      : '내레이션 미포함 (모든 장면의 narration은 반드시 빈 문자열 ""로 비우고 시각 연출·BGM 중심으로 구성)'
+  }
 
 요구사항:
 1. characters: 최소 1~3명의 핵심 캐릭터.
@@ -289,16 +301,32 @@ ${additionalPromptText ? `추가 기획 요청 사항 (최우선 반영): ${addi
 2. scenes: ${hasExplicitSceneCount ? `정확히 ${suggestedScenes}개` : `${suggestedScenes}개`} 장면. 각 장면의 characterKeys에는 등장 캐릭터 key를, locationKeys에는 해당 배경 공간 key를, propKeys에는 등장 소품 key를 넣으세요.
    - narration: ${
      includeNarration
-       ? `${narrationLangMeta.promptName} 내레이션/대사.`
+       ? isCharacterDialogue
+         ? `${narrationLangMeta.promptName} 인물 대사 (영상 속 등장인물이 상황에 맞게 직접 말하는 자연스러운 구어체 대사).`
+         : `${narrationLangMeta.promptName} 설명용 내레이션 대본 (별도 TTS로 생성할 자연스러운 해설/설명 보이스오버 대본).`
        : '빈 문자열 "" (내레이션 없는 영상이므로 대사를 넣지 마세요).'
    }
    - imagePrompt: 해당 장면 키프레임 이미지 생성용 영문 프롬프트(인물 등장 시 한국인 국적·성별·연령대 일관 반영).
    - imagePromptKo: 위 imagePrompt와 동일한 내용을 자연스러운 한국어로 작성한 장면 키프레임 한글 프롬프트.
-   - videoPrompt: Google Flow Frames-to-Video용 카메라 모션/행동 영문 프롬프트.
-   - videoPromptKo: 위 videoPrompt와 동일한 내용을 자연스러운 한국어로 작성한 영상 모션 한글 프롬프트.
+   - videoPrompt: ${
+     isCharacterDialogue
+       ? `Google Flow Frames-to-Video용 카메라 모션/행동 영문 프롬프트. 반드시 영상 속 인물이 해당 장면의 대사(narration 원문을 따옴표 "..." 안에 그대로 포함)를 ${narrationLangMeta.promptName}로 직접 말하는 모습(natural lip-sync, voice tone, facial expression, speaking gesture)을 포함해 작성하세요.`
+       : includeNarration
+         ? 'Google Flow Frames-to-Video용 카메라 모션/행동 영문 프롬프트. 설명용 내레이션은 별도 TTS로 생성하므로 영상 프롬프트에는 대사·말하기·입 움직임 연출을 절대 넣지 말고(no spoken dialogue, no talking, silent visual action), 시각적 행동·표정·카메라 움직임만 작성하세요.'
+         : 'Google Flow Frames-to-Video용 카메라 모션/행동 영문 프롬프트.'
+   }
+   - videoPromptKo: ${
+     isCharacterDialogue
+       ? '위 videoPrompt와 1:1 대응하는 한국어 영상 모션 프롬프트 (인물 대사 원문과 발화·표정·카메라 움직임 포함).'
+       : includeNarration
+         ? '위 videoPrompt와 1:1 대응하는 한국어 영상 모션 프롬프트 (대사·말하기 연출 제외, 시각적 동작·표정·카메라 움직임 중심).'
+         : '위 videoPrompt와 동일한 내용을 자연스러운 한국어로 작성한 영상 모션 한글 프롬프트.'
+   }
    ${
      includeNarration
-       ? `- 중요(음성·영상 길이 일치): 각 장면의 narration은 해당 장면의 durationSec 안에 ~0.3초 여유를 두고 자연스럽게 읽히는 분량으로 ${narrationLangMeta.promptName}로 작성하세요 (TTS 재생 시간이 durationSec를 넘지 않도록 간결하게 조절).`
+       ? isCharacterDialogue
+         ? `- 중요(대사·영상 길이 일치): 각 장면의 인물 대사(narration)는 해당 장면의 durationSec 안에 자연스럽게 말할 수 있는 분량으로 ${narrationLangMeta.promptName}로 작성하고, 반드시 videoPrompt와 videoPromptKo에 동일한 대사 원문을 포함하세요.`
+         : `- 중요(음성·영상 길이 일치): 각 장면의 설명용 narration은 해당 장면의 durationSec 안에 ~0.3초 여유를 두고 TTS가 자연스럽게 읽히는 분량으로 ${narrationLangMeta.promptName}로 작성하세요 (TTS 재생 시간이 durationSec를 넘지 않도록 간결하게 조절).`
        : '- 중요: 내레이션 없이 시각적 전개와 카메라 움직임, BGM 분위기(bgmMood)만으로 스토리가 전달되도록 연출하세요.'
    }
 3. thumbnailPlan: 클릭률 높은 한국어 썸네일 메인 카피(copyText, 12자 이내), 서브 카피(subText), 썸네일 배경 이미지 영문 프롬프트(visualPrompt, 인물 등장 시 한국인·성별·연령대 반영).
@@ -445,6 +473,7 @@ export function parsePlanJsonFromText(rawText: string, params: PlanGenerationInp
       : 5;
 
   const includeNarration = params.includeNarration !== false;
+  const narrationStyle: NarrationStyle = params.narrationStyle ?? 'voiceover';
   const narrationLanguage: NarrationLanguage = params.narrationLanguage ?? 'ko';
 
   const scenes = (parsed.scenes || []).map((s, idx) => {
@@ -488,6 +517,7 @@ export function parsePlanJsonFromText(rawText: string, params: PlanGenerationInp
     tone: params.tone?.trim() || parsed.tone?.trim() || '',
     artStyle: params.artStyle,
     includeNarration,
+    narrationStyle,
     narrationLanguage,
     ...(params.additionalPrompt !== undefined ? { additionalPrompt: params.additionalPrompt } : {}),
     titleCandidates:
@@ -940,7 +970,9 @@ export async function translatePromptToEnglish(
         `Korean prompt to translate:\n${koreanText}`,
         isThumbnail
           ? 'Translate ONLY the Korean prompt above accurately and faithfully into English. Do NOT add extra unrequested art styles, extra text, or details not in the Korean prompt. If the Korean prompt specifies exact Korean text/words to appear in the image, preserve that exact Korean text inside quotes while translating the rest into English. Return ONLY the translated English prompt with no surrounding quotes, no markdown fences, and no explanations.'
-          : 'Translate and refine the Korean prompt into a single clean, production-ready English prompt. Faithfully reflect all Korean details (nationality, gender, age, outfit, background, action, camera movement). Return ONLY the English prompt text with no quotes, no markdown fences, and no explanations.',
+          : input.kind === 'scene_video'
+            ? 'Translate and refine the Korean video motion prompt into a single clean, production-ready English prompt. Faithfully reflect all Korean details (nationality, gender, age, outfit, background, action, camera movement). If the Korean prompt contains spoken character dialogue inside quotes (e.g., "..." or "..."), preserve that exact spoken dialogue verbatim in its original language inside quotes while translating the surrounding action and direction into English. Return ONLY the English prompt text with no surrounding quotes, no markdown fences, and no explanations.'
+            : 'Translate and refine the Korean prompt into a single clean, production-ready English prompt. Faithfully reflect all Korean details (nationality, gender, age, outfit, background, action, camera movement). Return ONLY the English prompt text with no quotes, no markdown fences, and no explanations.',
       ]
         .filter(Boolean)
         .join('\n\n');

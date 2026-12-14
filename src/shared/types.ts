@@ -2,6 +2,8 @@ export type VideoFormat = 'shorts' | 'longform';
 
 export type NarrationLanguage = 'ko' | 'en' | 'ja' | 'zh';
 
+export type NarrationStyle = 'dialogue' | 'voiceover';
+
 export type WorkflowStep = 'planner' | 'generator' | 'editor' | 'thumbnail' | 'upload';
 
 export type ThemeMode = 'dark' | 'light';
@@ -80,6 +82,7 @@ export interface ScenePlan {
   index: number;
   title: string;
   narration: string;
+  narrationStyle?: NarrationStyle;
   cameraMovement: string;
   durationSec: number;
   characterIds: string[];
@@ -106,6 +109,7 @@ export interface ContentPlan {
   tone: string;
   artStyle: string;
   includeNarration?: boolean;
+  narrationStyle?: NarrationStyle;
   narrationLanguage?: NarrationLanguage;
   additionalPrompt?: string;
   titleCandidates: string[];

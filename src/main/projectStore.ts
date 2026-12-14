@@ -49,6 +49,7 @@ export function createEmptyProject(
       tone: '',
       artStyle: '',
       includeNarration: false,
+      narrationStyle: 'voiceover',
       narrationLanguage: 'ko',
       additionalPrompt: '',
       titleCandidates: [],

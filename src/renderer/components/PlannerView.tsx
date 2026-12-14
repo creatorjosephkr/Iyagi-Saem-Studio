@@ -31,6 +31,7 @@ import {
   ART_STYLE_PRESETS,
   GEMINI_TTS_VOICES,
   NARRATION_LANGUAGE_OPTIONS,
+  NARRATION_STYLE_OPTIONS,
   type ArtStyleCategory,
   type ArtStylePreset,
 } from '../../shared/presets';
@@ -45,11 +46,13 @@ import {
   MAX_SCENE_COUNT,
   MIN_PLAN_DURATION_SEC,
   MIN_SCENE_COUNT,
+  resolveSceneNarrationStyle,
 } from '../../shared/projectUtils';
 import type {
   ConsistencyAssetCategory,
   CustomArtStyle,
   NarrationLanguage,
+  NarrationStyle,
   PlanProvider,
   ProjectData,
   WebAiProvider,
@@ -244,6 +247,7 @@ export const PlannerView: React.FC = () => {
   if (!project) return null;
   const { plan } = project;
   const includeNarration = plan.includeNarration !== false;
+  const narrationStyle: NarrationStyle = plan.narrationStyle ?? 'voiceover';
   const narrationLanguage: NarrationLanguage = plan.narrationLanguage ?? 'ko';
   const narrationLanguageMeta =
     NARRATION_LANGUAGE_OPTIONS.find((opt) => opt.id === narrationLanguage) ??
@@ -469,6 +473,7 @@ export const PlannerView: React.FC = () => {
           tone: plan.tone,
           artStyle: plan.artStyle,
           includeNarration,
+          narrationStyle,
           narrationLanguage,
           additionalPrompt: plan.additionalPrompt?.trim() || undefined,
         },
@@ -534,6 +539,7 @@ export const PlannerView: React.FC = () => {
           tone: plan.tone,
           artStyle: plan.artStyle,
           includeNarration,
+          narrationStyle,
           narrationLanguage,
           additionalPrompt: plan.additionalPrompt?.trim() || undefined,
         },
@@ -1211,6 +1217,7 @@ export const PlannerView: React.FC = () => {
                         plan: {
                           ...p.plan,
                           includeNarration: true,
+                          narrationStyle: p.plan.narrationStyle ?? 'voiceover',
                           narrationLanguage: p.plan.narrationLanguage ?? 'ko',
                         },
                       }))
@@ -1268,6 +1275,52 @@ export const PlannerView: React.FC = () => {
                 </div>
               )}
             </div>
+            {includeNarration && (
+              <div>
+                <label className="block text-sm font-medium text-zinc-300 mb-1">
+                  내레이션 종류
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {NARRATION_STYLE_OPTIONS.map((opt, idx) => {
+                    const isSelected = narrationStyle === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() =>
+                          updateProject((p) => ({
+                            ...p,
+                            plan: {
+                              ...p.plan,
+                              narrationStyle: opt.id,
+                            },
+                          }))
+                        }
+                        className={`text-left px-3 py-2 rounded-xl border transition cursor-pointer ${
+                          isSelected
+                            ? opt.id === 'dialogue'
+                              ? 'bg-violet-600/20 border-violet-400 text-white'
+                              : 'bg-indigo-600/20 border-indigo-400 text-white'
+                            : 'bg-zinc-950 border-zinc-700 text-zinc-300 hover:border-zinc-500'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold">
+                            스타일 {idx + 1}. {opt.label}
+                          </span>
+                          {isSelected && (
+                            <Check className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
+                          )}
+                        </div>
+                        <p className="text-[11px] text-zinc-400 mt-0.5 leading-snug">
+                          {opt.description}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
           <div className="col-span-12 md:col-span-2 flex flex-col">
             <div
@@ -2214,7 +2267,10 @@ export const PlannerView: React.FC = () => {
         </div>
 
         <div className="space-y-3">
-          {plan.scenes.map((scene) => (
+          {plan.scenes.map((scene) => {
+            const sceneNarrationStyle = resolveSceneNarrationStyle(scene, plan);
+            const isSceneDialogue = includeNarration && sceneNarrationStyle === 'dialogue';
+            return (
             <div
               key={scene.id}
               className="p-4 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2.5"
@@ -2265,49 +2321,95 @@ export const PlannerView: React.FC = () => {
                 </div>
 
                 <div className="flex items-center gap-2">
-                  <select
-                    value={scene.ttsVoice || ''}
-                    onChange={(e) => {
-                      const nextVoice = e.target.value || undefined;
-                      updateProject((p) => ({
-                        ...p,
-                        plan: {
-                          ...p.plan,
-                          scenes: p.plan.scenes.map((sc) =>
-                            sc.id === scene.id ? { ...sc, ttsVoice: nextVoice } : sc,
-                          ),
-                        },
-                      }));
-                    }}
-                    title="씬별 TTS 보이스 선택"
-                    className={`max-w-[175px] px-2 py-1 rounded-lg bg-zinc-900 border text-xs cursor-pointer truncate ${
-                      scene.ttsVoice
-                        ? 'border-indigo-500/60 text-indigo-200'
-                        : 'border-zinc-700 text-zinc-300'
-                    }`}
-                  >
-                    <option value="">기본 ({selectedVoice})</option>
-                    {GEMINI_TTS_VOICES.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.label}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    onClick={() =>
-                      void handleGenerateSceneTts(
-                        scene.id,
-                        scene.narration,
-                        scene.index,
-                        scene.ttsVoice,
-                      )
-                    }
-                    disabled={ttsLoadingSceneId === scene.id || !scene.narration.trim()}
-                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-indigo-600/40 disabled:opacity-40 text-xs text-zinc-200 cursor-pointer shrink-0"
-                  >
-                    <Volume2 className="w-3.5 h-3.5" />
-                    {ttsLoadingSceneId === scene.id ? 'TTS 생성 중...' : '자체 TTS 생성'}
-                  </button>
+                  {includeNarration && (
+                    <div
+                      className="inline-flex rounded-lg bg-zinc-900 border border-zinc-800 p-0.5 shrink-0"
+                      title="장면별 내레이션 종류 선택"
+                    >
+                      {NARRATION_STYLE_OPTIONS.map((opt) => {
+                        const active = sceneNarrationStyle === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() =>
+                              updateProject((p) => ({
+                                ...p,
+                                plan: {
+                                  ...p.plan,
+                                  scenes: p.plan.scenes.map((sc) =>
+                                    sc.id === scene.id
+                                      ? { ...sc, narrationStyle: opt.id }
+                                      : sc,
+                                  ),
+                                },
+                              }))
+                            }
+                            className={`px-2 py-0.5 rounded-md text-[11px] font-semibold transition cursor-pointer ${
+                              active
+                                ? opt.id === 'dialogue'
+                                  ? 'bg-violet-600 text-white'
+                                  : 'bg-indigo-600 text-white'
+                                : 'text-zinc-400 hover:text-zinc-200'
+                            }`}
+                          >
+                            {opt.shortLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {isSceneDialogue ? (
+                    <span className="px-2.5 py-1 rounded-lg bg-violet-500/15 border border-violet-500/35 text-xs font-medium text-violet-200 shrink-0">
+                      영상 변환 프롬프트에 대사 포함
+                    </span>
+                  ) : (
+                    <>
+                      <select
+                        value={scene.ttsVoice || ''}
+                        onChange={(e) => {
+                          const nextVoice = e.target.value || undefined;
+                          updateProject((p) => ({
+                            ...p,
+                            plan: {
+                              ...p.plan,
+                              scenes: p.plan.scenes.map((sc) =>
+                                sc.id === scene.id ? { ...sc, ttsVoice: nextVoice } : sc,
+                              ),
+                            },
+                          }));
+                        }}
+                        title="씬별 TTS 보이스 선택"
+                        className={`max-w-[175px] px-2 py-1 rounded-lg bg-zinc-900 border text-xs cursor-pointer truncate ${
+                          scene.ttsVoice
+                            ? 'border-indigo-500/60 text-indigo-200'
+                            : 'border-zinc-700 text-zinc-300'
+                        }`}
+                      >
+                        <option value="">기본 ({selectedVoice})</option>
+                        {GEMINI_TTS_VOICES.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.label}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        onClick={() =>
+                          void handleGenerateSceneTts(
+                            scene.id,
+                            scene.narration,
+                            scene.index,
+                            scene.ttsVoice,
+                          )
+                        }
+                        disabled={ttsLoadingSceneId === scene.id || !scene.narration.trim()}
+                        className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-indigo-600/40 disabled:opacity-40 text-xs text-zinc-200 cursor-pointer shrink-0"
+                      >
+                        <Volume2 className="w-3.5 h-3.5" />
+                        {ttsLoadingSceneId === scene.id ? 'TTS 생성 중...' : '자체 TTS 생성'}
+                      </button>
+                    </>
+                  )}
                   <button
                     onClick={() =>
                       updateProject((p) => ({
@@ -2382,7 +2484,9 @@ export const PlannerView: React.FC = () => {
                   <div className="flex items-center justify-between gap-2 mb-1">
                     <label className="block text-xs text-zinc-500">
                       {includeNarration
-                        ? `대사 / 내레이션 (${narrationLanguageMeta.label})`
+                        ? isSceneDialogue
+                          ? `인물 대사 (${narrationLanguageMeta.label}) · 영상 포함`
+                          : `설명용 내레이션 (${narrationLanguageMeta.label}) · TTS`
                         : '대사 / 내레이션 (미포함 설정)'}
                     </label>
                     {(scene.ttsDurationSec || scene.narration.trim()) && (
@@ -2599,7 +2703,8 @@ export const PlannerView: React.FC = () => {
                 </div>
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
       </div>
 

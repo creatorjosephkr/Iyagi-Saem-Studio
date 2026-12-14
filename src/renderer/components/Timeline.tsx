@@ -31,6 +31,8 @@ import {
   ArrowRightToLine,
   SplitSquareHorizontal,
 } from 'lucide-react';
+import { NARRATION_LANGUAGE_OPTIONS } from '../../shared/presets';
+import { resolveSceneNarrationStyle } from '../../shared/projectUtils';
 import {
   buildSmoothConnectionPatch,
   computeClipWindows,
@@ -387,7 +389,11 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
   const handleGenerateMissingTts = useCallback(async () => {
     const p = useAppStore.getState().project;
     if (!p || ttsGenerating) return;
-    const narratedScenes = p.plan.scenes.filter((sc) => sc.narration.trim().length > 0);
+    const narratedScenes = p.plan.scenes.filter(
+      (sc) =>
+        sc.narration.trim().length > 0 &&
+        resolveSceneNarrationStyle(sc, p.plan) !== 'dialogue',
+    );
     const missingScenes = narratedScenes.filter((sc) => !sc.ttsAudioPath);
 
     if (missingScenes.length === 0) {
@@ -395,7 +401,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
         syncGeneratedClipsToTimeline();
         setToast('기획 단계에서 생성된 TTS를 타임라인에 반영했습니다.');
       } else {
-        setToast('내레이션 대본이 있는 장면이 없습니다. 우측 오디오 패널에서 직접 TTS를 생성할 수 있습니다.');
+        setToast('TTS로 생성할 설명용 내레이션 대본이 없습니다. (인물 대사는 영상에 포함됩니다)');
       }
       return;
     }
@@ -410,12 +416,16 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
     let generatedCount = 0;
     try {
       const defaultVoice = settings.ttsVoice || 'Kore';
+      const narrationLangMeta =
+        NARRATION_LANGUAGE_OPTIONS.find((opt) => opt.id === (p.plan.narrationLanguage ?? 'ko')) ??
+        NARRATION_LANGUAGE_OPTIONS[0];
       for (const sc of missingScenes) {
         const voice = sc.ttsVoice?.trim() || defaultVoice;
         const res = await window.flowcut.generateTts({
           projectId: p.id,
           text: sc.narration.trim(),
           voice,
+          style: narrationLangMeta.ttsStyleHint,
           filename: `scene_${sc.index}_${Date.now()}.wav`,
         });
         updateProject((cur) => ({

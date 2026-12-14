@@ -8,6 +8,7 @@ import {
   applyConsistencyAssetSheetPrompt,
   applyRevisionToImagePrompt,
   buildAssetFilename,
+  buildEffectiveVideoPrompt,
   buildGenerationModelTag,
   getConsistencyAssetCategory,
 } from '../../shared/projectUtils';
@@ -192,6 +193,8 @@ export function buildWebAiPlanPrompt(input: PlanGenerationInput): string {
   const hasCustomTone = Boolean(input.tone?.trim());
   const additionalPromptText = input.additionalPrompt?.trim();
   const includeNarration = input.includeNarration !== false;
+  const narrationStyle = input.narrationStyle ?? 'voiceover';
+  const isCharacterDialogue = includeNarration && narrationStyle === 'dialogue';
   const narrationLangMeta =
     NARRATION_LANGUAGE_OPTIONS.find((opt) => opt.id === (input.narrationLanguage ?? 'ko')) ??
     NARRATION_LANGUAGE_OPTIONS[0];
@@ -216,7 +219,9 @@ export function buildWebAiPlanPrompt(input: PlanGenerationInput): string {
     `- 그림 스타일(화풍): ${input.artStyle}`,
     `- 내레이션 설정: ${
       includeNarration
-        ? `내레이션 포함 — 각 장면의 narration은 반드시 ${narrationLangMeta.promptName}로 작성`
+        ? isCharacterDialogue
+          ? `내레이션 포함 [스타일 1: 영상 속 인물의 대사] — 각 장면의 narration은 반드시 ${narrationLangMeta.promptName}로 인물이 직접 말하는 자연스러운 대사로 작성하고, videoPrompt와 videoPromptKo에도 해당 대사 원문("...")과 입모양(lip-sync)·표정·발화 연출을 반드시 포함하세요.`
+          : `내레이션 포함 [스타일 2: 설명용 내레이션 (TTS)] — 각 장면의 narration은 반드시 ${narrationLangMeta.promptName}로 별도 TTS 음성 생성용 설명 대본으로 작성하고, videoPrompt와 videoPromptKo에는 대사나 말하는 연출을 절대 넣지 마세요(no spoken dialogue, no talking).`
         : '내레이션 미포함 — 모든 장면의 narration은 반드시 빈 문자열 ""로 비우고 시각 연출과 BGM 중심으로 구성'
     }`,
     '- 등장인물 국적/성별/연령대 규칙: 인간 등장인물의 국적은 기본적으로 한국인(Korean)으로 설정하세요(주제나 추가 요청에서 외국인·동물·가상 캐릭터를 명시한 경우 제외). 성별과 연령대는 주제와 상황에 가장 어울리도록 자동 설정하되, 추가 기획 요청 사항에 지정된 경우 최우선 반영하세요. 모든 영문 프롬프트(visualPrompt, imagePrompt, videoPrompt, thumbnailPlan.visualPrompt)에도 한국인(Korean)과 성별·연령대를 일관되게 명시하세요.',
@@ -233,10 +238,28 @@ export function buildWebAiPlanPrompt(input: PlanGenerationInput): string {
     `- scenes: ${
       hasExplicitSceneCount ? `정확히 ${suggestedScenes}개 장면 ` : ''
     }[{ "title": "장면 제목", "narration": "${
-      includeNarration ? `${narrationLangMeta.promptName} 내레이션` : ''
-    }", "cameraMovement": "Gentle zoom in", "durationSec": ${avgSceneSec}, "characterKeys": ["char1"], "locationKeys": ["loc1"], "propKeys": ["prop1"], "imagePrompt": "English scene image prompt with art style", "imagePromptKo": "위 imagePrompt와 1:1 대응하는 한국어 장면 프롬프트", "videoPrompt": "English video motion prompt", "videoPromptKo": "위 videoPrompt와 1:1 대응하는 한국어 영상 모션 프롬프트", "bgmMood": "Warm acoustic" }]`,
+      includeNarration
+        ? isCharacterDialogue
+          ? `${narrationLangMeta.promptName} 인물 대사`
+          : `${narrationLangMeta.promptName} 설명용 내레이션`
+        : ''
+    }", "cameraMovement": "Gentle zoom in", "durationSec": ${avgSceneSec}, "characterKeys": ["char1"], "locationKeys": ["loc1"], "propKeys": ["prop1"], "imagePrompt": "English scene image prompt with art style", "imagePromptKo": "위 imagePrompt와 1:1 대응하는 한국어 장면 프롬프트", "videoPrompt": "${
+      isCharacterDialogue
+        ? `English video motion prompt including the character speaking the exact ${narrationLangMeta.promptName} dialogue in quotes with natural lip-sync and expression`
+        : includeNarration
+          ? 'English video motion prompt focusing on silent visual action and camera movement only (no spoken dialogue, no talking)'
+          : 'English video motion prompt'
+    }", "videoPromptKo": "${
+      isCharacterDialogue
+        ? '위 videoPrompt와 1:1 대응하는 한국어 영상 모션 프롬프트 (인물 대사 원문과 발화·표정 연출 포함)'
+        : includeNarration
+          ? '위 videoPrompt와 1:1 대응하는 한국어 영상 모션 프롬프트 (대사·말하기 연출 제외, 시각 동작 중심)'
+          : '위 videoPrompt와 1:1 대응하는 한국어 영상 모션 프롬프트'
+    }", "bgmMood": "Warm acoustic" }]`,
     includeNarration
-      ? `  * 중요(음성·영상 길이 일치): 각 장면의 narration은 해당 장면 durationSec 안에 ~0.3초 여유를 두고 TTS가 끝나도록 ${narrationLangMeta.promptName}로 간결한 1문장으로 맞춰 작성해 주세요.`
+      ? isCharacterDialogue
+        ? `  * 중요(인물 대사 포함): 각 장면의 narration은 durationSec 안에 자연스럽게 말할 수 있는 ${narrationLangMeta.promptName} 구어체 대사로 작성하고, 반드시 videoPrompt와 videoPromptKo에 동일한 대사 원문을 따옴표로 포함해 주세요.`
+        : `  * 중요(설명용 TTS 대본): 각 장면의 narration은 해당 장면 durationSec 안에 ~0.3초 여유를 두고 TTS가 끝나도록 ${narrationLangMeta.promptName}로 간결하게 작성하고, videoPrompt·videoPromptKo에는 대사나 말하는 연출을 넣지 마세요.`
       : '  * 중요: 내레이션 미포함 영상이므로 모든 장면의 narration 필드는 반드시 빈 문자열 ""로 작성해 주세요.',
     '- thumbnailPlan: { "copyText": "썸네일 큰 글씨", "subText": "보조 글씨", "visualPrompt": "English thumbnail prompt", "visualPromptKo": "위 visualPrompt와 1:1 대응하는 자연스러운 한국어 썸네일 생성 프롬프트" }',
     '- youtubeMeta: { "title": "유튜브 제목", "description": "설명글", "tags": ["쇼츠", "이야기"], "categoryId": "24" }',
@@ -5289,7 +5312,7 @@ emitResult({
         });
         try {
           await generateVideoWithGeminiApi(geminiApiKey || '', {
-            prompt: scene.videoPrompt || scene.imagePrompt || scene.title,
+            prompt: buildEffectiveVideoPrompt(scene, project.plan, { includeCamera: false }),
             format: project.format,
             outputPath: outPath,
             durationSec: scene.durationSec,
@@ -5344,7 +5367,7 @@ emitResult({
             ];
             const cliRes = await this.museCli.generateMedia({
               mode: 'video',
-              prompt: `${scene.videoPrompt}. Camera: ${scene.cameraMovement}.`,
+              prompt: buildEffectiveVideoPrompt(scene, project.plan),
               aspectRatio,
               durationSec: sceneVideoDurationSec,
               outputPath: outPath,
@@ -5473,7 +5496,7 @@ emitResult({
         stage: 'videos',
         itemId: scene.id,
         mode: 'video',
-        prompt: `${scene.videoPrompt}. Camera: ${scene.cameraMovement}.`,
+        prompt: buildEffectiveVideoPrompt(scene, project.plan),
         aspectRatio,
         referenceFiles: refPaths,
         outputPath: outPath,
