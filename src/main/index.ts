@@ -330,6 +330,32 @@ async function createMainWindow(): Promise<void> {
     },
   });
 
+  mainWindow.webContents.on('context-menu', (_event, params) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+
+    const menuItems: MenuItemConstructorOptions[] = [];
+
+    if (params.isEditable) {
+      menuItems.push(
+        { role: 'undo', label: '실행 취소', enabled: params.editFlags.canUndo },
+        { role: 'redo', label: '다시 실행', enabled: params.editFlags.canRedo },
+        { type: 'separator' },
+        { role: 'cut', label: '잘라내기', enabled: params.editFlags.canCut },
+        { role: 'copy', label: '복사', enabled: params.editFlags.canCopy },
+        { role: 'paste', label: '붙여넣기', enabled: params.editFlags.canPaste },
+        { role: 'delete', label: '삭제', enabled: params.editFlags.canDelete },
+        { type: 'separator' },
+        { role: 'selectAll', label: '전체 선택', enabled: params.editFlags.canSelectAll },
+      );
+    } else if (params.selectionText.trim().length > 0) {
+      menuItems.push({ role: 'copy', label: '복사', enabled: params.editFlags.canCopy });
+    }
+
+    if (menuItems.length > 0) {
+      Menu.buildFromTemplate(menuItems).popup({ window: mainWindow });
+    }
+  });
+
   const devServerUrl = process.env.VITE_DEV_SERVER_URL;
   if (devServerUrl) {
     void mainWindow.loadURL(devServerUrl);

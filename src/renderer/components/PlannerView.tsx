@@ -30,6 +30,7 @@ import {
   ART_STYLE_CATEGORIES,
   ART_STYLE_PRESETS,
   GEMINI_TTS_VOICES,
+  NARRATION_LANGUAGE_OPTIONS,
   type ArtStyleCategory,
   type ArtStylePreset,
 } from '../../shared/presets';
@@ -48,6 +49,7 @@ import {
 import type {
   ConsistencyAssetCategory,
   CustomArtStyle,
+  NarrationLanguage,
   PlanProvider,
   ProjectData,
   WebAiProvider,
@@ -138,6 +140,7 @@ export const PlannerView: React.FC = () => {
     setExpandedPreviewIds({});
   };
   const [registerFormOpen, setRegisterFormOpen] = useState(false);
+  const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [manualCustomStyleFormOpen, setManualCustomStyleFormOpen] = useState(false);
   const [customStyleNameDraft, setCustomStyleNameDraft] = useState('');
   const [customStyleDescDraft, setCustomStyleDescDraft] = useState('');
@@ -218,13 +221,16 @@ export const PlannerView: React.FC = () => {
   ]);
 
   useEffect(() => {
-    if (!zoomedStyle) return;
+    if (!zoomedStyle && !resetConfirmOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setZoomedStyle(null);
+      if (e.key === 'Escape') {
+        if (resetConfirmOpen) setResetConfirmOpen(false);
+        else if (zoomedStyle) setZoomedStyle(null);
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [zoomedStyle]);
+  }, [zoomedStyle, resetConfirmOpen]);
 
   const customArtStyles: CustomArtStyle[] = settings?.customArtStyles ?? [];
   const allArtStyles: ArtStylePreset[] = [...ART_STYLE_PRESETS, ...customArtStyles];
@@ -237,6 +243,11 @@ export const PlannerView: React.FC = () => {
 
   if (!project) return null;
   const { plan } = project;
+  const includeNarration = plan.includeNarration !== false;
+  const narrationLanguage: NarrationLanguage = plan.narrationLanguage ?? 'ko';
+  const narrationLanguageMeta =
+    NARRATION_LANGUAGE_OPTIONS.find((opt) => opt.id === narrationLanguage) ??
+    NARRATION_LANGUAGE_OPTIONS[0];
   const trimmedArtStyle = plan.artStyle.trim();
   const selectedArtStylePreset = allArtStyles.find(
     (preset) => trimmedArtStyle === preset.prompt.trim(),
@@ -330,40 +341,30 @@ export const PlannerView: React.FC = () => {
   };
 
   const hasPlanContentToReset = Boolean(
-    plan.tone.trim() ||
-      plan.artStyle.trim() ||
-      (plan.additionalPrompt ?? '').trim() ||
+    plan.titleCandidates.length > 0 ||
       plan.hook.trim() ||
       plan.summary.trim() ||
       plan.characters.length > 0 ||
-      plan.scenes.length > 0,
+      plan.scenes.length > 0 ||
+      plan.thumbnailPlan.copyText.trim() ||
+      plan.thumbnailPlan.subText.trim() ||
+      plan.thumbnailPlan.visualPrompt.trim() ||
+      plan.youtubeMeta.description.trim(),
   );
 
   const handleResetPlan = () => {
     if (generating || !hasPlanContentToReset) return;
-    const confirmed = window.confirm(
-      '입력한 주제는 유지하고, 나머지 기획 내용(화풍, 에셋 시트, 씬 스토리보드, 썸네일 기획)을 초기화할까요?',
-    );
-    if (!confirmed) return;
+    setResetConfirmOpen(true);
+  };
 
+  const confirmResetPlan = () => {
+    setResetConfirmOpen(false);
     const isShorts = project.format === 'shorts';
-    const nextSceneCount = isFreeAccountMode ? FREE_ACCOUNT_DEFAULT_SCENE_COUNT : undefined;
-    const nextDuration = nextSceneCount
-      ? computeDurationForSceneCount(nextSceneCount, project.format)
-      : isShorts
-        ? 45
-        : 180;
 
     updateProject((p) => ({
       ...p,
       plan: {
-        topic: p.plan.topic,
-        format: p.format,
-        targetDurationSec: nextDuration,
-        ...(nextSceneCount !== undefined ? { targetSceneCount: nextSceneCount } : {}),
-        tone: '',
-        artStyle: '',
-        additionalPrompt: '',
+        ...p.plan,
         titleCandidates: [],
         selectedTitle: p.name,
         hook: '',
@@ -384,16 +385,10 @@ export const PlannerView: React.FC = () => {
         },
       },
     }));
-    prevAppliedArtStyleRef.current = '';
-    setDurationDraft(String(nextDuration));
-    setSceneCountDraft(nextSceneCount !== undefined ? String(nextSceneCount) : '');
     setDirtyPromptKeys({});
     setPlanErrorMsg(null);
     setPlanPausedInfo(null);
-    setArtStyleEditedByUser(false);
-    setRegisterFormOpen(false);
-    setArtStyleListExpanded(true);
-    setToast('기획 내용을 초기화했습니다.');
+    setToast('주제와 설정을 유지한 채 기획된 내용만 초기화했습니다.');
   };
 
   const applyGeneratedPlan = (generated: ProjectData['plan'], toastMsg: string) => {
@@ -473,6 +468,8 @@ export const PlannerView: React.FC = () => {
           sceneCount: effectiveSceneCount,
           tone: plan.tone,
           artStyle: plan.artStyle,
+          includeNarration,
+          narrationLanguage,
           additionalPrompt: plan.additionalPrompt?.trim() || undefined,
         },
       });
@@ -536,6 +533,8 @@ export const PlannerView: React.FC = () => {
           sceneCount: effectiveSceneCount,
           tone: plan.tone,
           artStyle: plan.artStyle,
+          includeNarration,
+          narrationLanguage,
           additionalPrompt: plan.additionalPrompt?.trim() || undefined,
         },
       });
@@ -630,6 +629,7 @@ export const PlannerView: React.FC = () => {
         projectId: project.id,
         text,
         voice,
+        style: narrationLanguageMeta.ttsStyleHint,
         filename: `scene_${idx}_${Date.now()}.wav`,
       });
       updateProject((p) => ({
@@ -938,7 +938,7 @@ export const PlannerView: React.FC = () => {
               type="button"
               disabled={generating || !hasPlanContentToReset}
               onClick={handleResetPlan}
-              title="기획 내용 전체 초기화"
+              title="주제·화풍·설정은 유지하고 기획된 내용만 초기화"
               className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-red-600/80 disabled:opacity-40 disabled:cursor-not-allowed border border-zinc-700 hover:border-red-500/60 text-xs font-medium text-zinc-300 hover:text-white flex items-center gap-1 cursor-pointer transition"
             >
               <RotateCcw className="w-3.5 h-3.5" />
@@ -1183,21 +1183,90 @@ export const PlannerView: React.FC = () => {
                 />
               </div>
             </div>
-            <div>
-              <label className="block text-sm font-medium text-zinc-300 mb-1">톤앤매너</label>
-              <input
-                type="text"
-                value={plan.tone}
-                placeholder={
-                  project.format === 'shorts'
-                    ? '예: 빠르고 몰입감 있는 스토리텔링 (비워두면 주제에 맞게 자동 설정)'
-                    : '예: 차분하고 흥미로운 정보 전달 (비워두면 주제에 맞게 자동 설정)'
-                }
-                onChange={(e) =>
-                  updateProject((p) => ({ ...p, plan: { ...p.plan, tone: e.target.value } }))
-                }
-                className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950 border border-zinc-700 text-sm text-white focus:outline-none focus:border-indigo-500"
-              />
+            <div className="grid grid-cols-12 gap-3 items-end">
+              <div className={includeNarration ? 'col-span-12 sm:col-span-6' : 'col-span-12 sm:col-span-8'}>
+                <label className="block text-sm font-medium text-zinc-300 mb-1">톤앤매너</label>
+                <input
+                  type="text"
+                  value={plan.tone}
+                  placeholder={
+                    project.format === 'shorts'
+                      ? '예: 빠르고 몰입감 있는 스토리텔링 (비워두면 주제에 맞게 자동 설정)'
+                      : '예: 차분하고 흥미로운 정보 전달 (비워두면 주제에 맞게 자동 설정)'
+                  }
+                  onChange={(e) =>
+                    updateProject((p) => ({ ...p, plan: { ...p.plan, tone: e.target.value } }))
+                  }
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950 border border-zinc-700 text-sm text-white focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+              <div className={includeNarration ? 'col-span-6 sm:col-span-3' : 'col-span-12 sm:col-span-4'}>
+                <label className="block text-sm font-medium text-zinc-300 mb-1">내레이션</label>
+                <div className="grid grid-cols-2 rounded-xl bg-zinc-950 border border-zinc-700 p-1 gap-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateProject((p) => ({
+                        ...p,
+                        plan: {
+                          ...p.plan,
+                          includeNarration: true,
+                          narrationLanguage: p.plan.narrationLanguage ?? 'ko',
+                        },
+                      }))
+                    }
+                    className={`py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                      includeNarration
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    포함
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateProject((p) => ({
+                        ...p,
+                        plan: { ...p.plan, includeNarration: false },
+                      }))
+                    }
+                    className={`py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                      !includeNarration
+                        ? 'bg-zinc-700 text-white'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    미포함
+                  </button>
+                </div>
+              </div>
+              {includeNarration && (
+                <div className="col-span-6 sm:col-span-3">
+                  <label className="block text-sm font-medium text-zinc-300 mb-1">
+                    내레이션 언어
+                  </label>
+                  <select
+                    value={narrationLanguage}
+                    onChange={(e) =>
+                      updateProject((p) => ({
+                        ...p,
+                        plan: {
+                          ...p.plan,
+                          narrationLanguage: e.target.value as NarrationLanguage,
+                        },
+                      }))
+                    }
+                    className="w-full px-3 py-2.5 rounded-xl bg-zinc-950 border border-zinc-700 text-sm text-white focus:outline-none focus:border-indigo-500 cursor-pointer"
+                  >
+                    {NARRATION_LANGUAGE_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
             </div>
           </div>
           <div className="col-span-12 md:col-span-2 flex flex-col">
@@ -2311,7 +2380,11 @@ export const PlannerView: React.FC = () => {
               <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
                 <div>
                   <div className="flex items-center justify-between gap-2 mb-1">
-                    <label className="block text-xs text-zinc-500">한국어 대사 / 내레이션</label>
+                    <label className="block text-xs text-zinc-500">
+                      {includeNarration
+                        ? `대사 / 내레이션 (${narrationLanguageMeta.label})`
+                        : '대사 / 내레이션 (미포함 설정)'}
+                    </label>
                     {(scene.ttsDurationSec || scene.narration.trim()) && (
                       <span
                         className={`text-xs font-mono ${
@@ -2542,6 +2615,99 @@ export const PlannerView: React.FC = () => {
       </div>
 
       {/* Enlarged Art Style Preview Lightbox */}
+      {resetConfirmOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setResetConfirmOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="reset-plan-modal-title"
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-zinc-900 border border-zinc-700/80 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-6 pt-5 pb-4 flex items-start justify-between gap-3 border-b border-zinc-800/90">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center shrink-0 mt-0.5">
+                  <RotateCcw className="w-5 h-5 text-rose-400" />
+                </div>
+                <div>
+                  <h3
+                    id="reset-plan-modal-title"
+                    className="text-base font-bold text-white"
+                  >
+                    기획 내용을 초기화할까요?
+                  </h3>
+                  <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
+                    입력한 설정은 그대로 두고, 생성된 기획 결과만 깔끔하게 비웁니다.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setResetConfirmOpen(false)}
+                aria-label="닫기"
+                className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer transition"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="px-6 py-4 space-y-3">
+              <div className="p-3.5 rounded-xl bg-emerald-500/8 border border-emerald-500/25 space-y-1.5">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-300">
+                  <Check className="w-3.5 h-3.5" />
+                  그대로 유지되는 항목
+                </div>
+                <p className="text-xs text-zinc-300 leading-relaxed">
+                  주제 · 화풍 · 영상 길이 · 장면 수 · 톤앤매너 · 내레이션 설정 · 추가 기획 요청
+                </p>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-rose-500/8 border border-rose-500/25 space-y-1.5">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-rose-300">
+                  <Trash2 className="w-3.5 h-3.5" />
+                  초기화되는 기획 내용
+                </div>
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  <span className="px-2 py-0.5 rounded-md bg-zinc-950/70 border border-rose-500/20 text-[11px] text-zinc-300">
+                    제목 · 후킹 · 요약
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md bg-zinc-950/70 border border-rose-500/20 text-[11px] text-zinc-300">
+                    에셋 시트{plan.characters.length > 0 ? ` (${plan.characters.length}개)` : ''}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md bg-zinc-950/70 border border-rose-500/20 text-[11px] text-zinc-300">
+                    씬 스토리보드{plan.scenes.length > 0 ? ` (${plan.scenes.length}개)` : ''}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md bg-zinc-950/70 border border-rose-500/20 text-[11px] text-zinc-300">
+                    썸네일 기획 · 유튜브 메타
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="px-6 py-4 bg-zinc-950/60 border-t border-zinc-800/90 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setResetConfirmOpen(false)}
+                className="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-sm font-medium text-zinc-200 cursor-pointer transition"
+              >
+                취소
+              </button>
+              <button
+                type="button"
+                onClick={confirmResetPlan}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-sm font-bold text-white flex items-center gap-1.5 shadow-lg shadow-rose-600/20 cursor-pointer transition"
+              >
+                <RotateCcw className="w-4 h-4" />
+                기획 초기화
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {zoomedStyle && (
         <div
           onClick={handleZoomedBackdropClick(() => setZoomedStyle(null))}

@@ -2,9 +2,11 @@ import { GoogleGenAI } from '@google/genai';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { v4 as uuidv4 } from 'uuid';
+import { NARRATION_LANGUAGE_OPTIONS } from '../../shared/presets';
 import { buildSubtitlesFromWords } from '../../shared/timelineUtils';
 import type {
   ContentPlan,
+  NarrationLanguage,
   SubtitlePresetId,
   SubtitleSegment,
   SubtitleWord,
@@ -19,6 +21,8 @@ export interface PlanGenerationInput {
   tone: string;
   artStyle: string;
   sceneCount?: number;
+  includeNarration?: boolean;
+  narrationLanguage?: NarrationLanguage;
   additionalPrompt?: string;
   videoProvider?: VideoGenerationProvider;
 }
@@ -231,9 +235,18 @@ export async function generateContentPlan(
     Math.min(videoGuide.maxSec, Math.round(params.targetDurationSec / suggestedScenes)),
   );
 
+  const includeNarration = params.includeNarration !== false;
+  const narrationLang: NarrationLanguage = params.narrationLanguage ?? 'ko';
+  const narrationLangMeta =
+    NARRATION_LANGUAGE_OPTIONS.find((opt) => opt.id === narrationLang) ??
+    NARRATION_LANGUAGE_OPTIONS[0];
+
   const systemInstruction = [
     'You are an expert Korean YouTube Producer and AI Film Director specializing in Google Flow (Imagen + Veo).',
-    'Write all Korean user-facing copy (titles, hook, summary, character descriptions, narration, YouTube metadata, thumbnail text) in engaging, natural Korean.',
+    'Write all Korean user-facing copy (titles, hook, summary, character descriptions, YouTube metadata, thumbnail text) in engaging, natural Korean.',
+    includeNarration
+      ? `Write every scene's narration strictly in ${narrationLangMeta.promptName} with natural spoken pacing matching durationSec.`
+      : 'This is a non-verbal, visual-only video with NO spoken narration. Leave every scene narration field as an empty string "" and convey the story purely through visuals, motion, and BGM mood.',
     'Write all visualPrompt, imagePrompt, videoPrompt, and thumbnailPlan.visualPrompt in detailed, production-ready English optimized for Google Flow.',
     'Also write visualPromptKo, imagePromptKo, videoPromptKo, and thumbnailPlan.visualPromptKo in natural Korean that corresponds 1:1 with visualPrompt, imagePrompt, videoPrompt, and thumbnailPlan.visualPrompt so users can read and edit them in Korean.',
     'For all human characters, default nationality MUST be Korean (South Korean) unless the topic or additional user instructions explicitly specify another nationality, animal, or non-human fictional character. Automatically choose an appropriate gender and age group matching the story and situation (or strictly follow the user additional prompt if specified), and explicitly state Korean nationality, gender, and age in both English prompts (e.g., "a Korean woman in her late 20s", "a Korean man in his 40s") and Korean prompts.',
@@ -258,6 +271,7 @@ ${additionalPromptText ? `추가 기획 요청 사항 (최우선 반영): ${addi
 사용할 영상 생성 도구: ${videoGuide.label} — ${videoGuide.note}
 톤앤매너: ${hasCustomTone ? params.tone.trim() : '자동 설정 (주제에 가장 잘 어울리는 톤앤매너를 직접 정해 tone 필드에 한국어로 작성하고 전체 대본·연출에 일관되게 반영하세요)'}
 화풍/비주얼 스타일: ${params.artStyle}
+내레이션 설정: ${includeNarration ? `내레이션 포함 — 반드시 ${narrationLangMeta.promptName}로 작성` : '내레이션 미포함 (모든 장면의 narration은 반드시 빈 문자열 ""로 비우고 시각 연출·BGM 중심으로 구성)'}
 
 요구사항:
 1. characters: 최소 1~3명의 핵심 캐릭터.
@@ -273,12 +287,20 @@ ${additionalPromptText ? `추가 기획 요청 사항 (최우선 반영): ${addi
    - visualPrompt: 배경 없이 순수 흰색/무배경 위에 소품 단독으로 정면·측면·반측면·디테일 등 다양한 각도를 담은 소품 디자인 시트 영문 프롬프트(aspect ratio ${isShorts ? '9:16' : '16:9'}, "${params.artStyle}" 화풍, 형태·재질·색상 명시, isolated prop turnaround sheet from multiple angles, plain solid white background, no background, no scenery, no people).
    - visualPromptKo: 위 visualPrompt와 1:1 대응하는 자연스러운 한국어 소품 시트 프롬프트.
 2. scenes: ${hasExplicitSceneCount ? `정확히 ${suggestedScenes}개` : `${suggestedScenes}개`} 장면. 각 장면의 characterKeys에는 등장 캐릭터 key를, locationKeys에는 해당 배경 공간 key를, propKeys에는 등장 소품 key를 넣으세요.
-   - narration: 한국어 내레이션/대사.
+   - narration: ${
+     includeNarration
+       ? `${narrationLangMeta.promptName} 내레이션/대사.`
+       : '빈 문자열 "" (내레이션 없는 영상이므로 대사를 넣지 마세요).'
+   }
    - imagePrompt: 해당 장면 키프레임 이미지 생성용 영문 프롬프트(인물 등장 시 한국인 국적·성별·연령대 일관 반영).
    - imagePromptKo: 위 imagePrompt와 동일한 내용을 자연스러운 한국어로 작성한 장면 키프레임 한글 프롬프트.
    - videoPrompt: Google Flow Frames-to-Video용 카메라 모션/행동 영문 프롬프트.
    - videoPromptKo: 위 videoPrompt와 동일한 내용을 자연스러운 한국어로 작성한 영상 모션 한글 프롬프트.
-   - 중요(음성·영상 길이 일치): 각 장면의 narration은 해당 장면의 durationSec 안에 ~0.3초 여유를 두고 자연스럽게 읽히는 분량으로 작성하세요 (한국어 공백 제외 초당 약 3.1~3.8자 기준: durationSec × 3.1 ~ durationSec × 3.8자, 예: 5초 장면이면 공백 제외 16~19자 내외의 간결한 한 문장). narration의 TTS 재생 시간이 durationSec를 넘지 않도록 조절하세요.
+   ${
+     includeNarration
+       ? `- 중요(음성·영상 길이 일치): 각 장면의 narration은 해당 장면의 durationSec 안에 ~0.3초 여유를 두고 자연스럽게 읽히는 분량으로 ${narrationLangMeta.promptName}로 작성하세요 (TTS 재생 시간이 durationSec를 넘지 않도록 간결하게 조절).`
+       : '- 중요: 내레이션 없이 시각적 전개와 카메라 움직임, BGM 분위기(bgmMood)만으로 스토리가 전달되도록 연출하세요.'
+   }
 3. thumbnailPlan: 클릭률 높은 한국어 썸네일 메인 카피(copyText, 12자 이내), 서브 카피(subText), 썸네일 배경 이미지 영문 프롬프트(visualPrompt, 인물 등장 시 한국인·성별·연령대 반영).
 4. youtubeMeta: 유튜브 업로드용 제목, 설명(해시태그 포함), 태그 배열(5~10개), 카테고리 ID(예: "24", "27", "28", "1").
 `;
@@ -422,6 +444,9 @@ export function parsePlanJsonFromText(rawText: string, params: PlanGenerationInp
       ? Math.max(3, Math.min(15, Math.round(params.targetDurationSec / params.sceneCount)))
       : 5;
 
+  const includeNarration = params.includeNarration !== false;
+  const narrationLanguage: NarrationLanguage = params.narrationLanguage ?? 'ko';
+
   const scenes = (parsed.scenes || []).map((s, idx) => {
     const linkedKeys = [
       ...(s.characterKeys || []),
@@ -439,7 +464,7 @@ export function parsePlanJsonFromText(rawText: string, params: PlanGenerationInp
       id: uuidv4(),
       index: idx + 1,
       title: s.title || `장면 ${idx + 1}`,
-      narration: s.narration || '',
+      narration: includeNarration ? s.narration || '' : '',
       cameraMovement: s.cameraMovement || 'Gentle slow zoom in',
       durationSec: Math.max(3, Math.min(15, Math.round(s.durationSec || fallbackSceneSec))),
       characterIds,
@@ -462,6 +487,8 @@ export function parsePlanJsonFromText(rawText: string, params: PlanGenerationInp
     ...(params.sceneCount !== undefined ? { targetSceneCount: params.sceneCount } : {}),
     tone: params.tone?.trim() || parsed.tone?.trim() || '',
     artStyle: params.artStyle,
+    includeNarration,
+    narrationLanguage,
     ...(params.additionalPrompt !== undefined ? { additionalPrompt: params.additionalPrompt } : {}),
     titleCandidates:
       parsed.titleCandidates && parsed.titleCandidates.length > 0

@@ -536,4 +536,68 @@ if (!list.length) {
       'Cozy wooden cafe interior',
     );
   });
+
+  it('respects includeNarration toggle and narrationLanguage selection in plan parsing and web AI prompt', () => {
+    const rawJson = JSON.stringify({
+      selectedTitle: '내레이션 옵션 테스트',
+      scenes: [
+        {
+          title: '장면 1',
+          narration: 'Hello, welcome to Seoul.',
+          durationSec: 5,
+          characterKeys: [],
+        },
+      ],
+    });
+
+    const parsedNoNarration = parsePlanJsonFromText(rawJson, {
+      topic: '서울 산책',
+      format: 'shorts',
+      targetDurationSec: 20,
+      tone: '차분하게',
+      artStyle: 'cinematic',
+      includeNarration: false,
+      narrationLanguage: 'en',
+    });
+    expect(parsedNoNarration.includeNarration).toBe(false);
+    expect(parsedNoNarration.narrationLanguage).toBe('en');
+    expect(parsedNoNarration.scenes[0].narration).toBe('');
+
+    const parsedJa = parsePlanJsonFromText(rawJson, {
+      topic: '서울 산책',
+      format: 'shorts',
+      targetDurationSec: 20,
+      tone: '차분하게',
+      artStyle: 'cinematic',
+      includeNarration: true,
+      narrationLanguage: 'ja',
+    });
+    expect(parsedJa.includeNarration).toBe(true);
+    expect(parsedJa.narrationLanguage).toBe('ja');
+    expect(parsedJa.scenes[0].narration).toBe('Hello, welcome to Seoul.');
+
+    const promptOff = buildWebAiPlanPrompt({
+      topic: '서울 산책',
+      format: 'shorts',
+      targetDurationSec: 20,
+      tone: '차분하게',
+      artStyle: 'cinematic',
+      includeNarration: false,
+      narrationLanguage: 'ko',
+    });
+    expect(promptOff).toContain('내레이션 설정: 내레이션 미포함');
+    expect(promptOff).toContain('빈 문자열 ""');
+
+    const promptZh = buildWebAiPlanPrompt({
+      topic: '서울 산책',
+      format: 'shorts',
+      targetDurationSec: 20,
+      tone: '차분하게',
+      artStyle: 'cinematic',
+      includeNarration: true,
+      narrationLanguage: 'zh',
+    });
+    expect(promptZh).toContain('내레이션 설정: 내레이션 포함 — 각 장면의 narration은 반드시 중국어 (Chinese)로 작성');
+    expect(promptZh).toContain('중국어 (Chinese)');
+  });
 });

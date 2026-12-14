@@ -3,6 +3,7 @@ import type {
   FlowSelectorConfig,
   FlowVideoModel,
   FlowVideoResolution,
+  NarrationLanguage,
   SubtitlePresetId,
   ThumbnailScaleProgression,
   TransitionType,
@@ -251,6 +252,38 @@ export const GEMINI_TTS_VOICES: Array<{
   { id: 'Fenrir', label: 'Fenrir (강렬하고 역동적인 톤)', styleHint: 'dramatic and dynamic delivery' },
   { id: 'Zephyr', label: 'Zephyr (부드럽고 편안한 톤)', styleHint: 'warm and calm conversational tone' },
   { id: 'Achernar', label: 'Achernar (명쾌한 해설자 톤)', styleHint: 'crisp and articulate presenter tone' },
+];
+
+export const NARRATION_LANGUAGE_OPTIONS: Array<{
+  id: NarrationLanguage;
+  label: string;
+  promptName: string;
+  ttsStyleHint: string;
+}> = [
+  {
+    id: 'ko',
+    label: '한글',
+    promptName: '한국어 (Korean)',
+    ttsStyleHint: 'clear, natural and engaging Korean narration',
+  },
+  {
+    id: 'en',
+    label: '영어',
+    promptName: '영어 (English)',
+    ttsStyleHint: 'clear, natural and engaging English narration',
+  },
+  {
+    id: 'ja',
+    label: '일본어',
+    promptName: '일본어 (Japanese)',
+    ttsStyleHint: 'clear, natural and engaging Japanese narration',
+  },
+  {
+    id: 'zh',
+    label: '중국어',
+    promptName: '중국어 (Chinese)',
+    ttsStyleHint: 'clear, natural and engaging Mandarin Chinese narration',
+  },
 ];
 
 export const YOUTUBE_CATEGORIES: Array<{ id: string; label: string }> = [

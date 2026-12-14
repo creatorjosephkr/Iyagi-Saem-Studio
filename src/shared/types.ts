@@ -1,5 +1,7 @@
 export type VideoFormat = 'shorts' | 'longform';
 
+export type NarrationLanguage = 'ko' | 'en' | 'ja' | 'zh';
+
 export type WorkflowStep = 'planner' | 'generator' | 'editor' | 'thumbnail' | 'upload';
 
 export type ThemeMode = 'dark' | 'light';
@@ -103,6 +105,8 @@ export interface ContentPlan {
   targetSceneCount?: number;
   tone: string;
   artStyle: string;
+  includeNarration?: boolean;
+  narrationLanguage?: NarrationLanguage;
   additionalPrompt?: string;
   titleCandidates: string[];
   selectedTitle: string;

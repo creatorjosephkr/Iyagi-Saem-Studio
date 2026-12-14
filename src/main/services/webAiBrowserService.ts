@@ -2,7 +2,7 @@ import { clipboard } from 'electron';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { WEB_AI_PROVIDERS } from '../../shared/presets';
+import { NARRATION_LANGUAGE_OPTIONS, WEB_AI_PROVIDERS } from '../../shared/presets';
 import {
   applyArtStyleToImagePrompt,
   applyConsistencyAssetSheetPrompt,
@@ -191,6 +191,10 @@ export function buildWebAiPlanPrompt(input: PlanGenerationInput): string {
 
   const hasCustomTone = Boolean(input.tone?.trim());
   const additionalPromptText = input.additionalPrompt?.trim();
+  const includeNarration = input.includeNarration !== false;
+  const narrationLangMeta =
+    NARRATION_LANGUAGE_OPTIONS.find((opt) => opt.id === (input.narrationLanguage ?? 'ko')) ??
+    NARRATION_LANGUAGE_OPTIONS[0];
 
   return [
     `유튜브 ${isShorts ? '쇼츠(세로 9:16)' : '롱폼(가로 16:9)'} 짧은 영상 대본과 장면 아이디어를 짜주세요.`,
@@ -210,6 +214,11 @@ export function buildWebAiPlanPrompt(input: PlanGenerationInput): string {
         : '자동 설정 (주제에 가장 잘 어울리는 톤앤매너를 정해 JSON의 tone 필드에 한국어로 작성하고 전체 대본에 반영)'
     }`,
     `- 그림 스타일(화풍): ${input.artStyle}`,
+    `- 내레이션 설정: ${
+      includeNarration
+        ? `내레이션 포함 — 각 장면의 narration은 반드시 ${narrationLangMeta.promptName}로 작성`
+        : '내레이션 미포함 — 모든 장면의 narration은 반드시 빈 문자열 ""로 비우고 시각 연출과 BGM 중심으로 구성'
+    }`,
     '- 등장인물 국적/성별/연령대 규칙: 인간 등장인물의 국적은 기본적으로 한국인(Korean)으로 설정하세요(주제나 추가 요청에서 외국인·동물·가상 캐릭터를 명시한 경우 제외). 성별과 연령대는 주제와 상황에 가장 어울리도록 자동 설정하되, 추가 기획 요청 사항에 지정된 경우 최우선 반영하세요. 모든 영문 프롬프트(visualPrompt, imagePrompt, videoPrompt, thumbnailPlan.visualPrompt)에도 한국인(Korean)과 성별·연령대를 일관되게 명시하세요.',
     '',
     '아래 항목이 들어간 하나의 JSON 코드 블록(```json ... ```)으로 정리해 주세요:',
@@ -223,8 +232,12 @@ export function buildWebAiPlanPrompt(input: PlanGenerationInput): string {
     '- props: 이야기에 반복 등장하거나 중요한 핵심 소품 1~3개 (없으면 빈 배열) [{ "key": "prop1", "name": "소품 이름", "description": "한국어 설명", "visualPrompt": "English isolated prop turnaround design sheet prompt showing the object only from multiple angles (front/side/three-quarter/detail views) on plain solid white background, no background, no scenery, no people, matching art style", "visualPromptKo": "위 visualPrompt와 1:1 대응하는 자연스러운 한국어 소품 시트 프롬프트 (배경 없이 다양한 각도 포함)" }]',
     `- scenes: ${
       hasExplicitSceneCount ? `정확히 ${suggestedScenes}개 장면 ` : ''
-    }[{ "title": "장면 제목", "narration": "한국어 내레이션", "cameraMovement": "Gentle zoom in", "durationSec": ${avgSceneSec}, "characterKeys": ["char1"], "locationKeys": ["loc1"], "propKeys": ["prop1"], "imagePrompt": "English scene image prompt with art style", "imagePromptKo": "위 imagePrompt와 1:1 대응하는 한국어 장면 프롬프트", "videoPrompt": "English video motion prompt", "videoPromptKo": "위 videoPrompt와 1:1 대응하는 한국어 영상 모션 프롬프트", "bgmMood": "Warm acoustic" }]`,
-    `  * 중요(음성·영상 길이 일치): 각 장면의 narration은 해당 장면 durationSec 안에 ~0.3초 여유를 두고 TTS가 끝나도록 한국어 공백 제외 초당 약 3.1~3.8자(${Math.max(6, Math.round(avgSceneSec * 3.1))}~${Math.max(10, Math.round(avgSceneSec * 3.8))}자 내외, 간결한 1문장)로 맞춰 작성해 주세요.`,
+    }[{ "title": "장면 제목", "narration": "${
+      includeNarration ? `${narrationLangMeta.promptName} 내레이션` : ''
+    }", "cameraMovement": "Gentle zoom in", "durationSec": ${avgSceneSec}, "characterKeys": ["char1"], "locationKeys": ["loc1"], "propKeys": ["prop1"], "imagePrompt": "English scene image prompt with art style", "imagePromptKo": "위 imagePrompt와 1:1 대응하는 한국어 장면 프롬프트", "videoPrompt": "English video motion prompt", "videoPromptKo": "위 videoPrompt와 1:1 대응하는 한국어 영상 모션 프롬프트", "bgmMood": "Warm acoustic" }]`,
+    includeNarration
+      ? `  * 중요(음성·영상 길이 일치): 각 장면의 narration은 해당 장면 durationSec 안에 ~0.3초 여유를 두고 TTS가 끝나도록 ${narrationLangMeta.promptName}로 간결한 1문장으로 맞춰 작성해 주세요.`
+      : '  * 중요: 내레이션 미포함 영상이므로 모든 장면의 narration 필드는 반드시 빈 문자열 ""로 작성해 주세요.',
     '- thumbnailPlan: { "copyText": "썸네일 큰 글씨", "subText": "보조 글씨", "visualPrompt": "English thumbnail prompt", "visualPromptKo": "위 visualPrompt와 1:1 대응하는 자연스러운 한국어 썸네일 생성 프롬프트" }',
     '- youtubeMeta: { "title": "유튜브 제목", "description": "설명글", "tags": ["쇼츠", "이야기"], "categoryId": "24" }',
   ].join('\n');
