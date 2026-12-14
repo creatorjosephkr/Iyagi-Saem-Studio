@@ -854,8 +854,11 @@ export const PreviewPlayer: React.FC = () => {
       aiActive
         ? `${aiCfg.text}:${aiCfg.xPercent}:${aiCfg.yPercent}:${aiCfg.fontSize}:${aiCfg.fontFamily ?? ''}:${aiCfg.color}:${aiCfg.bgColor}:${aiCfg.bold !== false ? 1 : 0}:${aiCfg.animation ?? ''}:${aiCfg.animationDurationSec ?? ''}:${aiCfg.startSec}:${aiCfg.durationSec}`
         : '',
-      activeSubs.map((s) => `${s.id}:${s.text}:${s.presetId}`).join(','),
-      activeTexts.map((t) => `${t.id}:${t.text}:${t.xPercent}:${t.yPercent}`).join(','),
+      project.timeline.defaultSubtitleFontFamily ?? '',
+      activeSubs
+        .map((s) => `${s.id}:${s.text}:${s.presetId}:${JSON.stringify(s.styleOverride ?? null)}`)
+        .join(','),
+      activeTexts.map((t) => JSON.stringify(t)).join(','),
     ].join('|');
 
     const staticOverlayKey = hasTimeVaryingOverlay
