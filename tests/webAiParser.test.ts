@@ -11,6 +11,15 @@ import {
   translatePromptToEnglish,
 } from '../src/main/services/geminiService';
 import {
+  applyArtStyleChangeToPlan,
+  applyArtStyleToImagePrompt,
+  applyConsistencyAssetSheetPrompt,
+  applyRevisionToImagePrompt,
+  getConsistencyAssetCategory,
+  getConsistencyAssetLabel,
+  replaceArtStyleInPrompt,
+} from '../src/shared/projectUtils';
+import {
   buildWebAiPlanPrompt,
   classifyBrowserError,
   isWebAiErrorResponse,
@@ -346,5 +355,185 @@ if (!list.length) {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('parses locations and props assets alongside characters and links locationKeys/propKeys to scenes', () => {
+    const rawJson = JSON.stringify({
+      selectedTitle: '마법 카페의 비밀',
+      characters: [
+        {
+          key: 'char1',
+          name: '지우',
+          description: '20대 한국인 바리스타',
+          visualPrompt: '3D Pixar style, Korean woman in her 20s wearing apron',
+          visualPromptKo: '앞치마를 입은 20대 한국인 여성',
+        },
+      ],
+      locations: [
+        {
+          key: 'loc1',
+          name: '골목 끝 빈티지 카페',
+          description: '따뜻한 조명의 목재 인테리어 카페',
+          visualPrompt: '3D Pixar style, cozy wooden vintage cafe interior, empty without people',
+          visualPromptKo: '사람 없는 따뜻한 목재 빈티지 카페 내부',
+        },
+      ],
+      props: [
+        {
+          key: 'prop1',
+          name: '빛나는 황금 주전자',
+          description: '신비로운 빛을 내는 드립 포트',
+          visualPrompt: '3D Pixar style, glowing golden pour-over kettle on neutral background',
+          visualPromptKo: '중립 배경 위 빛나는 황금 드립 주전자',
+        },
+      ],
+      scenes: [
+        {
+          title: '카페 오픈',
+          narration: '지우가 신비로운 주전자로 커피를 내립니다.',
+          durationSec: 6,
+          characterKeys: ['char1'],
+          locationKeys: ['loc1'],
+          propKeys: ['prop1'],
+          imagePrompt: '3D Pixar style, Korean woman pouring coffee with golden kettle in cozy cafe',
+          imagePromptKo: '아늑한 카페에서 황금 주전자로 커피를 내리는 한국인 여성',
+          videoPrompt: 'Slow push-in as steam rises',
+          videoPromptKo: '김이 피어오르며 천천히 줌인',
+        },
+      ],
+    });
+
+    const parsed = parsePlanJsonFromText(rawJson, {
+      topic: '마법 카페',
+      format: 'shorts',
+      targetDurationSec: 30,
+      tone: '따뜻하게',
+      artStyle: '3D Pixar style',
+    });
+
+    expect(parsed.characters).toHaveLength(3);
+    expect(parsed.characters.map((a) => getConsistencyAssetCategory(a))).toEqual([
+      'character',
+      'location',
+      'prop',
+    ]);
+    expect(parsed.characters.map((a) => getConsistencyAssetLabel(getConsistencyAssetCategory(a)))).toEqual([
+      '캐릭터',
+      '공간',
+      '소품',
+    ]);
+    expect(parsed.scenes[0].characterIds).toEqual(parsed.characters.map((a) => a.id));
+
+    const promptText = buildWebAiPlanPrompt({
+      topic: '마법 카페',
+      format: 'shorts',
+      targetDurationSec: 30,
+      tone: '따뜻하게',
+      artStyle: '3D Pixar style',
+    });
+    expect(promptText).toContain('locations');
+    expect(promptText).toContain('props');
+    expect(promptText).toContain('locationKeys');
+    expect(promptText).toContain('propKeys');
+  });
+
+  it('propagates art style changes across existing plan prompts and enforces art style + revision at generation time', () => {
+    const plan = parsePlanJsonFromText(
+      JSON.stringify({
+        selectedTitle: '화풍 변경 테스트',
+        characters: [
+          {
+            key: 'c1',
+            name: '민수',
+            description: '직장인',
+            visualPrompt: '3D Pixar-style stylized animation, Korean man in his 30s',
+          },
+        ],
+        scenes: [
+          {
+            title: '출근',
+            narration: '아침 출근길',
+            durationSec: 5,
+            characterKeys: ['c1'],
+            imagePrompt: 'Korean man walking on Seoul street in morning light',
+          },
+        ],
+        thumbnailPlan: {
+          copyText: '출근 브이로그',
+          subText: '',
+          visualPrompt: '3D Pixar-style stylized animation, energetic morning Seoul',
+        },
+      }),
+      {
+        topic: '출근',
+        format: 'shorts',
+        targetDurationSec: 20,
+        tone: '밝게',
+        artStyle: '3D Pixar-style stylized animation',
+      },
+    );
+
+    const updated = applyArtStyleChangeToPlan(
+      plan,
+      'Hand-painted Studio Ghibli-inspired anime',
+      ['3D Pixar-style stylized animation'],
+    );
+    expect(updated.artStyle).toBe('Hand-painted Studio Ghibli-inspired anime');
+    expect(updated.characters[0].visualPrompt).toContain('Hand-painted Studio Ghibli-inspired anime');
+    expect(updated.characters[0].visualPrompt).not.toContain('3D Pixar-style stylized animation');
+    expect(updated.scenes[0].imagePrompt).toContain('Art style: Hand-painted Studio Ghibli-inspired anime.');
+    expect(updated.thumbnailPlan.visualPrompt).toContain('Hand-painted Studio Ghibli-inspired anime');
+
+    // Changing style a second time replaces the previously prepended Art style prefix cleanly
+    const updatedAgain = applyArtStyleChangeToPlan(
+      updated,
+      'Photorealistic 4K film still',
+      ['3D Pixar-style stylized animation', 'Hand-painted Studio Ghibli-inspired anime'],
+    );
+    expect(updatedAgain.scenes[0].imagePrompt).toBe(
+      'Art style: Photorealistic 4K film still. Korean man walking on Seoul street in morning light',
+    );
+    expect(
+      replaceArtStyleInPrompt(
+        'Art style: Old style. A cat on a roof',
+        'Old style',
+        'New watercolor style',
+      ),
+    ).toBe('Art style: New watercolor style. A cat on a roof');
+
+    // Generation-time safety net
+    expect(
+      applyArtStyleToImagePrompt('A cat on a roof', 'Photorealistic 4K film still'),
+    ).toBe('Art style: Photorealistic 4K film still. A cat on a roof');
+    expect(
+      applyArtStyleToImagePrompt(
+        'Photorealistic 4K film still, a cat on a roof',
+        'Photorealistic 4K film still',
+      ),
+    ).toBe('Photorealistic 4K film still, a cat on a roof');
+
+    // Revision prompt helper
+    expect(
+      applyRevisionToImagePrompt('A cat on a roof', 'change sky to sunset', true),
+    ).toContain('Based on the attached current reference image');
+    expect(
+      applyRevisionToImagePrompt('A cat on a roof', 'change sky to sunset', false),
+    ).toContain('Important revision to apply: change sky to sunset.');
+
+    // Character & prop backgroundless multi-angle/expression/pose sheet enforcement
+    const charSheet = applyConsistencyAssetSheetPrompt('A Korean woman in her 20s', 'character');
+    expect(charSheet).toContain('multiple angles');
+    expect(charSheet).toContain('varied facial expressions and poses');
+    expect(charSheet).toContain('no background');
+
+    const propSheet = applyConsistencyAssetSheetPrompt('Golden lantern', 'prop');
+    expect(propSheet).toContain('multiple angles');
+    expect(propSheet).toContain('no background');
+    expect(propSheet).toContain('no people');
+
+    // Locations keep their environment prompt unchanged
+    expect(applyConsistencyAssetSheetPrompt('Cozy wooden cafe interior', 'location')).toBe(
+      'Cozy wooden cafe interior',
+    );
   });
 });

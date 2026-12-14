@@ -1,4 +1,10 @@
-import type { ProjectData, VideoFormat } from './types';
+import type {
+  CharacterSheet,
+  ConsistencyAssetCategory,
+  ContentPlan,
+  ProjectData,
+  VideoFormat,
+} from './types';
 
 export const DEFAULT_SEC_PER_SCENE: Record<VideoFormat, number> = {
   shorts: 6,
@@ -300,4 +306,189 @@ export function buildAssetFilename(params: {
     case 'thumbnail':
       return ['thumb', slug, String(ts)].filter(Boolean).join('_') + `${modelSuffix}.${params.ext}`;
   }
+}
+
+export function getConsistencyAssetCategory(
+  item?: Pick<CharacterSheet, 'category'> | null,
+): ConsistencyAssetCategory {
+  if (item?.category === 'location' || item?.category === 'prop') {
+    return item.category;
+  }
+  return 'character';
+}
+
+export function getConsistencyAssetLabel(category?: ConsistencyAssetCategory): string {
+  switch (category) {
+    case 'location':
+      return '공간';
+    case 'prop':
+      return '소품';
+    case 'character':
+    default:
+      return '캐릭터';
+  }
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Replace an old art style inside a single visual/image prompt with `nextArtStyle`.
+ * Handles verbatim matches of `prevArtStyle`, known preset prompts, or previously
+ * injected `Art style: ...` prefixes; falls back to prepending `Art style: <next>.`.
+ */
+export function replaceArtStyleInPrompt(
+  prompt: string,
+  prevArtStyle: string,
+  nextArtStyle: string,
+  knownPresetPrompts: string[] = [],
+): string {
+  const trimmedPrompt = prompt.trim();
+  const next = nextArtStyle.trim();
+  if (!trimmedPrompt || !next) return prompt;
+
+  const prev = prevArtStyle.trim();
+  if (prev && prev.toLowerCase() === next.toLowerCase()) {
+    return prompt;
+  }
+
+  // 1) If prompt already has a standardized `Art style: ... .` prefix, replace it directly.
+  const prefixMatch = /^Art style:\s*[^\n.]+\.?\s*/i.exec(trimmedPrompt);
+  if (prefixMatch) {
+    const rest = trimmedPrompt.slice(prefixMatch[0].length).trim();
+    return rest ? `Art style: ${next}. ${rest}` : `Art style: ${next}.`;
+  }
+
+  // 2) Try exact (case-insensitive) replacement of prevArtStyle or any known preset prompt.
+  const candidates = Array.from(
+    new Set(
+      [prev, ...knownPresetPrompts]
+        .map((s) => s.trim())
+        .filter((s) => s.length >= 6 && s.toLowerCase() !== next.toLowerCase()),
+    ),
+  ).sort((a, b) => b.length - a.length);
+
+  for (const candidate of candidates) {
+    const re = new RegExp(escapeRegExp(candidate), 'gi');
+    if (re.test(trimmedPrompt)) {
+      return trimmedPrompt.replace(re, next);
+    }
+  }
+
+  // 3) If nextArtStyle is already present, leave as is.
+  if (trimmedPrompt.toLowerCase().includes(next.toLowerCase())) {
+    return trimmedPrompt;
+  }
+
+  // 4) Otherwise prepend an explicit Art style directive so the new style overrides the old one.
+  return `Art style: ${next}. ${trimmedPrompt}`;
+}
+
+/**
+ * Propagate an art style change across an existing ContentPlan (assets, scenes, thumbnail).
+ */
+export function applyArtStyleChangeToPlan(
+  plan: ContentPlan,
+  nextArtStyle: string,
+  knownPresetPrompts: string[] = [],
+  prevArtStyleOverride?: string,
+): ContentPlan {
+  const prevStyle = prevArtStyleOverride ?? plan.artStyle;
+  const trimmedNext = nextArtStyle.trim();
+  if (!trimmedNext) {
+    return { ...plan, artStyle: nextArtStyle };
+  }
+
+  return {
+    ...plan,
+    artStyle: nextArtStyle,
+    characters: plan.characters.map((c) => ({
+      ...c,
+      visualPrompt: replaceArtStyleInPrompt(
+        c.visualPrompt,
+        prevStyle,
+        trimmedNext,
+        knownPresetPrompts,
+      ),
+    })),
+    scenes: plan.scenes.map((sc) => ({
+      ...sc,
+      imagePrompt: replaceArtStyleInPrompt(
+        sc.imagePrompt,
+        prevStyle,
+        trimmedNext,
+        knownPresetPrompts,
+      ),
+    })),
+    thumbnailPlan: {
+      ...plan.thumbnailPlan,
+      visualPrompt: replaceArtStyleInPrompt(
+        plan.thumbnailPlan.visualPrompt,
+        prevStyle,
+        trimmedNext,
+        knownPresetPrompts,
+      ),
+    },
+  };
+}
+
+/**
+ * Ensure the active project artStyle is present in an image prompt at generation time.
+ */
+export function applyArtStyleToImagePrompt(prompt: string, artStyle?: string): string {
+  const base = prompt.trim();
+  const style = (artStyle || '').trim();
+  if (!style) return base;
+  if (!base) return `Art style: ${style}.`;
+  if (base.toLowerCase().includes(style.toLowerCase())) {
+    return base;
+  }
+  return `Art style: ${style}. ${base}`;
+}
+
+/**
+ * Ensure character and prop consistency asset prompts enforce a backgroundless
+ * multi-angle / expression / pose reference sheet layout at generation time.
+ */
+export function applyConsistencyAssetSheetPrompt(
+  prompt: string,
+  category: ConsistencyAssetCategory,
+): string {
+  const base = prompt.trim();
+  if (!base) return base;
+  if (category === 'character') {
+    const hasSheetCue =
+      /no background|plain white background|solid white background|transparent background/i.test(
+        base,
+      ) && /multiple angles|turnaround|expressions|poses/i.test(base);
+    if (hasSheetCue) return base;
+    return `${base}. Character turnaround reference sheet showing only the single character from multiple angles (front, side, three-quarter, back views) with varied facial expressions and poses, isolated on a completely plain solid white background, no background, no scenery, no environment.`;
+  }
+  if (category === 'prop') {
+    const hasSheetCue =
+      /no background|plain white background|solid white background|transparent background/i.test(
+        base,
+      ) && /multiple angles|turnaround|views/i.test(base);
+    if (hasSheetCue) return base;
+    return `${base}. Isolated prop design reference sheet showing only the object from multiple angles (front, side, three-quarter, top and close-up detail views), completely plain solid white background, no background, no scenery, no people, no hands.`;
+  }
+  return base;
+}
+
+/**
+ * Combine an image prompt with a user's regeneration revision instruction.
+ */
+export function applyRevisionToImagePrompt(
+  basePrompt: string,
+  revisionInstruction?: string,
+  hasCurrentImageRef = false,
+): string {
+  const base = basePrompt.trim();
+  const rev = (revisionInstruction || '').trim();
+  if (!rev) return base;
+  if (hasCurrentImageRef) {
+    return `Based on the attached current reference image, strictly apply the following revision while preserving overall composition, identity, and art style: ${rev}. Base description: ${base}`;
+  }
+  return `${base}. Important revision to apply: ${rev}.`;
 }

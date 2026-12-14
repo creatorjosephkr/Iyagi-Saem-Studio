@@ -1,6 +1,11 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { buildAssetFilename } from '../../shared/projectUtils';
+import {
+  applyArtStyleToImagePrompt,
+  applyConsistencyAssetSheetPrompt,
+  buildAssetFilename,
+  getConsistencyAssetCategory,
+} from '../../shared/projectUtils';
 import type {
   FlowJobEvent,
   FlowSelectorConfig,
@@ -483,7 +488,10 @@ emitResult({
           stage: 'characters',
           itemId: char.id,
           mode: 'image',
-          prompt: `${char.visualPrompt}. Aspect ratio ${project.format === 'shorts' ? '9:16' : '16:9'}.`,
+          prompt: `${applyArtStyleToImagePrompt(
+            applyConsistencyAssetSheetPrompt(char.visualPrompt, getConsistencyAssetCategory(char)),
+            project.plan.artStyle,
+          )}. Aspect ratio ${project.format === 'shorts' ? '9:16' : '16:9'}.`,
           referenceFiles: [],
           outputPath: outPath,
           selectors,
@@ -539,7 +547,7 @@ emitResult({
           stage: 'scenes',
           itemId: scene.id,
           mode: 'image',
-          prompt: `${scene.imagePrompt}. Aspect ratio ${project.format === 'shorts' ? '9:16' : '16:9'}.`,
+          prompt: `${applyArtStyleToImagePrompt(scene.imagePrompt, project.plan.artStyle)}. Aspect ratio ${project.format === 'shorts' ? '9:16' : '16:9'}.`,
           referenceFiles: refPaths,
           outputPath: outPath,
           selectors,

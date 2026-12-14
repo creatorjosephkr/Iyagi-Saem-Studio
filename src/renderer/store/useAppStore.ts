@@ -1,6 +1,10 @@
 import { v4 as uuidv4 } from 'uuid';
 import { create } from 'zustand';
-import { applyProjectRename } from '../../shared/projectUtils';
+import {
+  applyProjectRename,
+  getConsistencyAssetCategory,
+  getConsistencyAssetLabel,
+} from '../../shared/projectUtils';
 import {
   computeAlignedSceneTtsStarts,
   computeClipWindows,
@@ -2602,8 +2606,9 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     for (const ch of project.plan.characters) {
       if (ch.assetPath) {
+        const assetLabel = getConsistencyAssetLabel(getConsistencyAssetCategory(ch));
         activeLinkedSpecs.set(`char:${ch.id}`, {
-          name: `캐릭터: ${ch.name || '무제'}`,
+          name: `${assetLabel}: ${ch.name || '무제'}`,
           origin: 'ai',
           kind: 'image',
           filePath: ch.assetPath,

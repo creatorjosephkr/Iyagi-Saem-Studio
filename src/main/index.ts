@@ -1495,6 +1495,8 @@ function registerIpcHandlers(): void {
         imageProvider?: ImageGenerationProvider;
         videoProvider?: VideoGenerationProvider;
         resumeFromUser?: boolean;
+        revisionPrompt?: string;
+        useCurrentImageAsRef?: boolean;
       },
     ) => {
       const settings = await settingsStore.getPublicSettings();
@@ -1518,6 +1520,8 @@ function registerIpcHandlers(): void {
         customEgoPath: settings.customEgoBrowserPath,
         customFfmpegPath: settings.customFfmpegPath,
         resumeFromUser: params.resumeFromUser,
+        revisionPrompt: params.revisionPrompt,
+        useCurrentImageAsRef: params.useCurrentImageAsRef,
         onResolveAssetPath: (subdir, filename) =>
           projectStore.getAssetPath(params.project.id, subdir, filename),
         onEvent: (ev) => emitToRenderer('flow:event', ev),

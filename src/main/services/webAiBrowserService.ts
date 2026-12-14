@@ -3,7 +3,14 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { WEB_AI_PROVIDERS } from '../../shared/presets';
-import { buildAssetFilename, buildGenerationModelTag } from '../../shared/projectUtils';
+import {
+  applyArtStyleToImagePrompt,
+  applyConsistencyAssetSheetPrompt,
+  applyRevisionToImagePrompt,
+  buildAssetFilename,
+  buildGenerationModelTag,
+  getConsistencyAssetCategory,
+} from '../../shared/projectUtils';
 import type {
   ContentPlan,
   FlowGenerationConfig,
@@ -28,6 +35,7 @@ import {
   generateVideoWithGeminiApi,
   getVideoProviderPlanningGuide,
   parsePlanJsonFromText,
+  translatePromptToEnglish,
 } from './geminiService';
 import { MuseCliService } from './museCliService';
 
@@ -210,10 +218,12 @@ export function buildWebAiPlanPrompt(input: PlanGenerationInput): string {
     '- tone: 주제에 어울리는 톤앤매너 한 줄 (한국어)',
     '- hook: 첫 2초 시선 집중 한국어 멘트',
     '- summary: 영상 전체 한 줄 요약 (한국어)',
-    '- characters: [{ "key": "char1", "name": "캐릭터 이름", "description": "한국어 설명", "visualPrompt": "English visual prompt with Korean nationality, gender, age, and art style", "visualPromptKo": "위 visualPrompt와 1:1 대응하는 자연스러운 한국어 캐릭터 시트 프롬프트" }]',
+    '- characters: [{ "key": "char1", "name": "캐릭터 이름", "description": "한국어 설명", "visualPrompt": "English character turnaround sheet prompt with Korean nationality, gender, age, art style, multiple angles (front/side/three-quarter/back), varied facial expressions and poses, subject only isolated on plain solid white background, no background, no scenery", "visualPromptKo": "위 visualPrompt와 1:1 대응하는 자연스러운 한국어 캐릭터 시트 프롬프트 (배경 없이 다양한 각도·표정·자세 포함)" }]',
+    '- locations: 주요 반복 공간/배경 에셋 1~3곳 [{ "key": "loc1", "name": "공간 이름", "description": "한국어 설명", "visualPrompt": "English empty environment reference sheet prompt without people, matching art style", "visualPromptKo": "위 visualPrompt와 1:1 대응하는 자연스러운 한국어 공간 시트 프롬프트" }]',
+    '- props: 이야기에 반복 등장하거나 중요한 핵심 소품 1~3개 (없으면 빈 배열) [{ "key": "prop1", "name": "소품 이름", "description": "한국어 설명", "visualPrompt": "English isolated prop turnaround design sheet prompt showing the object only from multiple angles (front/side/three-quarter/detail views) on plain solid white background, no background, no scenery, no people, matching art style", "visualPromptKo": "위 visualPrompt와 1:1 대응하는 자연스러운 한국어 소품 시트 프롬프트 (배경 없이 다양한 각도 포함)" }]',
     `- scenes: ${
       hasExplicitSceneCount ? `정확히 ${suggestedScenes}개 장면 ` : ''
-    }[{ "title": "장면 제목", "narration": "한국어 내레이션", "cameraMovement": "Gentle zoom in", "durationSec": ${avgSceneSec}, "characterKeys": ["char1"], "imagePrompt": "English scene image prompt with art style", "imagePromptKo": "위 imagePrompt와 1:1 대응하는 한국어 장면 프롬프트", "videoPrompt": "English video motion prompt", "videoPromptKo": "위 videoPrompt와 1:1 대응하는 한국어 영상 모션 프롬프트", "bgmMood": "Warm acoustic" }]`,
+    }[{ "title": "장면 제목", "narration": "한국어 내레이션", "cameraMovement": "Gentle zoom in", "durationSec": ${avgSceneSec}, "characterKeys": ["char1"], "locationKeys": ["loc1"], "propKeys": ["prop1"], "imagePrompt": "English scene image prompt with art style", "imagePromptKo": "위 imagePrompt와 1:1 대응하는 한국어 장면 프롬프트", "videoPrompt": "English video motion prompt", "videoPromptKo": "위 videoPrompt와 1:1 대응하는 한국어 영상 모션 프롬프트", "bgmMood": "Warm acoustic" }]`,
     `  * 중요(음성·영상 길이 일치): 각 장면의 narration은 해당 장면 durationSec 안에 ~0.3초 여유를 두고 TTS가 끝나도록 한국어 공백 제외 초당 약 3.1~3.8자(${Math.max(6, Math.round(avgSceneSec * 3.1))}~${Math.max(10, Math.round(avgSceneSec * 3.8))}자 내외, 간결한 1문장)로 맞춰 작성해 주세요.`,
     '- thumbnailPlan: { "copyText": "썸네일 큰 글씨", "subText": "보조 글씨", "visualPrompt": "English thumbnail prompt", "visualPromptKo": "위 visualPrompt와 1:1 대응하는 자연스러운 한국어 썸네일 생성 프롬프트" }',
     '- youtubeMeta: { "title": "유튜브 제목", "description": "설명글", "tags": ["쇼츠", "이야기"], "categoryId": "24" }',
@@ -4755,6 +4765,8 @@ emitResult({
     customFfmpegPath?: string;
     customMuseCliPath?: string;
     resumeFromUser?: boolean;
+    revisionPrompt?: string;
+    useCurrentImageAsRef?: boolean;
     onResolveAssetPath: (
       subdir: 'assets/characters' | 'assets/scenes' | 'assets/clips',
       filename: string,
@@ -4792,6 +4804,24 @@ emitResult({
     let currentMuseChatUrl = project.museChatUrl;
     let currentMuseCliThreadId = project.museCliThreadId;
 
+    let effectiveRevisionPrompt = (options.revisionPrompt || '').trim();
+    const shouldUseCurrentImageAsRef = options.useCurrentImageAsRef !== false;
+    if (effectiveRevisionPrompt && /[가-힣]/.test(effectiveRevisionPrompt)) {
+      try {
+        const translated = await translatePromptToEnglish(geminiApiKey || '', {
+          koreanText: effectiveRevisionPrompt,
+          artStyle: project.plan.artStyle,
+          kind: 'revision',
+          format: project.format,
+        });
+        if (translated.englishPrompt?.trim()) {
+          effectiveRevisionPrompt = translated.englishPrompt.trim();
+        }
+      } catch {
+        // Fallback to raw revision text if translation fails
+      }
+    }
+
     if (stage === 'characters' || stage === 'scenes') {
       const webProvider = mapImageProviderToWeb(imageProvider);
       let currentSpaceId = webProvider ? resolveProviderTaskSpaceId(project, webProvider) : null;
@@ -4803,6 +4833,18 @@ emitResult({
         for (const char of items) {
           if (this.cancelled) break;
           const charIndex = project.plan.characters.findIndex((c) => c.id === char.id) + 1;
+          const assetCategory = getConsistencyAssetCategory(char);
+          const sheetPrompt = applyConsistencyAssetSheetPrompt(char.visualPrompt, assetCategory);
+          const styledPrompt = applyArtStyleToImagePrompt(sheetPrompt, project.plan.artStyle);
+          const charRefFiles =
+            effectiveRevisionPrompt && shouldUseCurrentImageAsRef && char.assetPath
+              ? [char.assetPath]
+              : [];
+          const finalCharPrompt = applyRevisionToImagePrompt(
+            styledPrompt,
+            effectiveRevisionPrompt,
+            charRefFiles.length > 0,
+          );
           const outPath = await options.onResolveAssetPath(
             'assets/characters',
             buildAssetFilename({
@@ -4826,12 +4868,13 @@ emitResult({
               try {
                 const cliRes = await this.museCli.generateMedia({
                   mode: 'image',
-                  prompt: char.visualPrompt,
+                  prompt: finalCharPrompt,
                   aspectRatio,
                   outputPath: outPath,
                   threadId: currentMuseCliThreadId,
                   projectName: project.name,
                   customPath: customMuseCliPath,
+                  referenceFiles: charRefFiles,
                   onLog: (line) =>
                     onEvent({
                       projectId: project.id,
@@ -4874,9 +4917,10 @@ emitResult({
             try {
               const saved = await generateImageWithGeminiApi(
                 geminiApiKey || '',
-                `${char.visualPrompt}. Aspect ratio ${aspectRatio}.`,
+                `${finalCharPrompt}. Aspect ratio ${aspectRatio}.`,
                 project.format,
                 outPath,
+                charRefFiles,
               );
               onEvent({
                 projectId: project.id,
@@ -4904,9 +4948,9 @@ emitResult({
             stage: 'characters',
             itemId: char.id,
             mode: 'image',
-            prompt: char.visualPrompt,
+            prompt: finalCharPrompt,
             aspectRatio,
-            referenceFiles: [],
+            referenceFiles: charRefFiles,
             outputPath: outPath,
             spaceId: currentSpaceId,
             flowProjectUrl: currentFlowProjectUrl,
@@ -4994,9 +5038,27 @@ emitResult({
       );
       for (const scene of items) {
         if (this.cancelled) break;
-        const refPaths = scene.characterIds
+        const linkedAssetRefPaths = scene.characterIds
           .map((cid) => project.plan.characters.find((c) => c.id === cid)?.assetPath)
           .filter((p): p is string => Boolean(p));
+        const hasCurrentSceneRef = Boolean(
+          effectiveRevisionPrompt && shouldUseCurrentImageAsRef && scene.imagePath,
+        );
+        const refPaths = Array.from(
+          new Set([
+            ...(hasCurrentSceneRef && scene.imagePath ? [scene.imagePath] : []),
+            ...linkedAssetRefPaths,
+          ]),
+        );
+        const styledScenePrompt = applyArtStyleToImagePrompt(
+          scene.imagePrompt,
+          project.plan.artStyle,
+        );
+        const finalScenePrompt = applyRevisionToImagePrompt(
+          styledScenePrompt,
+          effectiveRevisionPrompt,
+          hasCurrentSceneRef,
+        );
         const outPath = await options.onResolveAssetPath(
           'assets/scenes',
           buildAssetFilename({
@@ -5020,7 +5082,7 @@ emitResult({
             try {
               const cliRes = await this.museCli.generateMedia({
                 mode: 'image',
-                prompt: scene.imagePrompt,
+                prompt: finalScenePrompt,
                 aspectRatio,
                 outputPath: outPath,
                 threadId: currentMuseCliThreadId,
@@ -5068,9 +5130,10 @@ emitResult({
           try {
             const saved = await generateImageWithGeminiApi(
               geminiApiKey || '',
-              `${scene.imagePrompt}. Aspect ratio ${aspectRatio}.`,
+              `${finalScenePrompt}. Aspect ratio ${aspectRatio}.`,
               project.format,
               outPath,
+              refPaths,
             );
             onEvent({
               projectId: project.id,
@@ -5098,7 +5161,7 @@ emitResult({
           stage: 'scenes',
           itemId: scene.id,
           mode: 'image',
-          prompt: scene.imagePrompt,
+          prompt: finalScenePrompt,
           aspectRatio,
           referenceFiles: refPaths,
           outputPath: outPath,

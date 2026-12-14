@@ -59,8 +59,11 @@ export interface CustomSubtitleStyle {
 
 export type TextAnimation = 'none' | 'fade' | 'pop' | 'slide-up';
 
+export type ConsistencyAssetCategory = 'character' | 'location' | 'prop';
+
 export interface CharacterSheet {
   id: string;
+  category?: ConsistencyAssetCategory;
   name: string;
   description: string;
   visualPrompt: string;

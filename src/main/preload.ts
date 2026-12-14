@@ -214,6 +214,8 @@ export interface FlowCutApi {
     imageProvider?: ImageGenerationProvider;
     videoProvider?: VideoGenerationProvider;
     resumeFromUser?: boolean;
+    revisionPrompt?: string;
+    useCurrentImageAsRef?: boolean;
   }) => Promise<{
     taskSpaceId: number | null;
     provider?: WebAiProvider;

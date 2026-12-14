@@ -109,7 +109,7 @@ export function formatMuseCliPrompt(
       return `Generate a ${aspectRatio} image: ${prompt}`;
     }
     if (hasRefs) {
-      return `Using the attached reference image(s), strictly preserve the exact same character face, hairstyle, outfit/clothing, accessories, colors, and art style (do NOT change the character's clothes or uniform), create a high-quality ${aspectRatio} image (no text, no watermarks): ${prompt}`;
+      return `Using the attached reference image(s), strictly preserve the exact same character face, hairstyle, outfit/clothing, environment/location layout, key props, accessories, colors, and art style (do NOT change the character's clothes or uniform), create a high-quality ${aspectRatio} image (no text, no watermarks): ${prompt}`;
     }
     return `Create a high-quality ${aspectRatio} image (no text, no watermarks): ${prompt}`;
   }

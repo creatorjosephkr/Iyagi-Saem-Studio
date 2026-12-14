@@ -23,6 +23,8 @@ import {
   ChevronRight,
   Users,
   Languages,
+  MapPin,
+  Package,
 } from 'lucide-react';
 import {
   ART_STYLE_CATEGORIES,
@@ -32,15 +34,19 @@ import {
   type ArtStylePreset,
 } from '../../shared/presets';
 import {
+  applyArtStyleChangeToPlan,
   computeDurationForSceneCount,
   estimateKoreanTtsDurationSec,
   FREE_ACCOUNT_DEFAULT_SCENE_COUNT,
+  getConsistencyAssetCategory,
+  getConsistencyAssetLabel,
   MAX_PLAN_DURATION_SEC,
   MAX_SCENE_COUNT,
   MIN_PLAN_DURATION_SEC,
   MIN_SCENE_COUNT,
 } from '../../shared/projectUtils';
 import type {
+  ConsistencyAssetCategory,
   CustomArtStyle,
   PlanProvider,
   ProjectData,
@@ -138,6 +144,7 @@ export const PlannerView: React.FC = () => {
   const [customStylePromptDraft, setCustomStylePromptDraft] = useState('');
   const [dismissedCustomPrompt, setDismissedCustomPrompt] = useState<string | null>(null);
   const [artStyleEditedByUser, setArtStyleEditedByUser] = useState(false);
+  const prevAppliedArtStyleRef = useRef<string>(project?.plan.artStyle ?? '');
   const [selectedVoice, setSelectedVoice] = useState(settings?.ttsVoice || 'Kore');
   const [durationDraft, setDurationDraft] = useState(
     String(project?.plan.targetDurationSec ?? 45),
@@ -162,6 +169,7 @@ export const PlannerView: React.FC = () => {
     setDirtyPromptKeys({});
     setArtStyleEditedByUser(false);
     setRegisterFormOpen(false);
+    prevAppliedArtStyleRef.current = project?.plan.artStyle ?? '';
     const hasSelectedArtStyle = Boolean(project?.plan.artStyle?.trim());
     setArtStyleListExpanded(!hasSelectedArtStyle);
     setExpandedPreviewIds({});
@@ -307,7 +315,89 @@ export const PlannerView: React.FC = () => {
     return { sceneCount: clamped, durationSec: plan.targetDurationSec };
   };
 
+  const applySelectedArtStyle = (nextStylePrompt: string, showToastOnSync = true) => {
+    const prevStyle = prevAppliedArtStyleRef.current;
+    const knownPrompts = allArtStyles.map((s) => s.prompt);
+    const hasExistingItems = plan.characters.length > 0 || plan.scenes.length > 0;
+    updateProject((p) => ({
+      ...p,
+      plan: applyArtStyleChangeToPlan(p.plan, nextStylePrompt, knownPrompts, prevStyle),
+    }));
+    prevAppliedArtStyleRef.current = nextStylePrompt;
+    if (showToastOnSync && hasExistingItems && nextStylePrompt.trim() && prevStyle.trim() !== nextStylePrompt.trim()) {
+      setToast('화풍을 변경해 기존 에셋·장면 프롬프트에도 자동 반영했습니다.');
+    }
+  };
+
+  const hasPlanContentToReset = Boolean(
+    plan.tone.trim() ||
+      plan.artStyle.trim() ||
+      (plan.additionalPrompt ?? '').trim() ||
+      plan.hook.trim() ||
+      plan.summary.trim() ||
+      plan.characters.length > 0 ||
+      plan.scenes.length > 0,
+  );
+
+  const handleResetPlan = () => {
+    if (generating || !hasPlanContentToReset) return;
+    const confirmed = window.confirm(
+      '입력한 주제는 유지하고, 나머지 기획 내용(화풍, 에셋 시트, 씬 스토리보드, 썸네일 기획)을 초기화할까요?',
+    );
+    if (!confirmed) return;
+
+    const isShorts = project.format === 'shorts';
+    const nextSceneCount = isFreeAccountMode ? FREE_ACCOUNT_DEFAULT_SCENE_COUNT : undefined;
+    const nextDuration = nextSceneCount
+      ? computeDurationForSceneCount(nextSceneCount, project.format)
+      : isShorts
+        ? 45
+        : 180;
+
+    updateProject((p) => ({
+      ...p,
+      plan: {
+        topic: p.plan.topic,
+        format: p.format,
+        targetDurationSec: nextDuration,
+        ...(nextSceneCount !== undefined ? { targetSceneCount: nextSceneCount } : {}),
+        tone: '',
+        artStyle: '',
+        additionalPrompt: '',
+        titleCandidates: [],
+        selectedTitle: p.name,
+        hook: '',
+        summary: '',
+        characters: [],
+        scenes: [],
+        thumbnailPlan: {
+          copyText: '',
+          subText: '',
+          visualPrompt: '',
+          visualPromptKo: '',
+        },
+        youtubeMeta: {
+          title: p.name,
+          description: '',
+          tags: isShorts ? ['Shorts', '유튜브쇼츠'] : ['유튜브'],
+          categoryId: '24',
+        },
+      },
+    }));
+    prevAppliedArtStyleRef.current = '';
+    setDurationDraft(String(nextDuration));
+    setSceneCountDraft(nextSceneCount !== undefined ? String(nextSceneCount) : '');
+    setDirtyPromptKeys({});
+    setPlanErrorMsg(null);
+    setPlanPausedInfo(null);
+    setArtStyleEditedByUser(false);
+    setRegisterFormOpen(false);
+    setArtStyleListExpanded(true);
+    setToast('기획 내용을 초기화했습니다.');
+  };
+
   const applyGeneratedPlan = (generated: ProjectData['plan'], toastMsg: string) => {
+    prevAppliedArtStyleRef.current = generated.artStyle;
     updateProject((p) => ({
       ...p,
       plan: generated,
@@ -468,7 +558,7 @@ export const PlannerView: React.FC = () => {
     key: string;
     koreanText: string;
     currentEnglishPrompt: string;
-    kind: 'character' | 'scene_image' | 'scene_video';
+    kind: 'character' | 'location' | 'prop' | 'scene_image' | 'scene_video';
     targetId: string;
   }) => {
     const trimmed = params.koreanText.trim();
@@ -485,26 +575,26 @@ export const PlannerView: React.FC = () => {
         kind: params.kind,
         format: project.format,
       });
+      const isAssetKind =
+        params.kind === 'character' || params.kind === 'location' || params.kind === 'prop';
       updateProject((p) => ({
         ...p,
         plan: {
           ...p.plan,
-          characters:
-            params.kind === 'character'
-              ? p.plan.characters.map((c) =>
-                  c.id === params.targetId ? { ...c, visualPrompt: res.englishPrompt } : c,
-                )
-              : p.plan.characters,
-          scenes:
-            params.kind !== 'character'
-              ? p.plan.scenes.map((sc) =>
-                  sc.id === params.targetId
-                    ? params.kind === 'scene_image'
-                      ? { ...sc, imagePrompt: res.englishPrompt }
-                      : { ...sc, videoPrompt: res.englishPrompt }
-                    : sc,
-                )
-              : p.plan.scenes,
+          characters: isAssetKind
+            ? p.plan.characters.map((c) =>
+                c.id === params.targetId ? { ...c, visualPrompt: res.englishPrompt } : c,
+              )
+            : p.plan.characters,
+          scenes: !isAssetKind
+            ? p.plan.scenes.map((sc) =>
+                sc.id === params.targetId
+                  ? params.kind === 'scene_image'
+                    ? { ...sc, imagePrompt: res.englishPrompt }
+                    : { ...sc, videoPrompt: res.englishPrompt }
+                  : sc,
+              )
+            : p.plan.scenes,
         },
       }));
       setDirtyPromptKeys((prev) => {
@@ -693,10 +783,7 @@ export const PlannerView: React.FC = () => {
     if (shouldExpandNewStyle) {
       setExpandedPreviewIds((prev) => ({ ...prev, [newStyle.id]: true }));
     }
-    updateProject((p) => ({
-      ...p,
-      plan: { ...p.plan, artStyle: newStyle.prompt },
-    }));
+    applySelectedArtStyle(newStyle.prompt, false);
     setCustomStyleNameDraft('');
     setCustomStyleDescDraft('');
     setCustomStylePromptDraft('');
@@ -842,11 +929,21 @@ export const PlannerView: React.FC = () => {
       {/* Topic Input Card */}
       <div className="p-5 rounded-2xl bg-zinc-900/80 border border-zinc-800 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
+          <div className="flex items-center gap-2.5">
             <h2 className="text-xl font-bold text-white flex items-center gap-2">
               <Sparkles className="w-5 h-5 text-indigo-400" />
               1단계. 주제 입력 & AI 콘텐츠 기획
             </h2>
+            <button
+              type="button"
+              disabled={generating || !hasPlanContentToReset}
+              onClick={handleResetPlan}
+              title="기획 내용 전체 초기화"
+              className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-red-600/80 disabled:opacity-40 disabled:cursor-not-allowed border border-zinc-700 hover:border-red-500/60 text-xs font-medium text-zinc-300 hover:text-white flex items-center gap-1 cursor-pointer transition"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              기획 초기화
+            </button>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             {(
@@ -1403,10 +1500,7 @@ export const PlannerView: React.FC = () => {
                         key={preset.id}
                         onClick={() => {
                           setArtStyleEditedByUser(false);
-                          updateProject((p) => ({
-                            ...p,
-                            plan: { ...p.plan, artStyle: preset.prompt },
-                          }));
+                          applySelectedArtStyle(preset.prompt);
                         }}
                         className={`group rounded-xl border overflow-hidden cursor-pointer transition flex flex-col ${
                           isSelected
@@ -1537,18 +1631,44 @@ export const PlannerView: React.FC = () => {
                 <label className="block text-xs text-zinc-400">
                   선택된 화풍 프롬프트 (직접 수정 가능)
                 </label>
-                {isCustomUnregisteredPrompt &&
-                  !registerFormOpen &&
-                  dismissedCustomPrompt === trimmedArtStyle && (
+                <div className="flex items-center gap-2">
+                  {(plan.characters.length > 0 || plan.scenes.length > 0) && trimmedArtStyle && (
                     <button
                       type="button"
-                      onClick={() => setRegisterFormOpen(true)}
-                      className="text-xs font-medium text-indigo-400 hover:text-indigo-300 flex items-center gap-1 cursor-pointer"
+                      onClick={() => {
+                        const prevStyle = prevAppliedArtStyleRef.current;
+                        const knownPrompts = allArtStyles.map((s) => s.prompt);
+                        updateProject((p) => ({
+                          ...p,
+                          plan: applyArtStyleChangeToPlan(
+                            p.plan,
+                            p.plan.artStyle,
+                            knownPrompts,
+                            prevStyle,
+                          ),
+                        }));
+                        prevAppliedArtStyleRef.current = plan.artStyle;
+                        setToast('현재 화풍을 모든 에셋·장면 프롬프트에 반영했습니다.');
+                      }}
+                      className="px-2.5 py-0.5 rounded-md bg-indigo-600/20 hover:bg-indigo-600/35 border border-indigo-500/40 text-xs font-medium text-indigo-200 flex items-center gap-1 cursor-pointer"
                     >
-                      <Plus className="w-3.5 h-3.5" />
-                      사용자 화풍으로 등록
+                      <Palette className="w-3 h-3" />
+                      기존 프롬프트에 화풍 반영
                     </button>
                   )}
+                  {isCustomUnregisteredPrompt &&
+                    !registerFormOpen &&
+                    dismissedCustomPrompt === trimmedArtStyle && (
+                      <button
+                        type="button"
+                        onClick={() => setRegisterFormOpen(true)}
+                        className="text-xs font-medium text-indigo-400 hover:text-indigo-300 flex items-center gap-1 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        사용자 화풍으로 등록
+                      </button>
+                    )}
+                </div>
               </div>
               <AutoResizeTextarea
                 minRows={1}
@@ -1557,6 +1677,14 @@ export const PlannerView: React.FC = () => {
                 onChange={(e) => {
                   setArtStyleEditedByUser(true);
                   updateProject((p) => ({ ...p, plan: { ...p.plan, artStyle: e.target.value } }));
+                }}
+                onBlur={() => {
+                  if (
+                    plan.artStyle.trim() &&
+                    plan.artStyle.trim() !== prevAppliedArtStyleRef.current.trim()
+                  ) {
+                    applySelectedArtStyle(plan.artStyle);
+                  }
                 }}
                 className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-sm text-white font-mono"
               />
@@ -1714,180 +1842,264 @@ export const PlannerView: React.FC = () => {
         </div>
       )}
 
-      {/* Character Sheets */}
+      {/* Consistency Asset Sheets (Characters / Locations / Props) */}
       <div className="p-5 rounded-2xl bg-zinc-900/70 border border-zinc-800 space-y-3">
-        <div className="flex items-center justify-between">
-          <h3 className="text-base font-bold text-white flex items-center gap-2">
-            <UserCircle2 className="w-4 h-4 text-pink-400" />
-            캐릭터 시트 명세 ({plan.characters.length})
-          </h3>
-          <button
-            onClick={() =>
-              updateProject((p) => ({
-                ...p,
-                plan: {
-                  ...p.plan,
-                  characters: [
-                    ...p.plan.characters,
-                    {
-                      id: uuidv4(),
-                      name: `캐릭터 ${p.plan.characters.length + 1}`,
-                      description: '',
-                      visualPrompt: `${p.plan.artStyle}, character turnaround sheet, clean background`,
-                      visualPromptKo: '',
-                      status: 'pending',
-                    },
-                  ],
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-base font-bold text-white flex items-center gap-2">
+              <UserCircle2 className="w-4 h-4 text-pink-400" />
+              일관성 에셋 시트 — 캐릭터 · 공간 · 소품 ({plan.characters.length})
+            </h3>
+            <p className="text-xs text-zinc-400 mt-0.5">
+              캐릭터·주요 공간·핵심 소품 시트를 먼저 생성해 두면, 각 장면 이미지 생성 시 참조 이미지로 자동 연결되어 일관성이 크게 높아집니다.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                {
+                  category: 'character' as ConsistencyAssetCategory,
+                  label: '캐릭터 추가',
+                  defaultName: '캐릭터',
+                  defaultPrompt:
+                    'character turnaround reference sheet showing only the character from multiple angles (front, side, three-quarter, back views) with varied facial expressions and poses, isolated on plain solid white background, no background, no scenery',
+                  icon: <UserCircle2 className="w-3.5 h-3.5 text-pink-300" />,
                 },
-              }))
-            }
-            className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-sm text-zinc-200 cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            캐릭터 추가
-          </button>
+                {
+                  category: 'location' as ConsistencyAssetCategory,
+                  label: '공간 추가',
+                  defaultName: '주요 공간',
+                  defaultPrompt: 'establishing environment reference sheet, empty scene without people',
+                  icon: <MapPin className="w-3.5 h-3.5 text-emerald-300" />,
+                },
+                {
+                  category: 'prop' as ConsistencyAssetCategory,
+                  label: '소품 추가',
+                  defaultName: '핵심 소품',
+                  defaultPrompt:
+                    'isolated prop design turnaround sheet showing only the object from multiple angles (front, side, three-quarter, detail views) on plain solid white background, no background, no scenery, no people',
+                  icon: <Package className="w-3.5 h-3.5 text-amber-300" />,
+                },
+              ]
+            ).map((btn) => (
+              <button
+                key={btn.category}
+                type="button"
+                onClick={() =>
+                  updateProject((p) => {
+                    const countInCategory =
+                      p.plan.characters.filter(
+                        (item) => getConsistencyAssetCategory(item) === btn.category,
+                      ).length + 1;
+                    return {
+                      ...p,
+                      plan: {
+                        ...p.plan,
+                        characters: [
+                          ...p.plan.characters,
+                          {
+                            id: uuidv4(),
+                            category: btn.category,
+                            name: `${btn.defaultName} ${countInCategory}`,
+                            description: '',
+                            visualPrompt: p.plan.artStyle.trim()
+                              ? `${p.plan.artStyle.trim()}, ${btn.defaultPrompt}`
+                              : btn.defaultPrompt,
+                            visualPromptKo: '',
+                            status: 'pending',
+                          },
+                        ],
+                      },
+                    };
+                  })
+                }
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                {btn.icon}
+                {btn.label}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {plan.characters.map((char) => (
-            <div
-              key={char.id}
-              className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <input
-                  type="text"
-                  value={char.name}
-                  onChange={(e) =>
-                    updateProject((p) => ({
-                      ...p,
-                      plan: {
-                        ...p.plan,
-                        characters: p.plan.characters.map((c) =>
-                          c.id === char.id ? { ...c, name: e.target.value } : c,
-                        ),
-                      },
-                    }))
-                  }
-                  className="flex-1 px-2.5 py-1 rounded bg-zinc-900 border border-zinc-800 text-sm font-semibold text-white"
-                />
-                <button
-                  onClick={() =>
-                    updateProject((p) => ({
-                      ...p,
-                      plan: {
-                        ...p.plan,
-                        characters: p.plan.characters.filter((c) => c.id !== char.id),
-                      },
-                    }))
-                  }
-                  className="p-1 text-zinc-500 hover:text-red-400 cursor-pointer"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </div>
-              <AutoResizeTextarea
-                minRows={1}
-                value={char.description}
-                onChange={(e) =>
-                  updateProject((p) => ({
-                    ...p,
-                    plan: {
-                      ...p.plan,
-                      characters: p.plan.characters.map((c) =>
-                        c.id === char.id ? { ...c, description: e.target.value } : c,
-                      ),
-                    },
-                  }))
-                }
-                placeholder="캐릭터 설명 (한국어)"
-                className="w-full px-2.5 py-1.5 rounded bg-zinc-900 border border-zinc-800 text-sm text-zinc-300"
-              />
-              {(() => {
-                const charKey = `char:${char.id}`;
-                const isTranslating = translatingKey === charKey;
-                const isDirty = Boolean(dirtyPromptKeys[charKey]);
-                return (
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <label className="block text-xs text-zinc-400">
-                        캐릭터 시트 프롬프트 (한글)
-                      </label>
-                      <button
-                        type="button"
-                        disabled={isTranslating || !(char.visualPromptKo ?? '').trim()}
-                        onClick={() =>
-                          void handleTranslatePrompt({
-                            key: charKey,
-                            koreanText: char.visualPromptKo ?? '',
-                            currentEnglishPrompt: char.visualPrompt,
-                            kind: 'character',
-                            targetId: char.id,
-                          })
-                        }
-                        className={`flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium cursor-pointer disabled:opacity-40 transition ${
-                          isDirty
-                            ? 'bg-indigo-600 hover:bg-indigo-500 text-white'
-                            : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200'
-                        }`}
-                      >
-                        {isTranslating ? (
-                          <>
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                            번역 중...
-                          </>
-                        ) : (
-                          <>
-                            <Languages className="w-3 h-3" />
-                            {isDirty ? '완료 · 영문 번역' : '영문 번역'}
-                          </>
-                        )}
-                      </button>
-                    </div>
-                    <AutoResizeTextarea
-                      minRows={2}
-                      value={char.visualPromptKo ?? ''}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setDirtyPromptKeys((prev) => ({ ...prev, [charKey]: true }));
-                        updateProject((p) => ({
-                          ...p,
-                          plan: {
-                            ...p.plan,
-                            characters: p.plan.characters.map((c) =>
-                              c.id === char.id ? { ...c, visualPromptKo: val } : c,
-                            ),
-                          },
-                        }));
-                      }}
-                      placeholder="캐릭터 시트 한글 프롬프트 (수정 후 완료 · 영문 번역 버튼을 누르면 아래 영문 프롬프트에 반영됩니다)"
-                      className="w-full px-2.5 py-1.5 rounded bg-zinc-900 border border-zinc-800 text-xs text-zinc-200"
-                    />
-                  </div>
-                );
-              })()}
-              <div className="space-y-1">
-                <label className="block text-xs text-zinc-500">캐릭터 시트 프롬프트 (영문)</label>
+          {plan.characters.map((char) => {
+            const assetCategory = getConsistencyAssetCategory(char);
+            const assetLabel = getConsistencyAssetLabel(assetCategory);
+            const badgeClass =
+              assetCategory === 'location'
+                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                : assetCategory === 'prop'
+                  ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                  : 'bg-pink-500/15 border-pink-500/40 text-pink-300';
+            return (
+              <div
+                key={char.id}
+                className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <select
+                    value={assetCategory}
+                    onChange={(e) => {
+                      const nextCat = e.target.value as ConsistencyAssetCategory;
+                      updateProject((p) => ({
+                        ...p,
+                        plan: {
+                          ...p.plan,
+                          characters: p.plan.characters.map((c) =>
+                            c.id === char.id ? { ...c, category: nextCat } : c,
+                          ),
+                        },
+                      }));
+                    }}
+                    title="에셋 종류"
+                    className={`px-2 py-1 rounded-md border text-xs font-semibold cursor-pointer shrink-0 ${badgeClass}`}
+                  >
+                    <option value="character">캐릭터</option>
+                    <option value="location">공간</option>
+                    <option value="prop">소품</option>
+                  </select>
+                  <input
+                    type="text"
+                    value={char.name}
+                    onChange={(e) =>
+                      updateProject((p) => ({
+                        ...p,
+                        plan: {
+                          ...p.plan,
+                          characters: p.plan.characters.map((c) =>
+                            c.id === char.id ? { ...c, name: e.target.value } : c,
+                          ),
+                        },
+                      }))
+                    }
+                    className="flex-1 min-w-0 px-2.5 py-1 rounded bg-zinc-900 border border-zinc-800 text-sm font-semibold text-white"
+                  />
+                  <button
+                    onClick={() =>
+                      updateProject((p) => ({
+                        ...p,
+                        plan: {
+                          ...p.plan,
+                          characters: p.plan.characters.filter((c) => c.id !== char.id),
+                          scenes: p.plan.scenes.map((sc) => ({
+                            ...sc,
+                            characterIds: sc.characterIds.filter((id) => id !== char.id),
+                          })),
+                        },
+                      }))
+                    }
+                    className="p-1 text-zinc-500 hover:text-red-400 cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
                 <AutoResizeTextarea
-                  minRows={3}
-                  value={char.visualPrompt}
+                  minRows={1}
+                  value={char.description}
                   onChange={(e) =>
                     updateProject((p) => ({
                       ...p,
                       plan: {
                         ...p.plan,
                         characters: p.plan.characters.map((c) =>
-                          c.id === char.id ? { ...c, visualPrompt: e.target.value } : c,
+                          c.id === char.id ? { ...c, description: e.target.value } : c,
                         ),
                       },
                     }))
                   }
-                  placeholder="Google Flow 캐릭터 시트 영문 프롬프트"
-                  className="w-full px-2.5 py-1.5 rounded bg-zinc-900 border border-zinc-800 text-xs text-indigo-200 font-mono"
+                  placeholder={`${assetLabel} 설명 (한국어)`}
+                  className="w-full px-2.5 py-1.5 rounded bg-zinc-900 border border-zinc-800 text-sm text-zinc-300"
                 />
+                {(() => {
+                  const charKey = `char:${char.id}`;
+                  const isTranslating = translatingKey === charKey;
+                  const isDirty = Boolean(dirtyPromptKeys[charKey]);
+                  return (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="block text-xs text-zinc-400">
+                          {assetLabel} 시트 프롬프트 (한글)
+                        </label>
+                        <button
+                          type="button"
+                          disabled={isTranslating || !(char.visualPromptKo ?? '').trim()}
+                          onClick={() =>
+                            void handleTranslatePrompt({
+                              key: charKey,
+                              koreanText: char.visualPromptKo ?? '',
+                              currentEnglishPrompt: char.visualPrompt,
+                              kind: assetCategory,
+                              targetId: char.id,
+                            })
+                          }
+                          className={`flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium cursor-pointer disabled:opacity-40 transition ${
+                            isDirty
+                              ? 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                              : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200'
+                          }`}
+                        >
+                          {isTranslating ? (
+                            <>
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                              번역 중...
+                            </>
+                          ) : (
+                            <>
+                              <Languages className="w-3 h-3" />
+                              {isDirty ? '완료 · 영문 번역' : '영문 번역'}
+                            </>
+                          )}
+                        </button>
+                      </div>
+                      <AutoResizeTextarea
+                        minRows={2}
+                        value={char.visualPromptKo ?? ''}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setDirtyPromptKeys((prev) => ({ ...prev, [charKey]: true }));
+                          updateProject((p) => ({
+                            ...p,
+                            plan: {
+                              ...p.plan,
+                              characters: p.plan.characters.map((c) =>
+                                c.id === char.id ? { ...c, visualPromptKo: val } : c,
+                              ),
+                            },
+                          }));
+                        }}
+                        placeholder={`${assetLabel} 시트 한글 프롬프트 (수정 후 완료 · 영문 번역 버튼을 누르면 아래 영문 프롬프트에 반영됩니다)`}
+                        className="w-full px-2.5 py-1.5 rounded bg-zinc-900 border border-zinc-800 text-xs text-zinc-200"
+                      />
+                    </div>
+                  );
+                })()}
+                <div className="space-y-1">
+                  <label className="block text-xs text-zinc-500">
+                    {assetLabel} 시트 프롬프트 (영문)
+                  </label>
+                  <AutoResizeTextarea
+                    minRows={3}
+                    value={char.visualPrompt}
+                    onChange={(e) =>
+                      updateProject((p) => ({
+                        ...p,
+                        plan: {
+                          ...p.plan,
+                          characters: p.plan.characters.map((c) =>
+                            c.id === char.id ? { ...c, visualPrompt: e.target.value } : c,
+                          ),
+                        },
+                      }))
+                    }
+                    placeholder={`${assetLabel} 시트 영문 프롬프트`}
+                    className="w-full px-2.5 py-1.5 rounded bg-zinc-900 border border-zinc-800 text-xs text-indigo-200 font-mono"
+                  />
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </div>
 
@@ -2045,6 +2257,56 @@ export const PlannerView: React.FC = () => {
                   </button>
                 </div>
               </div>
+
+              {plan.characters.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  <span className="text-[11px] font-medium text-zinc-500 mr-1">
+                    참조 에셋:
+                  </span>
+                  {plan.characters.map((asset) => {
+                    const cat = getConsistencyAssetCategory(asset);
+                    const isLinked = scene.characterIds.includes(asset.id);
+                    const activeColor =
+                      cat === 'location'
+                        ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-200'
+                        : cat === 'prop'
+                          ? 'bg-amber-500/20 border-amber-500/50 text-amber-200'
+                          : 'bg-pink-500/20 border-pink-500/50 text-pink-200';
+                    return (
+                      <button
+                        key={asset.id}
+                        type="button"
+                        onClick={() =>
+                          updateProject((p) => ({
+                            ...p,
+                            plan: {
+                              ...p.plan,
+                              scenes: p.plan.scenes.map((sc) =>
+                                sc.id === scene.id
+                                  ? {
+                                      ...sc,
+                                      characterIds: isLinked
+                                        ? sc.characterIds.filter((id) => id !== asset.id)
+                                        : [...sc.characterIds, asset.id],
+                                    }
+                                  : sc,
+                              ),
+                            },
+                          }))
+                        }
+                        className={`px-2 py-0.5 rounded-full text-[11px] border transition cursor-pointer flex items-center gap-1 ${
+                          isLinked
+                            ? activeColor
+                            : 'bg-zinc-900 border-zinc-800 text-zinc-500 hover:text-zinc-300'
+                        }`}
+                      >
+                        <span className="opacity-75">[{getConsistencyAssetLabel(cat)}]</span>
+                        <span>{asset.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
                 <div>
@@ -2362,10 +2624,7 @@ export const PlannerView: React.FC = () => {
                   type="button"
                   onClick={() => {
                     setArtStyleEditedByUser(false);
-                    updateProject((p) => ({
-                      ...p,
-                      plan: { ...p.plan, artStyle: zoomedStyle.prompt },
-                    }));
+                    applySelectedArtStyle(zoomedStyle.prompt);
                     setZoomedStyle(null);
                   }}
                   className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-sm font-bold text-white flex items-center gap-1.5 cursor-pointer"

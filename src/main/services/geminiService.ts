@@ -97,6 +97,35 @@ const PLAN_JSON_SCHEMA = {
         required: ['key', 'name', 'description', 'visualPrompt', 'visualPromptKo'],
         properties: {
           key: { type: 'string' },
+          category: { type: 'string', enum: ['character', 'location', 'prop'] },
+          name: { type: 'string' },
+          description: { type: 'string' },
+          visualPrompt: { type: 'string' },
+          visualPromptKo: { type: 'string' },
+        },
+      },
+    },
+    locations: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['key', 'name', 'description', 'visualPrompt', 'visualPromptKo'],
+        properties: {
+          key: { type: 'string' },
+          name: { type: 'string' },
+          description: { type: 'string' },
+          visualPrompt: { type: 'string' },
+          visualPromptKo: { type: 'string' },
+        },
+      },
+    },
+    props: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['key', 'name', 'description', 'visualPrompt', 'visualPromptKo'],
+        properties: {
+          key: { type: 'string' },
           name: { type: 'string' },
           description: { type: 'string' },
           visualPrompt: { type: 'string' },
@@ -126,6 +155,8 @@ const PLAN_JSON_SCHEMA = {
           cameraMovement: { type: 'string' },
           durationSec: { type: 'number' },
           characterKeys: { type: 'array', items: { type: 'string' } },
+          locationKeys: { type: 'array', items: { type: 'string' } },
+          propKeys: { type: 'array', items: { type: 'string' } },
           imagePrompt: { type: 'string' },
           imagePromptKo: { type: 'string' },
           videoPrompt: { type: 'string' },
@@ -206,7 +237,8 @@ export async function generateContentPlan(
     'Write all visualPrompt, imagePrompt, videoPrompt, and thumbnailPlan.visualPrompt in detailed, production-ready English optimized for Google Flow.',
     'Also write visualPromptKo, imagePromptKo, videoPromptKo, and thumbnailPlan.visualPromptKo in natural Korean that corresponds 1:1 with visualPrompt, imagePrompt, videoPrompt, and thumbnailPlan.visualPrompt so users can read and edit them in Korean.',
     'For all human characters, default nationality MUST be Korean (South Korean) unless the topic or additional user instructions explicitly specify another nationality, animal, or non-human fictional character. Automatically choose an appropriate gender and age group matching the story and situation (or strictly follow the user additional prompt if specified), and explicitly state Korean nationality, gender, and age in both English prompts (e.g., "a Korean woman in her late 20s", "a Korean man in his 40s") and Korean prompts.',
-    'Ensure character sheet visualPrompts specify clean full-body/portrait turnaround sheet style on a neutral background with consistent outfit, hair, and art style.',
+    'Ensure character sheet visualPrompts specify a clean character turnaround reference sheet showing ONLY the subject (no background, no scenery, completely plain solid white/neutral background) with multiple angles (front, side, three-quarter, back views), varied facial expressions, and poses with consistent outfit, hair, and art style.',
+    'Also create consistent environment/location reference sheets (locations) showing empty establishing views of recurring spaces with consistent architecture, lighting, and color palette, and key prop reference sheets (props) showing ONLY the isolated object from multiple angles (front, side, three-quarter, detail views) on a completely plain solid white/neutral background with no scenery or people.',
     isShorts
       ? 'Format is YouTube Shorts (9:16 vertical, fast pacing, strong 2-second hook, punchy Korean narration).'
       : 'Format is YouTube Long-form (16:9 widescreen, structured storytelling with clear pacing).',
@@ -230,9 +262,17 @@ ${additionalPromptText ? `추가 기획 요청 사항 (최우선 반영): ${addi
 요구사항:
 1. characters: 최소 1~3명의 핵심 캐릭터.
    - 국적/성별/연령대: 인간 등장인물의 국적은 기본적으로 한국인(Korean)으로 고정하세요(주제나 추가 요청에서 외국인·동물·가상 캐릭터를 명시한 경우 제외). 성별과 연령대는 주제와 상황에 가장 어울리도록 자동 설정하되, 추가 기획 요청 사항에 명시된 경우 최우선 반영하세요.
-   - visualPrompt: Google Flow에서 캐릭터 시트 이미지를 생성할 수 있는 영문 프롬프트(aspect ratio ${isShorts ? '9:16' : '16:9'}, "${params.artStyle}" 화풍, 한국인 국적·성별·연령대·외형 포함).
+   - visualPrompt: Google Flow에서 캐릭터 시트 이미지를 생성할 수 있는 영문 프롬프트(aspect ratio ${isShorts ? '9:16' : '16:9'}, "${params.artStyle}" 화풍, 한국인 국적·성별·연령대·외형 포함, 배경 없이 순수 흰색/무배경 위에 캐릭터 단독으로 정면·측면·반측면·후면 등 다양한 각도와 표정·자세를 담은 캐릭터 턴어라운드 시트: multiple angles, varied facial expressions and poses, isolated on a plain solid white background, no background, no scenery).
    - visualPromptKo: 위 visualPrompt와 동일한 내용을 자연스러운 한국어로 작성한 캐릭터 시트 한글 프롬프트.
-2. scenes: ${hasExplicitSceneCount ? `정확히 ${suggestedScenes}개` : `${suggestedScenes}개`} 장면. 각 장면의 characterKeys에는 해당 장면에 등장하는 캐릭터의 key를 넣으세요.
+1-2. locations: 영상의 시각적 일관성을 높이기 위한 주요 공간/배경 에셋 1~3곳 (여러 씬에 반복되거나 핵심이 되는 실내·실외 장소).
+   - key: "loc1", "loc2" 등 고유 키.
+   - visualPrompt: 인물이 없는 깔끔한 공간/배경 설정 시트 영문 프롬프트(aspect ratio ${isShorts ? '9:16' : '16:9'}, "${params.artStyle}" 화풍, 건축·가구·조명·색감 일관성 명시, empty environment reference sheet without people).
+   - visualPromptKo: 위 visualPrompt와 1:1 대응하는 자연스러운 한국어 공간 시트 프롬프트.
+1-3. props: 이야기에 반복 등장하거나 중요한 핵심 소품/오브젝트 에셋 1~3개 (필요한 소품이 전혀 없는 경우에만 빈 배열).
+   - key: "prop1", "prop2" 등 고유 키.
+   - visualPrompt: 배경 없이 순수 흰색/무배경 위에 소품 단독으로 정면·측면·반측면·디테일 등 다양한 각도를 담은 소품 디자인 시트 영문 프롬프트(aspect ratio ${isShorts ? '9:16' : '16:9'}, "${params.artStyle}" 화풍, 형태·재질·색상 명시, isolated prop turnaround sheet from multiple angles, plain solid white background, no background, no scenery, no people).
+   - visualPromptKo: 위 visualPrompt와 1:1 대응하는 자연스러운 한국어 소품 시트 프롬프트.
+2. scenes: ${hasExplicitSceneCount ? `정확히 ${suggestedScenes}개` : `${suggestedScenes}개`} 장면. 각 장면의 characterKeys에는 등장 캐릭터 key를, locationKeys에는 해당 배경 공간 key를, propKeys에는 등장 소품 key를 넣으세요.
    - narration: 한국어 내레이션/대사.
    - imagePrompt: 해당 장면 키프레임 이미지 생성용 영문 프롬프트(인물 등장 시 한국인 국적·성별·연령대 일관 반영).
    - imagePromptKo: 위 imagePrompt와 동일한 내용을 자연스러운 한국어로 작성한 장면 키프레임 한글 프롬프트.
@@ -285,6 +325,21 @@ export function parsePlanJsonFromText(rawText: string, params: PlanGenerationInp
     summary?: string;
     characters?: Array<{
       key?: string;
+      category?: 'character' | 'location' | 'prop';
+      name?: string;
+      description?: string;
+      visualPrompt?: string;
+      visualPromptKo?: string;
+    }>;
+    locations?: Array<{
+      key?: string;
+      name?: string;
+      description?: string;
+      visualPrompt?: string;
+      visualPromptKo?: string;
+    }>;
+    props?: Array<{
+      key?: string;
       name?: string;
       description?: string;
       visualPrompt?: string;
@@ -296,6 +351,8 @@ export function parsePlanJsonFromText(rawText: string, params: PlanGenerationInp
       cameraMovement?: string;
       durationSec?: number;
       characterKeys?: string[];
+      locationKeys?: string[];
+      propKeys?: string[];
       imagePrompt?: string;
       imagePromptKo?: string;
       videoPrompt?: string;
@@ -308,43 +365,93 @@ export function parsePlanJsonFromText(rawText: string, params: PlanGenerationInp
 
   const isShorts = params.format === 'shorts';
   const keyToId = new Map<string, string>();
-  const characters = (parsed.characters || []).map((c, idx) => {
+  const characterItems = (parsed.characters || []).map((c, idx) => {
     const id = uuidv4();
     const key = c.key || `char_${idx + 1}`;
     keyToId.set(key, id);
+    const category: 'character' | 'location' | 'prop' =
+      c.category === 'location' || c.category === 'prop' ? c.category : 'character';
     return {
       id,
+      category,
       name: c.name || `주인공 ${idx + 1}`,
       description: c.description || '',
-      visualPrompt: c.visualPrompt || `${params.artStyle}, character portrait`,
+      visualPrompt:
+        c.visualPrompt ||
+        `${params.artStyle}, character turnaround reference sheet with multiple angles, varied expressions and poses, isolated on plain solid white background, no background`,
       visualPromptKo: c.visualPromptKo || '',
       status: 'pending' as const,
     };
   });
+  const locationItems = (parsed.locations || []).map((loc, idx) => {
+    const id = uuidv4();
+    const key = loc.key || `loc_${idx + 1}`;
+    keyToId.set(key, id);
+    return {
+      id,
+      category: 'location' as const,
+      name: loc.name || `주요 공간 ${idx + 1}`,
+      description: loc.description || '',
+      visualPrompt:
+        loc.visualPrompt ||
+        `${params.artStyle}, establishing environment reference sheet, empty scene without people`,
+      visualPromptKo: loc.visualPromptKo || '',
+      status: 'pending' as const,
+    };
+  });
+  const propItems = (parsed.props || []).map((prop, idx) => {
+    const id = uuidv4();
+    const key = prop.key || `prop_${idx + 1}`;
+    keyToId.set(key, id);
+    return {
+      id,
+      category: 'prop' as const,
+      name: prop.name || `핵심 소품 ${idx + 1}`,
+      description: prop.description || '',
+      visualPrompt:
+        prop.visualPrompt ||
+        `${params.artStyle}, isolated prop turnaround design sheet from multiple angles on plain solid white background, no background, no people`,
+      visualPromptKo: prop.visualPromptKo || '',
+      status: 'pending' as const,
+    };
+  });
+  const characters = [...characterItems, ...locationItems, ...propItems];
 
   const fallbackSceneSec =
     params.sceneCount && params.sceneCount > 0
       ? Math.max(3, Math.min(15, Math.round(params.targetDurationSec / params.sceneCount)))
       : 5;
 
-  const scenes = (parsed.scenes || []).map((s, idx) => ({
-    id: uuidv4(),
-    index: idx + 1,
-    title: s.title || `장면 ${idx + 1}`,
-    narration: s.narration || '',
-    cameraMovement: s.cameraMovement || 'Gentle slow zoom in',
-    durationSec: Math.max(3, Math.min(15, Math.round(s.durationSec || fallbackSceneSec))),
-    characterIds: (s.characterKeys || [])
-      .map((k) => keyToId.get(k))
-      .filter((id): id is string => Boolean(id)),
-    imagePrompt: s.imagePrompt || `${params.artStyle}, scene ${idx + 1}`,
-    imagePromptKo: s.imagePromptKo || '',
-    videoPrompt: s.videoPrompt || 'Gentle natural movement and slow camera push-in',
-    videoPromptKo: s.videoPromptKo || '',
-    bgmMood: s.bgmMood || 'Warm acoustic',
-    imageStatus: 'pending' as const,
-    videoStatus: 'pending' as const,
-  }));
+  const scenes = (parsed.scenes || []).map((s, idx) => {
+    const linkedKeys = [
+      ...(s.characterKeys || []),
+      ...(s.locationKeys || []),
+      ...(s.propKeys || []),
+    ];
+    const characterIds = Array.from(
+      new Set(
+        linkedKeys
+          .map((k) => keyToId.get(k))
+          .filter((id): id is string => Boolean(id)),
+      ),
+    );
+    return {
+      id: uuidv4(),
+      index: idx + 1,
+      title: s.title || `장면 ${idx + 1}`,
+      narration: s.narration || '',
+      cameraMovement: s.cameraMovement || 'Gentle slow zoom in',
+      durationSec: Math.max(3, Math.min(15, Math.round(s.durationSec || fallbackSceneSec))),
+      characterIds,
+      imagePrompt: s.imagePrompt || `${params.artStyle}, scene ${idx + 1}`,
+      imagePromptKo: s.imagePromptKo || '',
+      videoPrompt: s.videoPrompt || 'Gentle natural movement and slow camera push-in',
+      videoPromptKo: s.videoPromptKo || '',
+      bgmMood: s.bgmMood || 'Warm acoustic',
+      imageStatus: 'pending' as const,
+      videoStatus: 'pending' as const,
+    };
+  });
 
   const selectedTitle = parsed.selectedTitle || parsed.titleCandidates?.[0] || params.topic;
 
@@ -528,30 +635,41 @@ async function callGeminiImageGeneration(
   aspectRatio: '9:16' | '16:9',
   outputPath: string,
   errorLabel: string,
-  referenceImagePath?: string,
+  referenceImagePaths?: string | string[],
 ): Promise<string> {
   if (!apiKey.trim()) {
     throw new Error('Gemini API 키가 설정되지 않았습니다.');
   }
 
   const client = new GoogleGenAI({ apiKey, apiVersion: 'v1beta' });
+  const refList = Array.isArray(referenceImagePaths)
+    ? referenceImagePaths.map((p) => p.trim()).filter(Boolean)
+    : referenceImagePaths?.trim()
+      ? [referenceImagePaths.trim()]
+      : [];
+
   let input: string | Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mime_type: string }> = prompt;
-  if (referenceImagePath?.trim()) {
-    try {
-      const refBuf = await fs.readFile(referenceImagePath.trim());
-      const ext = path.extname(referenceImagePath).toLowerCase();
-      const mimeType =
-        ext === '.jpg' || ext === '.jpeg'
-          ? 'image/jpeg'
-          : ext === '.webp'
-            ? 'image/webp'
-            : 'image/png';
-      input = [
-        { type: 'text', text: prompt },
-        { type: 'image', data: refBuf.toString('base64'), mime_type: mimeType },
-      ];
-    } catch {
-      // Fallback to text-only prompt if reference file cannot be read
+  if (refList.length > 0) {
+    const parts: Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mime_type: string }> = [
+      { type: 'text', text: prompt },
+    ];
+    for (const refPath of refList) {
+      try {
+        const refBuf = await fs.readFile(refPath);
+        const ext = path.extname(refPath).toLowerCase();
+        const mimeType =
+          ext === '.jpg' || ext === '.jpeg'
+            ? 'image/jpeg'
+            : ext === '.webp'
+              ? 'image/webp'
+              : 'image/png';
+        parts.push({ type: 'image', data: refBuf.toString('base64'), mime_type: mimeType });
+      } catch {
+        // Skip unreadable reference file
+      }
+    }
+    if (parts.length > 1) {
+      input = parts;
     }
   }
 
@@ -617,6 +735,7 @@ export async function generateImageWithGeminiApi(
   prompt: string,
   format: VideoFormat,
   outputPath: string,
+  referenceImagePaths?: string[],
 ): Promise<string> {
   return callGeminiImageGeneration(
     apiKey,
@@ -624,6 +743,7 @@ export async function generateImageWithGeminiApi(
     format === 'shorts' ? '9:16' : '16:9',
     outputPath,
     'Gemini 이미지 생성 API에서 이미지를 반환하지 않았습니다.',
+    referenceImagePaths,
   );
 }
 
@@ -737,7 +857,7 @@ export interface PromptTranslationInput {
   koreanText: string;
   currentEnglishPrompt?: string;
   artStyle?: string;
-  kind: 'character' | 'scene_image' | 'scene_video' | 'thumbnail';
+  kind: 'character' | 'location' | 'prop' | 'scene_image' | 'scene_video' | 'thumbnail' | 'revision';
   format?: VideoFormat;
 }
 
@@ -770,12 +890,18 @@ export async function translatePromptToEnglish(
       const client = new GoogleGenAI({ apiKey });
       const kindLabel =
         input.kind === 'character'
-          ? 'Google Flow character turnaround sheet image prompt'
-          : input.kind === 'scene_image'
-            ? 'Google Flow scene keyframe image prompt'
-            : input.kind === 'thumbnail'
-              ? 'YouTube thumbnail complete image generation prompt (including typography and layout)'
-              : 'Google Flow Frames-to-Video camera motion and action prompt';
+          ? 'Google Flow character turnaround sheet image prompt (subject only on plain solid white background with no scenery, multiple angles, varied facial expressions and poses)'
+          : input.kind === 'location'
+            ? 'Google Flow environment/location reference sheet image prompt (empty space without people)'
+            : input.kind === 'prop'
+              ? 'Google Flow isolated prop/object turnaround design sheet image prompt (object only from multiple angles on plain solid white background with no scenery or people)'
+              : input.kind === 'revision'
+                ? 'concise English image editing/revision instruction for regenerating an existing image'
+                : input.kind === 'scene_image'
+                  ? 'Google Flow scene keyframe image prompt'
+                  : input.kind === 'thumbnail'
+                    ? 'YouTube thumbnail complete image generation prompt (including typography and layout)'
+                    : 'Google Flow Frames-to-Video camera motion and action prompt';
       const aspectHint = input.format === 'shorts' ? '9:16 vertical' : '16:9 widescreen';
       const isThumbnail = input.kind === 'thumbnail';
       const contextLines = [

@@ -34,7 +34,12 @@ import {
   FLOW_VIDEO_MODELS,
   FLOW_VIDEO_RESOLUTIONS,
 } from '../../shared/presets';
-import { buildAssetFilename, buildGenerationModelTag } from '../../shared/projectUtils';
+import {
+  buildAssetFilename,
+  buildGenerationModelTag,
+  getConsistencyAssetCategory,
+  getConsistencyAssetLabel,
+} from '../../shared/projectUtils';
 import { useAppStore } from '../store/useAppStore';
 import { toMediaUrl } from '../utils/mediaUrl';
 import { useDraggableModal } from '../utils/useDraggableModal';
@@ -95,7 +100,15 @@ export const GeneratorView: React.FC = () => {
   const [pausedInfo, setPausedInfo] = useState<{
     stage: 'characters' | 'scenes' | 'videos';
     targetIds?: string[];
+    revisionPrompt?: string;
+    useCurrentImageAsRef?: boolean;
   } | null>(null);
+  const [revisionTarget, setRevisionTarget] = useState<{
+    stage: 'characters' | 'scenes';
+    itemId: string;
+  } | null>(null);
+  const [revisionPromptDraft, setRevisionPromptDraft] = useState('');
+  const [revisionUseCurrentRef, setRevisionUseCurrentRef] = useState(true);
   const [flowBlockedMessage, setFlowBlockedMessage] = useState<string | null>(null);
   const [pendingFlowPick, setPendingFlowPick] = useState<{
     kind: 'character' | 'scene' | 'video';
@@ -205,6 +218,7 @@ export const GeneratorView: React.FC = () => {
     stage: 'characters' | 'scenes' | 'videos',
     targetIds?: string[],
     resumeFromUser = false,
+    revisionOptions?: { revisionPrompt?: string; useCurrentImageAsRef?: boolean },
   ) => {
     const usesBrowser =
       stage === 'videos'
@@ -243,7 +257,12 @@ export const GeneratorView: React.FC = () => {
       return;
     }
 
-    setPausedInfo({ stage, targetIds });
+    setPausedInfo({
+      stage,
+      targetIds,
+      revisionPrompt: revisionOptions?.revisionPrompt,
+      useCurrentImageAsRef: revisionOptions?.useCurrentImageAsRef,
+    });
     setFlowBlockedMessage(null);
     if (usesMuseCli) {
       clearFlowLogs();
@@ -257,6 +276,8 @@ export const GeneratorView: React.FC = () => {
         imageProvider,
         videoProvider,
         resumeFromUser,
+        revisionPrompt: revisionOptions?.revisionPrompt,
+        useCurrentImageAsRef: revisionOptions?.useCurrentImageAsRef,
       });
 
       if (
@@ -385,11 +406,105 @@ export const GeneratorView: React.FC = () => {
 
   const handleResume = async () => {
     if (pausedInfo) {
-      await runStage(pausedInfo.stage, pausedInfo.targetIds, true);
+      await runStage(pausedInfo.stage, pausedInfo.targetIds, true, {
+        revisionPrompt: pausedInfo.revisionPrompt,
+        useCurrentImageAsRef: pausedInfo.useCurrentImageAsRef,
+      });
     } else {
       await window.flowcut.resumeFlowAfterUser(project);
       setFlowRunning(false, false, '계속할 준비가 되었습니다.');
     }
+  };
+
+  const openMiniRevisionPrompt = (stage: 'characters' | 'scenes', itemId: string) => {
+    if (revisionTarget?.stage === stage && revisionTarget.itemId === itemId) {
+      setRevisionTarget(null);
+      return;
+    }
+    setRevisionTarget({ stage, itemId });
+    setRevisionPromptDraft('');
+    setRevisionUseCurrentRef(true);
+  };
+
+  const submitMiniRevisionPrompt = async (stage: 'characters' | 'scenes', itemId: string) => {
+    const trimmed = revisionPromptDraft.trim();
+    const useRef = revisionUseCurrentRef;
+    setRevisionTarget(null);
+    setRevisionPromptDraft('');
+    await runStage(stage, [itemId], false, {
+      revisionPrompt: trimmed || undefined,
+      useCurrentImageAsRef: useRef,
+    });
+  };
+
+  const renderMiniRevisionPromptBox = (stage: 'characters' | 'scenes', itemId: string) => {
+    if (revisionTarget?.stage !== stage || revisionTarget.itemId !== itemId) {
+      return null;
+    }
+    const hasRevision = revisionPromptDraft.trim().length > 0;
+    return (
+      <div className="mt-2 p-2.5 rounded-lg bg-zinc-900/95 border border-indigo-500/45 space-y-2 shadow-lg">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-semibold text-indigo-300">
+            수정안 프롬프트 (선택)
+          </span>
+          <button
+            type="button"
+            onClick={() => setRevisionTarget(null)}
+            className="p-0.5 rounded text-zinc-400 hover:text-white cursor-pointer"
+            title="닫기"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+        <textarea
+          rows={2}
+          autoFocus
+          value={revisionPromptDraft}
+          onChange={(e) => setRevisionPromptDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+              e.preventDefault();
+              void submitMiniRevisionPrompt(stage, itemId);
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              setRevisionTarget(null);
+            }
+          }}
+          placeholder="수정할 내용을 입력하세요 (예: 표정을 더 밝게, 배경을 노을빛으로... 비워두면 기존 프롬프트로 재생성)"
+          className="w-full px-2.5 py-1.5 rounded-md bg-zinc-950 border border-zinc-700 focus:border-indigo-500 focus:outline-none text-xs text-white resize-none"
+        />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label className="flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={revisionUseCurrentRef}
+              onChange={(e) => setRevisionUseCurrentRef(e.target.checked)}
+              className="rounded border-zinc-600 bg-zinc-950 text-indigo-500"
+            />
+            현재 이미지 참조해 수정
+          </label>
+          <div className="flex items-center gap-1.5 ml-auto">
+            <button
+              type="button"
+              onClick={() => setRevisionTarget(null)}
+              className="px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] text-zinc-300 cursor-pointer"
+            >
+              취소
+            </button>
+            <button
+              type="button"
+              disabled={flowRunning || busyItemId === itemId}
+              onClick={() => void submitMiniRevisionPrompt(stage, itemId)}
+              className="px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-[11px] font-semibold text-white flex items-center gap-1 cursor-pointer"
+            >
+              <RotateCcw className="w-3 h-3" />
+              {hasRevision ? '수정안 반영해 재생성' : '그대로 재생성'}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
   };
 
   const handleCancel = async () => {
@@ -401,7 +516,8 @@ export const GeneratorView: React.FC = () => {
   const getPickTargetLabel = (kind: 'character' | 'scene' | 'video', itemId: string): string => {
     if (kind === 'character') {
       const c = project.plan.characters.find((x) => x.id === itemId);
-      return c ? `캐릭터 '${c.name}' 이미지` : '캐릭터 이미지';
+      const label = getConsistencyAssetLabel(getConsistencyAssetCategory(c));
+      return c ? `${label} '${c.name}' 이미지` : '에셋 이미지';
     }
     const sc = project.plan.scenes.find((x) => x.id === itemId);
     if (!sc) return kind === 'video' ? '장면 영상' : '장면 이미지';
@@ -647,7 +763,7 @@ export const GeneratorView: React.FC = () => {
     });
     const label =
       kind === 'character'
-        ? '캐릭터 이미지를'
+        ? '에셋 이미지를'
         : kind === 'scene'
           ? '장면 이미지를'
           : '영상 클립을';
@@ -1152,124 +1268,152 @@ export const GeneratorView: React.FC = () => {
         </div>
       )}
 
-      {/* Stage 1: Character Sheets */}
+      {/* Stage 1: Consistency Asset Sheets (Characters / Locations / Props) */}
       <section className="p-4 rounded-2xl bg-zinc-900/70 border border-zinc-800 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-base font-bold text-white">
-            1) 캐릭터 이미지 ({project.plan.characters.length})
+            1) 일관성 에셋 이미지 — 캐릭터 · 공간 · 소품 ({project.plan.characters.length})
           </h3>
           <button
             onClick={() => void runStage('characters')}
             disabled={flowRunning || project.plan.characters.length === 0}
             className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-indigo-600 disabled:opacity-40 text-sm font-medium text-white cursor-pointer"
           >
-            캐릭터 일괄 생성
+            에셋 일괄 생성
           </button>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          {project.plan.characters.map((c) => (
-            <div key={c.id} className="p-3 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-sm font-semibold text-white truncate">{c.name}</span>
-                {renderBadge(c.status)}
-              </div>
-              <div
-                className={`aspect-video rounded-lg bg-zinc-900 border overflow-hidden flex items-center justify-center ${
-                  c.status === 'running' ? 'ego-holo-box' : 'border-zinc-800'
-                }`}
-              >
-                {c.status === 'running' ? (
-                  renderLivePreviewSlot('characters', c.id, c.name, c.description)
-                ) : c.assetPath ? (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setPreviewMedia({
-                        kind: 'image',
-                        src: toMediaUrl(c.assetPath!),
-                        filePath: c.assetPath!,
-                        title: c.name,
-                        subtitle: c.description,
-                      })
-                    }
-                    className="relative group w-full h-full flex items-center justify-center cursor-zoom-in"
-                    title="클릭해서 크게 보기"
-                  >
-                    <img
-                      src={toMediaUrl(c.assetPath)}
-                      alt={c.name}
-                      className="w-full h-full object-contain"
-                    />
-                    <span className="opacity-0 group-hover:opacity-100 transition-opacity absolute bottom-2 right-2 px-2 py-1 rounded-md bg-black/75 border border-white/15 text-xs font-medium text-white flex items-center gap-1 pointer-events-none">
-                      <Maximize2 className="w-3.5 h-3.5" /> 크게 보기
+          {project.plan.characters.map((c) => {
+            const assetCategory = getConsistencyAssetCategory(c);
+            const assetLabel = getConsistencyAssetLabel(assetCategory);
+            const badgeClass =
+              assetCategory === 'location'
+                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                : assetCategory === 'prop'
+                  ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                  : 'bg-pink-500/15 border-pink-500/40 text-pink-300';
+            const isRevisionOpen =
+              revisionTarget?.stage === 'characters' && revisionTarget.itemId === c.id;
+            return (
+              <div key={c.id} className="p-3 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span
+                      className={`shrink-0 px-1.5 py-0.5 rounded border text-[11px] font-semibold ${badgeClass}`}
+                    >
+                      {assetLabel}
                     </span>
-                  </button>
-                ) : (
-                  <span className="text-xs text-zinc-600">이미지 미생성</span>
-                )}
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                <button
-                  onClick={() => void runStage('characters', [c.id])}
-                  disabled={flowRunning || busyItemId === c.id}
-                  className="flex-1 py-1.5 px-2 rounded-lg bg-indigo-600/80 hover:bg-indigo-600 disabled:opacity-40 text-xs font-semibold text-white flex items-center justify-center gap-1 cursor-pointer"
+                    <span className="text-sm font-semibold text-white truncate">{c.name}</span>
+                  </div>
+                  {renderBadge(c.status)}
+                </div>
+                <div
+                  className={`aspect-video rounded-lg bg-zinc-900 border overflow-hidden flex items-center justify-center ${
+                    c.status === 'running' ? 'ego-holo-box' : 'border-zinc-800'
+                  }`}
                 >
-                  <RotateCcw className="w-3.5 h-3.5" /> 개별 생성
-                </button>
-                {imageProvider !== 'gemini-api' && (
+                  {c.status === 'running' ? (
+                    renderLivePreviewSlot('characters', c.id, c.name, c.description)
+                  ) : c.assetPath ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPreviewMedia({
+                          kind: 'image',
+                          src: toMediaUrl(c.assetPath!),
+                          filePath: c.assetPath!,
+                          title: `[${assetLabel}] ${c.name}`,
+                          subtitle: c.description,
+                        })
+                      }
+                      className="relative group w-full h-full flex items-center justify-center cursor-zoom-in"
+                      title="클릭해서 크게 보기"
+                    >
+                      <img
+                        src={toMediaUrl(c.assetPath)}
+                        alt={c.name}
+                        className="w-full h-full object-contain"
+                      />
+                      <span className="opacity-0 group-hover:opacity-100 transition-opacity absolute bottom-2 right-2 px-2 py-1 rounded-md bg-black/75 border border-white/15 text-xs font-medium text-white flex items-center gap-1 pointer-events-none">
+                        <Maximize2 className="w-3.5 h-3.5" /> 크게 보기
+                      </span>
+                    </button>
+                  ) : (
+                    <span className="text-xs text-zinc-600">이미지 미생성</span>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
                   <button
-                    type="button"
                     onClick={() =>
-                      void handleGrabLatest(
-                        'character',
-                        c.id,
-                        pendingFlowPick?.kind === 'character' && pendingFlowPick.itemId === c.id,
-                      )
+                      c.assetPath
+                        ? openMiniRevisionPrompt('characters', c.id)
+                        : void runStage('characters', [c.id])
                     }
                     disabled={flowRunning || busyItemId === c.id}
-                    className={`px-2.5 py-1.5 rounded-lg disabled:opacity-40 text-xs flex items-center gap-1 cursor-pointer ${
-                      pendingFlowPick?.kind === 'character' && pendingFlowPick.itemId === c.id
-                        ? 'bg-sky-500 hover:bg-sky-400 text-zinc-950 font-bold'
-                        : 'bg-zinc-800 hover:bg-zinc-700 text-sky-300'
+                    className={`flex-1 py-1.5 px-2 rounded-lg disabled:opacity-40 text-xs font-semibold text-white flex items-center justify-center gap-1 cursor-pointer ${
+                      isRevisionOpen
+                        ? 'bg-indigo-500 ring-1 ring-indigo-300'
+                        : 'bg-indigo-600/80 hover:bg-indigo-600'
                     }`}
-                    title="열린 브라우저에서 이미지 가져오기"
                   >
-                    <Download className="w-3.5 h-3.5" />{' '}
-                    {pendingFlowPick?.kind === 'character' && pendingFlowPick.itemId === c.id
-                      ? '선택 가져오기'
-                      : '가져오기'}
+                    <RotateCcw className="w-3.5 h-3.5" /> {c.assetPath ? '다시 생성' : '개별 생성'}
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => void handleCopyPrompt(c.visualPrompt, c.name)}
-                  className="px-2 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-300 cursor-pointer"
-                  title="프롬프트 복사"
-                >
-                  <Copy className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  onClick={() => void handleManualImport('character', c.id)}
-                  className="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-300 flex items-center gap-1 cursor-pointer"
-                  title="내 컴퓨터에서 이미지 선택"
-                >
-                  <Upload className="w-3.5 h-3.5" /> 파일
-                </button>
-                {c.assetPath && (
+                  {imageProvider !== 'gemini-api' && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleGrabLatest(
+                          'character',
+                          c.id,
+                          pendingFlowPick?.kind === 'character' && pendingFlowPick.itemId === c.id,
+                        )
+                      }
+                      disabled={flowRunning || busyItemId === c.id}
+                      className={`px-2.5 py-1.5 rounded-lg disabled:opacity-40 text-xs flex items-center gap-1 cursor-pointer ${
+                        pendingFlowPick?.kind === 'character' && pendingFlowPick.itemId === c.id
+                          ? 'bg-sky-500 hover:bg-sky-400 text-zinc-950 font-bold'
+                          : 'bg-zinc-800 hover:bg-zinc-700 text-sky-300'
+                      }`}
+                      title="열린 브라우저에서 이미지 가져오기"
+                    >
+                      <Download className="w-3.5 h-3.5" />{' '}
+                      {pendingFlowPick?.kind === 'character' && pendingFlowPick.itemId === c.id
+                        ? '선택 가져오기'
+                        : '가져오기'}
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => handleDeleteAsset('character', c.id)}
-                    disabled={flowRunning || busyItemId === c.id}
-                    className="px-2 py-1.5 rounded-lg bg-zinc-800 hover:bg-red-600/80 disabled:opacity-40 text-xs text-zinc-400 hover:text-white cursor-pointer"
-                    title="캐릭터 이미지 삭제"
+                    onClick={() => void handleCopyPrompt(c.visualPrompt, c.name)}
+                    className="px-2 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-300 cursor-pointer"
+                    title="프롬프트 복사"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    <Copy className="w-3.5 h-3.5" />
                   </button>
-                )}
+                  <button
+                    onClick={() => void handleManualImport('character', c.id)}
+                    className="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-300 flex items-center gap-1 cursor-pointer"
+                    title="내 컴퓨터에서 이미지 선택"
+                  >
+                    <Upload className="w-3.5 h-3.5" /> 파일
+                  </button>
+                  {c.assetPath && (
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteAsset('character', c.id)}
+                      disabled={flowRunning || busyItemId === c.id}
+                      className="px-2 py-1.5 rounded-lg bg-zinc-800 hover:bg-red-600/80 disabled:opacity-40 text-xs text-zinc-400 hover:text-white cursor-pointer"
+                      title={`${assetLabel} 이미지 삭제`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+                {renderMiniRevisionPromptBox('characters', c.id)}
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </section>
 
@@ -1336,6 +1480,30 @@ export const GeneratorView: React.FC = () => {
                   <span className="text-sm font-semibold text-white truncate">{sc.title}</span>
                 </div>
                 <p className="text-sm text-zinc-400 line-clamp-2">{sc.narration || '(내레이션 없음)'}</p>
+                {sc.characterIds.length > 0 && (
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {sc.characterIds
+                      .map((cid) => project.plan.characters.find((a) => a.id === cid))
+                      .filter((a): a is NonNullable<typeof a> => Boolean(a))
+                      .map((asset) => {
+                        const cat = getConsistencyAssetCategory(asset);
+                        return (
+                          <span
+                            key={asset.id}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-[11px] text-zinc-300"
+                          >
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full ${
+                                asset.assetPath ? 'bg-emerald-400' : 'bg-zinc-600'
+                              }`}
+                            />
+                            <span className="text-zinc-500">{getConsistencyAssetLabel(cat)}</span>
+                            <span>{asset.name}</span>
+                          </span>
+                        );
+                      })}
+                  </div>
+                )}
                 {sc.error && <p className="text-xs text-red-400">{sc.error}</p>}
               </div>
 
@@ -1382,11 +1550,20 @@ export const GeneratorView: React.FC = () => {
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   <button
-                    onClick={() => void runStage('scenes', [sc.id])}
+                    onClick={() =>
+                      sc.imagePath
+                        ? openMiniRevisionPrompt('scenes', sc.id)
+                        : void runStage('scenes', [sc.id])
+                    }
                     disabled={flowRunning || busyItemId === sc.id}
-                    className="flex-1 py-1.5 px-2 rounded bg-zinc-800 hover:bg-indigo-600 disabled:opacity-40 text-xs font-medium text-zinc-100 cursor-pointer"
+                    className={`flex-1 py-1.5 px-2 rounded disabled:opacity-40 text-xs font-medium text-zinc-100 flex items-center justify-center gap-1 cursor-pointer ${
+                      revisionTarget?.stage === 'scenes' && revisionTarget.itemId === sc.id
+                        ? 'bg-indigo-500 ring-1 ring-indigo-300'
+                        : 'bg-zinc-800 hover:bg-indigo-600'
+                    }`}
                   >
-                    이미지 생성
+                    {sc.imagePath && <RotateCcw className="w-3.5 h-3.5" />}
+                    {sc.imagePath ? '다시 생성' : '이미지 생성'}
                   </button>
                   {imageProvider !== 'gemini-api' && (
                     <button
@@ -1437,6 +1614,7 @@ export const GeneratorView: React.FC = () => {
                     </button>
                   )}
                 </div>
+                {renderMiniRevisionPromptBox('scenes', sc.id)}
               </div>
 
               {/* Scene Video Clip */}
