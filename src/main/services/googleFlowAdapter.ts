@@ -253,9 +253,82 @@ const tryClickAny = async (selectorList, label) => {
   return false;
 };
 
+const dismissFlowConsentDialogs = async () => {
+  let dismissedAny = false;
+  for (let pass = 0; pass < 3; pass++) {
+    const dismissSel = await page.evaluate(() => {
+      document.querySelectorAll("[data-flowcut-dialog-dismiss]").forEach((el) => el.removeAttribute("data-flowcut-dialog-dismiss"));
+      const isVis = (el) => {
+        const st = getComputedStyle(el);
+        const r = el.getBoundingClientRect();
+        return st.display !== "none" && st.visibility !== "hidden" && parseFloat(st.opacity || "1") > 0.05 && r.width >= 16 && r.height >= 16;
+      };
+      const isEnabledBtn = (b) =>
+        isVis(b) &&
+        !b.hasAttribute("disabled") &&
+        b.getAttribute("aria-disabled") !== "true";
+      const consentTitleRe = /이\\s*이미지를\\s*사용할\\s*권리|필요한\\s*권리를\\s*보유|금지된\\s*사용\\s*정책|Rights\\s*to\\s*use\\s*this\\s*(image|media|file)|Prohibited\\s*Use\\s*Policy|necessary\\s*rights/i;
+      const consentAcceptRe = /^(동의|동의함|동의하고\\s*계속|Agree|I\\s*agree|Accept|Accept\\s*all)$/i;
+      const acceptRe = /^(확인|알겠습니다|계속|계속하기|동의|동의함|동의하고\\s*계속|시작하기|건너뛰기|나중에|닫기|배너\\s*닫기|OK|Got it|Continue|Agree|I agree|Accept|Accept all|Get started|Skip|Not now|Dismiss|Close)$/i;
+      const excludeRe = /삭제|Delete|Remove|로그아웃|Sign out|Log out|초기화|Reset|취소|Cancel/i;
+
+      const bodyText = document.body?.innerText || "";
+      if (consentTitleRe.test(bodyText)) {
+        const candidates = [...document.querySelectorAll('button, [role="button"]')].filter(isEnabledBtn).filter((b) => {
+          const txt = (b.innerText || "").trim().replace(/\\s+/g, " ");
+          const aria = (b.getAttribute("aria-label") || "").trim().replace(/\\s+/g, " ");
+          if (excludeRe.test(txt) || excludeRe.test(aria)) return false;
+          return consentAcceptRe.test(txt) || consentAcceptRe.test(aria);
+        });
+        if (candidates.length > 0) {
+          const best = candidates[candidates.length - 1];
+          best.setAttribute("data-flowcut-dialog-dismiss", "1");
+          return '[data-flowcut-dialog-dismiss="1"]';
+        }
+      }
+
+      const dialogs = [...document.querySelectorAll('dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"]')].filter(isVis);
+      for (const dlg of dialogs.slice().reverse()) {
+        const dlgText = (dlg.innerText || "").trim();
+        const isConsentDlg = consentTitleRe.test(dlgText);
+        if (!isConsentDlg && /미디어\\s*업로드|Upload\\s*media|프롬프트에\\s*추가|Add\\s*to\\s*prompt/i.test(dlgText)) continue;
+        if (/captcha|recaptcha|turnstile|보안\\s*문자|로봇이\\s*아닙니다/i.test(dlgText)) continue;
+        const btns = [...dlg.querySelectorAll('button, [role="button"]')].filter(isEnabledBtn);
+        const target = btns.find((b) => {
+          const txt = (b.innerText || "").trim().replace(/\\s+/g, " ");
+          const aria = (b.getAttribute("aria-label") || "").trim().replace(/\\s+/g, " ");
+          if (excludeRe.test(txt) || excludeRe.test(aria)) return false;
+          return acceptRe.test(txt) || acceptRe.test(aria);
+        });
+        if (target) {
+          target.setAttribute("data-flowcut-dialog-dismiss", "1");
+          return '[data-flowcut-dialog-dismiss="1"]';
+        }
+      }
+      return "";
+    }).catch(() => "");
+    if (!dismissSel) break;
+    dismissedAny = true;
+    const clicked = await page
+      .click(dismissSel, { label: "dismiss Flow consent dialog", timeout: 3000 })
+      .then(() => true)
+      .catch(() => false);
+    if (!clicked) {
+      await page.evaluate((sel) => {
+        const el = document.querySelector(sel);
+        if (el) el.click();
+      }, dismissSel).catch(() => {});
+    }
+    await sleep(500);
+  }
+  return dismissedAny;
+};
+
 // 1. Ensure inside a Flow project (click New project if landing page)
+await dismissFlowConsentDialogs();
 await tryClickAny(${JSON.stringify(selectors.newProjectButton)}, "open or create Flow project");
 await sleep(800);
+await dismissFlowConsentDialogs();
 
 // 2. Switch mode tab (Image vs Frames to Video)
 await tryClickAny(${JSON.stringify(modeSelector)}, "switch generation mode");
@@ -290,9 +363,11 @@ if (refFiles.length > 0) {
     }
   }
   await sleep(1200);
+  await dismissFlowConsentDialogs();
 }
 
 // 4. Fill prompt
+await dismissFlowConsentDialogs();
 let filled = false;
 for (const sel of ${JSON.stringify(selectors.promptTextarea)}.split(",").map((s) => s.trim()).filter(Boolean)) {
   try {
@@ -326,6 +401,8 @@ const clickedGen = await tryClickAny(${JSON.stringify(selectors.generateButton)}
 if (!clickedGen) {
   await page.keyboard.press("Enter");
 }
+await sleep(600);
+await dismissFlowConsentDialogs();
 
 // 6. Wait for newly rendered asset & Download
 const beforeMediaSnapshot = await page.evaluate(() => {
@@ -339,6 +416,7 @@ let newMediaUrl = "";
 
 while (Date.now() - startTime < timeoutMs) {
   await sleep(3000);
+  await dismissFlowConsentDialogs();
   const currentMedia = await page.evaluate((isVideo) => {
     const nodes = [...document.querySelectorAll(isVideo ? "video, video source" : "img")];
     return nodes

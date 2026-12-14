@@ -532,10 +532,12 @@ if (!list.length) {
     expect(propSheet).toContain('no background');
     expect(propSheet).toContain('no people');
 
-    // Locations keep their environment prompt unchanged
-    expect(applyConsistencyAssetSheetPrompt('Cozy wooden cafe interior', 'location')).toBe(
-      'Cozy wooden cafe interior',
-    );
+    // Locations enforce a single continuous full-frame empty environment shot
+    const locSheet = applyConsistencyAssetSheetPrompt('Cozy wooden cafe interior', 'location');
+    expect(locSheet).toContain('Cozy wooden cafe interior');
+    expect(locSheet).toContain('NO split-screen');
+    expect(locSheet).toContain('NO people');
+    expect(locSheet).toContain('NO animals');
   });
 
   it('respects includeNarration toggle and narrationLanguage selection in plan parsing and web AI prompt', () => {

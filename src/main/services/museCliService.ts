@@ -109,7 +109,7 @@ export function formatMuseCliPrompt(
       return `Generate a ${aspectRatio} image: ${prompt}`;
     }
     if (hasRefs) {
-      return `Using the attached reference image(s), strictly preserve the exact same character face, hairstyle, outfit/clothing, environment/location layout, key props, accessories, colors, and art style (do NOT change the character's clothes or uniform), create a high-quality ${aspectRatio} image (no text, no watermarks): ${prompt}`;
+      return `Using the attached reference image(s), render ONE single continuous full-frame scene filling the entire canvas (strictly NO split-screen, NO stacked panels, NO multi-panel sheet layout, NO collage). Strictly preserve the EXACT same environment/location architecture, walls, roofline, doors/windows, furniture layout, background colors, and lighting from the location reference (do NOT redesign the room or building), as well as the exact same character face, hairstyle, outfit/clothing, key props, and art style (do NOT change the character's clothes or uniform), create a high-quality ${aspectRatio} image (no text, no watermarks): ${prompt}`;
     }
     return `Create a high-quality ${aspectRatio} image (no text, no watermarks): ${prompt}`;
   }

@@ -456,6 +456,7 @@ export interface FlowGenerationConfig {
   videoResolution: FlowVideoResolution;
   videoDurationSec?: number;
   outputCount: 1 | 2 | 3 | 4;
+  promptSafetySanitize?: boolean;
 }
 
 export interface FlowSelectorConfig {
@@ -496,6 +497,7 @@ export interface AppSettings {
   flowVideoResolution: FlowVideoResolution;
   flowVideoDurationSec: number;
   flowOutputCount: 1 | 2 | 3 | 4;
+  flowPromptSafetySanitize: boolean;
   planningModel: 'gemini-4-hydrogen' | 'gemini-3.5-flash-lite' | 'gemini-4-neon';
   ttsModel: 'gemini-3.8-flash-tts' | 'gemini-3.8-flash-lite-tts';
   ttsVoice: string;
@@ -510,6 +512,7 @@ export interface AppSettings {
   customWhisperPath: string;
   customMuseCliPath: string;
   projectsRootDir: string;
+  managedToolsRootDir: string;
   hasYoutubeClientConfig: boolean;
   youtubeClientId: string;
   youtubeConnectedChannel?: {

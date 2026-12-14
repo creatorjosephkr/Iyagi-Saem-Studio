@@ -1154,6 +1154,23 @@ export const GeneratorView: React.FC = () => {
                   <option value={4}>4개 (x4)</option>
                 </select>
               </div>
+
+              <label
+                className="flex items-center gap-1.5 text-xs text-zinc-300 cursor-pointer select-none px-2 py-1 rounded-lg bg-zinc-900/70 border border-zinc-700/80 hover:border-zinc-600"
+                title="Google Flow 미성년자 정책 오탐을 줄이기 위해 girl/chibi/hugging 등 유발 표현을 성인·중립 표현으로 자동 순화해 전송합니다."
+              >
+                <input
+                  type="checkbox"
+                  checked={settings?.flowPromptSafetySanitize !== false}
+                  onChange={(e) =>
+                    void updateSettings({
+                      flowPromptSafetySanitize: e.target.checked,
+                    })
+                  }
+                  className="accent-indigo-500 rounded"
+                />
+                <span>오탐 방지 순화</span>
+              </label>
             </div>
           </div>
         )}

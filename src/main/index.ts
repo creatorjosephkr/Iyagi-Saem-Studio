@@ -33,6 +33,10 @@ import type {
 } from '../shared/types';
 import { ProjectStore } from './projectStore';
 import { SettingsStore } from './settingsStore';
+import {
+  type ManagedToolsMigrationMode,
+  migrateManagedToolsRootDir,
+} from './services/managedToolsStorage';
 import { convertVectorToPng, convertVectorToSvg, isVectorImagePath } from './services/vectorConverter';
 import { checkEgoBrowserStatus, listEgoBrowserProfiles } from './services/egoBrowserService';
 import {
@@ -140,16 +144,28 @@ let activeWhisperInstallPromise: Promise<{ binPath: string; modelPath: string }>
 let activeMuseCliInstallAbort: AbortController | null = null;
 let activeMuseCliInstallPromise: Promise<{ binPath: string; version?: string }> | null = null;
 
+let managedToolsRootDirCache: string | null = null;
+
+function getManagedToolsRootDir(): string {
+  return managedToolsRootDirCache || app.getPath('userData');
+}
+
+function syncManagedToolsRootDir(dir?: string): void {
+  const next = dir && dir.trim() ? path.resolve(dir.trim()) : app.getPath('userData');
+  managedToolsRootDirCache = next;
+  setManagedFfmpegBinDir(getManagedFfmpegBinDir());
+}
+
 function getManagedSa3RootDir(): string {
-  return path.join(app.getPath('userData'), 'sa3');
+  return path.join(getManagedToolsRootDir(), 'sa3');
 }
 
 function getManagedFfmpegBinDir(): string {
-  return path.join(app.getPath('userData'), 'ffmpeg', 'bin');
+  return path.join(getManagedToolsRootDir(), 'ffmpeg', 'bin');
 }
 
 function getManagedWhisperRootDir(): string {
-  return path.join(app.getPath('userData'), 'whisper');
+  return path.join(getManagedToolsRootDir(), 'whisper');
 }
 
 function getMimeType(filePath: string): string {
@@ -558,6 +574,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('settings:get', () => settingsStore.getPublicSettings());
   ipcMain.handle('settings:update', async (_e, patch) => {
     const updated = await settingsStore.updateSettings(patch);
+    syncManagedToolsRootDir(updated.managedToolsRootDir);
     nativeTheme.themeSource = updated.theme === 'light' ? 'light' : 'dark';
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.setBackgroundColor(updated.theme === 'light' ? '#f4f5f7' : '#09090b');
@@ -1039,7 +1056,7 @@ function registerIpcHandlers(): void {
 
     const removed: string[] = [];
     const managedTargets: Array<{ label: string; dir: string }> = [
-      { label: 'FFmpeg', dir: path.join(app.getPath('userData'), 'ffmpeg') },
+      { label: 'FFmpeg', dir: path.join(getManagedToolsRootDir(), 'ffmpeg') },
       { label: 'Whisper', dir: getManagedWhisperRootDir() },
       { label: 'SA3', dir: getManagedSa3RootDir() },
     ];
@@ -1067,6 +1084,46 @@ function registerIpcHandlers(): void {
 
     return { ok: true, removed, message };
   });
+
+  ipcMain.handle(
+    'system:changeManagedToolsRootDir',
+    async (
+      _e,
+      params: { targetDir: string; mode: ManagedToolsMigrationMode },
+    ) => {
+      if (
+        activeFfmpegInstallPromise ||
+        activeWhisperInstallPromise ||
+        activeSa3InstallPromise
+      ) {
+        return {
+          ok: false,
+          changed: false,
+          mode: params.mode,
+          moved: [],
+          removed: [],
+          managedToolsRootDir: getManagedToolsRootDir(),
+          message: '도구 또는 모델 설치가 진행 중입니다. 완료되거나 취소된 후 경로를 변경해주세요.',
+        };
+      }
+
+      const oldRootDir = getManagedToolsRootDir();
+      const result = await migrateManagedToolsRootDir({
+        oldRootDir,
+        newRootDir: params.targetDir,
+        mode: params.mode,
+      });
+
+      if (result.ok && result.changed) {
+        await settingsStore.updateSettings({
+          managedToolsRootDir: result.managedToolsRootDir,
+        });
+        syncManagedToolsRootDir(result.managedToolsRootDir);
+      }
+
+      return result;
+    },
+  );
 
   ipcMain.handle(
     'bgm:generate',
@@ -1542,6 +1599,7 @@ function registerIpcHandlers(): void {
           videoResolution: settings.flowVideoResolution,
           videoDurationSec: settings.flowVideoDurationSec,
           outputCount: settings.flowOutputCount,
+          promptSafetySanitize: settings.flowPromptSafetySanitize,
         },
         customEgoPath: settings.customEgoBrowserPath,
         customFfmpegPath: settings.customFfmpegPath,
@@ -1704,6 +1762,7 @@ function registerIpcHandlers(): void {
           videoResolution: settings.flowVideoResolution,
           videoDurationSec: settings.flowVideoDurationSec,
           outputCount: settings.flowOutputCount,
+          promptSafetySanitize: settings.flowPromptSafetySanitize,
         },
         customEgoPath: settings.customEgoBrowserPath,
         resumeFromUser: params.resumeFromUser,
@@ -1832,6 +1891,7 @@ function registerIpcHandlers(): void {
           videoResolution: settings.flowVideoResolution,
           videoDurationSec: settings.flowVideoDurationSec,
           outputCount: settings.flowOutputCount,
+          promptSafetySanitize: settings.flowPromptSafetySanitize,
         },
         customEgoPath: settings.customEgoBrowserPath,
         resumeFromUser: params.resumeFromUser,
@@ -1990,6 +2050,7 @@ function registerIpcHandlers(): void {
           videoResolution: settings.flowVideoResolution,
           videoDurationSec: settings.flowVideoDurationSec,
           outputCount: settings.flowOutputCount,
+          promptSafetySanitize: settings.flowPromptSafetySanitize,
         },
         customEgoPath: settings.customEgoBrowserPath,
         resumeFromUser: params.resumeFromUser,
@@ -2274,6 +2335,8 @@ if (!gotSingleInstanceLock) {
         app.dock?.setIcon(iconPath);
       }
     }
+    const initialSettings = await settingsStore.getPublicSettings();
+    syncManagedToolsRootDir(initialSettings.managedToolsRootDir);
     registerMediaProtocol();
     registerIpcHandlers();
     setupApplicationMenu();

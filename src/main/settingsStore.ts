@@ -28,6 +28,7 @@ interface StoredSettings {
   flowVideoResolution: AppSettings['flowVideoResolution'];
   flowVideoDurationSec: number;
   flowOutputCount: AppSettings['flowOutputCount'];
+  flowPromptSafetySanitize: boolean;
   planningModel: AppSettings['planningModel'];
   ttsModel: AppSettings['ttsModel'];
   ttsVoice: string;
@@ -42,6 +43,7 @@ interface StoredSettings {
   customWhisperPath: string;
   customMuseCliPath: string;
   projectsRootDir: string;
+  managedToolsRootDir: string;
   youtubeClientId: string;
   youtubeClientSecretEnc?: string;
   youtubeTokensEnc?: string;
@@ -213,6 +215,7 @@ export class SettingsStore {
       flowVideoResolution: '360p',
       flowVideoDurationSec: 0,
       flowOutputCount: 1,
+      flowPromptSafetySanitize: true,
       planningModel: 'gemini-4-hydrogen',
       ttsModel: 'gemini-3.8-flash-tts',
       ttsVoice: 'Kore',
@@ -227,6 +230,7 @@ export class SettingsStore {
       customWhisperPath: '',
       customMuseCliPath: '',
       projectsRootDir: path.join(app.getPath('documents'), 'IyagiSaemStudioProjects'),
+      managedToolsRootDir: app.getPath('userData'),
       youtubeClientId: '',
       flowSelectors: { ...DEFAULT_FLOW_SELECTORS },
       customArtStyles: [],
@@ -280,6 +284,7 @@ export class SettingsStore {
       flowVideoResolution: raw.flowVideoResolution ?? '360p',
       flowVideoDurationSec: raw.flowVideoDurationSec ?? 0,
       flowOutputCount: raw.flowOutputCount,
+      flowPromptSafetySanitize: raw.flowPromptSafetySanitize !== false,
       planningModel: raw.planningModel,
       ttsModel: raw.ttsModel,
       ttsVoice: raw.ttsVoice,
@@ -294,6 +299,7 @@ export class SettingsStore {
       customWhisperPath: raw.customWhisperPath,
       customMuseCliPath: raw.customMuseCliPath ?? '',
       projectsRootDir: raw.projectsRootDir,
+      managedToolsRootDir: raw.managedToolsRootDir?.trim() || app.getPath('userData'),
       hasYoutubeClientConfig: Boolean(raw.youtubeClientId && ytSecret),
       youtubeClientId: raw.youtubeClientId,
       youtubeConnectedChannel:
@@ -359,6 +365,9 @@ export class SettingsStore {
         ? clamped
         : 1);
     }
+    if (typeof patch.flowPromptSafetySanitize === 'boolean') {
+      next.flowPromptSafetySanitize = patch.flowPromptSafetySanitize;
+    }
     if (patch.planningModel) next.planningModel = patch.planningModel;
     if (patch.ttsModel) next.ttsModel = patch.ttsModel;
     if (patch.ttsVoice) next.ttsVoice = patch.ttsVoice;
@@ -384,6 +393,9 @@ export class SettingsStore {
     if (typeof patch.customMuseCliPath === 'string') next.customMuseCliPath = patch.customMuseCliPath.trim();
     if (typeof patch.projectsRootDir === 'string' && patch.projectsRootDir.trim()) {
       next.projectsRootDir = patch.projectsRootDir.trim();
+    }
+    if (typeof patch.managedToolsRootDir === 'string' && patch.managedToolsRootDir.trim()) {
+      next.managedToolsRootDir = patch.managedToolsRootDir.trim();
     }
     if (typeof patch.youtubeClientId === 'string') next.youtubeClientId = patch.youtubeClientId.trim();
     if (patch.flowSelectors) {

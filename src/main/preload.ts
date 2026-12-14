@@ -165,6 +165,18 @@ export interface FlowCutApi {
     removed: string[];
     message: string;
   }>;
+  changeManagedToolsRootDir: (params: {
+    targetDir: string;
+    mode: 'move' | 'delete_and_reinstall';
+  }) => Promise<{
+    ok: boolean;
+    changed: boolean;
+    mode: 'move' | 'delete_and_reinstall';
+    moved: string[];
+    removed: string[];
+    managedToolsRootDir: string;
+    message: string;
+  }>;
 
   // Ego Browser + Google Flow
   openFlowWorkspace: (project: ProjectData) => Promise<number | null>;
@@ -399,6 +411,8 @@ const api: FlowCutApi = {
   installMuseCli: () => ipcRenderer.invoke('museCli:install'),
   cancelMuseCliInstall: () => ipcRenderer.invoke('museCli:cancelInstall'),
   uninstallAllManagedTools: () => ipcRenderer.invoke('system:uninstallAllManagedTools'),
+  changeManagedToolsRootDir: (params) =>
+    ipcRenderer.invoke('system:changeManagedToolsRootDir', params),
 
   openFlowWorkspace: (project) => ipcRenderer.invoke('flow:openWorkspace', project),
   runFlowStage: (params) => ipcRenderer.invoke('flow:runStage', params),

@@ -11,6 +11,7 @@ import {
   buildEffectiveVideoPrompt,
   buildGenerationModelTag,
   getConsistencyAssetCategory,
+  sanitizeFlowPromptForSafety,
 } from '../../shared/projectUtils';
 import type {
   ContentPlan,
@@ -225,6 +226,7 @@ export function buildWebAiPlanPrompt(input: PlanGenerationInput): string {
         : '내레이션 미포함 — 모든 장면의 narration은 반드시 빈 문자열 ""로 비우고 시각 연출과 BGM 중심으로 구성'
     }`,
     '- 등장인물 국적/성별/연령대 규칙: 인간 등장인물의 국적은 기본적으로 한국인(Korean)으로 설정하세요(주제나 추가 요청에서 외국인·동물·가상 캐릭터를 명시한 경우 제외). 성별과 연령대는 주제와 상황에 가장 어울리도록 자동 설정하되, 추가 기획 요청 사항에 지정된 경우 최우선 반영하세요. 모든 영문 프롬프트(visualPrompt, imagePrompt, videoPrompt, thumbnailPlan.visualPrompt)에도 한국인(Korean)과 성별·연령대를 일관되게 명시하세요.',
+    '- Google Flow 정책 오탐 방지 규칙: 모든 영문/한글 imagePrompt·videoPrompt에서 신체 부위·밀착 접촉 표현("chest", "body", "slides hands under", "hand contact", "presses cheek against", "nuzzles", "cuddling", "hugging tightly")과 미성년자 오인 유발 단어("girl", "boy", "child", "tiny", "chibi", 불필요한 "the mother") 사용을 피하고, "gently holds and smiles warmly", "standing peacefully beside"처럼 단순하고 중립적인 동작으로 묘사하세요.',
     '',
     '아래 항목이 들어간 하나의 JSON 코드 블록(```json ... ```)으로 정리해 주세요:',
     '- titleCandidates: 제목 후보 2개 배열',
@@ -233,7 +235,7 @@ export function buildWebAiPlanPrompt(input: PlanGenerationInput): string {
     '- hook: 첫 2초 시선 집중 한국어 멘트',
     '- summary: 영상 전체 한 줄 요약 (한국어)',
     '- characters: [{ "key": "char1", "name": "캐릭터 이름", "description": "한국어 설명", "visualPrompt": "English character turnaround sheet prompt with Korean nationality, gender, age, art style, multiple angles (front/side/three-quarter/back), varied facial expressions and poses, subject only isolated on plain solid white background, no background, no scenery", "visualPromptKo": "위 visualPrompt와 1:1 대응하는 자연스러운 한국어 캐릭터 시트 프롬프트 (배경 없이 다양한 각도·표정·자세 포함)" }]',
-    '- locations: 주요 반복 공간/배경 에셋 1~3곳 [{ "key": "loc1", "name": "공간 이름", "description": "한국어 설명", "visualPrompt": "English empty environment reference sheet prompt without people, matching art style", "visualPromptKo": "위 visualPrompt와 1:1 대응하는 자연스러운 한국어 공간 시트 프롬프트" }]',
+    '- locations: 주요 반복 공간/배경 에셋 1~3곳 (중요: 같은 물리적 장소를 낮/저녁·조명·날씨 변화만으로 별도 공간으로 나누지 말고 물리적 장소당 반드시 1개만 생성하며, 시간대·조명 변화는 각 장면의 imagePrompt에만 묘사하세요) [{ "key": "loc1", "name": "공간 이름", "description": "한국어 설명", "visualPrompt": "English single full-frame COMPLETELY EMPTY unoccupied establishing shot prompt with strictly NO people, NO characters, NO animals, NO pets anywhere, ONE single uninterrupted view filling the entire frame, strictly no split-screen, no multi-panel collage, no multiple angles in one image, matching art style", "visualPromptKo": "위 visualPrompt와 1:1 대응하는 자연스러운 한국어 단일 컷 빈 공간 배경 프롬프트 (인물·동물·캐릭터 절대 없음, 분할 화면·다중 컷 금지)" }]',
     '- props: 이야기에 반복 등장하거나 중요한 핵심 소품 1~3개 (없으면 빈 배열) [{ "key": "prop1", "name": "소품 이름", "description": "한국어 설명", "visualPrompt": "English isolated prop turnaround design sheet prompt showing the object only from multiple angles (front/side/three-quarter/detail views) on plain solid white background, no background, no scenery, no people, matching art style", "visualPromptKo": "위 visualPrompt와 1:1 대응하는 자연스러운 한국어 소품 시트 프롬프트 (배경 없이 다양한 각도 포함)" }]',
     `- scenes: ${
       hasExplicitSceneCount ? `정확히 ${suggestedScenes}개 장면 ` : ''
@@ -462,9 +464,27 @@ ${body}
   ${captchaHelperSnippet}
   const href = location.href;
   const text = document.body?.innerText || "";
+  const isVis = (el) => {
+    const st = getComputedStyle(el);
+    if (st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity || "1") === 0) return false;
+    const r = el.getBoundingClientRect();
+    return r.width >= 16 && r.height >= 12;
+  };
   const isAuthPage = href.includes("auth.openai.com") || href.includes("/auth/login");
+  const hasProfileBtn = [...document.querySelectorAll('[data-testid="profile-button"], button[aria-label*="프로필"], button[aria-label*="Profile"]')].some(isVis);
+  const hasVisibleLoginControl = !hasProfileBtn && (
+    [...document.querySelectorAll('button[data-testid="login-button"], a[data-testid="login-button"], button[data-testid="signup-button"], a[href*="/auth/login"]')].some(isVis) ||
+    [...document.querySelectorAll('header button, header a, nav button, nav a, [role="dialog"] button, [role="dialog"] a')].filter(isVis).some((el) => {
+      const t = (el.innerText || "").trim().replace(/\\s+/g, " ");
+      return /^(Log in|Sign up|Sign up for free|로그인|회원가입|무료로 회원가입)$/i.test(t);
+    })
+  );
+  const hasLoginModal = [...document.querySelectorAll('dialog, [role="dialog"], [aria-modal="true"]')].filter(isVis).some((dlg) => {
+    const dt = (dlg.innerText || "").trim();
+    return /계속하려면\\s*로그인|로그인\\s*또는\\s*회원가입|Log\\s*in\\s*or\\s*sign\\s*up|Welcome\\s*back|다시\\s*오신\\s*것을/i.test(dt);
+  });
   const hasPromptBox = Boolean(document.querySelector('#prompt-textarea, textarea, [contenteditable="true"]'));
-  const hasLoginBtn = /Log in|Sign up|로그인|회원가입/i.test(text) && !hasPromptBox;
+  const hasLoginBtn = hasVisibleLoginControl || hasLoginModal || (/Log in|Sign up|로그인|회원가입/i.test(text) && !hasPromptBox);
   const hasCaptcha = hasVisibleCaptchaChallenge();
   return { isAuthPage, hasLoginBtn, hasCaptcha, href };`
         : provider === 'gemini-web'
@@ -2141,6 +2161,31 @@ for (let attempt = 0; attempt < 2; attempt++) {
 
   while (Date.now() - startTime < maxWaitMs) {
     await sleep(1500);
+    if (${provider === 'chatgpt' ? 'true' : 'false'}) {
+      const needsChatGptLogin = await page.evaluate(() => {
+        const href = location.href;
+        if (href.includes("auth.openai.com") || href.includes("/auth/login")) return true;
+        const isVis = (el) => {
+          const st = getComputedStyle(el);
+          if (st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity || "1") === 0) return false;
+          const r = el.getBoundingClientRect();
+          return r.width >= 16 && r.height >= 12;
+        };
+        return [...document.querySelectorAll('dialog, [role="dialog"], [aria-modal="true"]')].filter(isVis).some((dlg) => {
+          const dt = (dlg.innerText || "").trim();
+          return /계속하려면\\s*로그인|로그인\\s*또는\\s*회원가입|Log\\s*in\\s*or\\s*sign\\s*up|Welcome\\s*back|다시\\s*오신\\s*것을/i.test(dt);
+        });
+      }).catch(() => false);
+      if (needsChatGptLogin) {
+        await task.handOff();
+        emitResult({
+          status: "needs_user_action",
+          taskSpaceId: task.spaceId,
+          message: "Ego 브라우저에서 ChatGPT 로그인을 완료한 뒤 [완료 후 계속하기]를 눌러주세요."
+        });
+        return;
+      }
+    }
     const state = await readLatestTurnState();
 
     if (state.count > beforeCount) {
@@ -2475,8 +2520,12 @@ emitResult({
     const isFlow = provider === 'google-flow';
     const isMuse = provider === 'muse-ai';
     const hasRefs = existingRefs.length > 0;
+    const effectiveFlowPrompt =
+      isFlow && flowGenConfig?.promptSafetySanitize !== false
+        ? sanitizeFlowPromptForSafety(prompt)
+        : prompt;
     const formattedPrompt = isFlow
-      ? `${prompt} Aspect ratio ${aspectRatio}.`
+      ? `${effectiveFlowPrompt} Aspect ratio ${aspectRatio}.`
       : isMuse
         ? mode === 'image'
           ? hasRefs
@@ -2757,28 +2806,67 @@ const TARGET_FLOW_PROJECT_URL = ${JSON.stringify(targetFlowProjectUrl)};
 const REQUIRE_NEW_FLOW_PROJECT = ${requireNewFlowProject ? 'true' : 'false'};
 
 const dismissFlowAnnouncementDialogs = async () => {
+  let dismissedAny = false;
+  // Dismiss Google cookie notification bar if present (it overlaps the bottom settings trigger!)
+  const dismissedCookie = await page.evaluate(() => {
+    const bar = document.querySelector('[id^="glue-cookie-notification-bar"], .glue-cookie-notification-bar');
+    if (!bar) return false;
+    const st = getComputedStyle(bar);
+    if (st.display === "none" || st.visibility === "hidden") return false;
+    const btn = bar.querySelector("button");
+    if (btn) {
+      btn.click();
+      return true;
+    }
+    return false;
+  }).catch(() => false);
+  if (dismissedCookie) {
+    dismissedAny = true;
+    await sleep(350);
+  }
   for (let pass = 0; pass < 3; pass++) {
     const dismissSel = await page.evaluate(() => {
       document.querySelectorAll("[data-flowcut-dialog-dismiss]").forEach((el) => el.removeAttribute("data-flowcut-dialog-dismiss"));
       const isVis = (el) => {
         const st = getComputedStyle(el);
         const r = el.getBoundingClientRect();
-        return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0" && r.width >= 16 && r.height >= 16;
+        return st.display !== "none" && st.visibility !== "hidden" && parseFloat(st.opacity || "1") > 0.05 && r.width >= 16 && r.height >= 16;
       };
-      const dialogs = [...document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')].filter(isVis);
+      const isEnabledBtn = (b) =>
+        isVis(b) &&
+        !b.hasAttribute("disabled") &&
+        b.getAttribute("aria-disabled") !== "true";
+      const consentTitleRe = /이\\s*이미지를\\s*사용할\\s*권리|필요한\\s*권리를\\s*보유|금지된\\s*사용\\s*정책|Rights\\s*to\\s*use\\s*this\\s*(image|media|file)|Prohibited\\s*Use\\s*Policy|necessary\\s*rights/i;
+      const consentAcceptRe = /^(동의|동의함|동의하고\\s*계속|Agree|I\\s*agree|Accept|Accept\\s*all)$/i;
       const acceptRe = /^(확인|알겠습니다|계속|계속하기|동의|동의함|동의하고\\s*계속|시작하기|건너뛰기|나중에|닫기|배너\\s*닫기|OK|Got it|Continue|Agree|I agree|Accept|Accept all|Get started|Skip|Not now|Dismiss|Close)$/i;
       const partialAcceptRe = /(확인|알겠습니다|동의하고\\s*계속|시작하기|건너뛰기|나중에|배너\\s*닫기|Got it|I agree|Accept all|Get started|Not now|Dismiss)/i;
-      const excludeRe = /삭제|Delete|Remove|로그아웃|Sign out|Log out|초기화|Reset/i;
-      for (const dlg of dialogs) {
+      const excludeRe = /삭제|Delete|Remove|로그아웃|Sign out|Log out|초기화|Reset|취소|Cancel/i;
+
+      const bodyText = document.body?.innerText || "";
+      if (consentTitleRe.test(bodyText)) {
+        const allBtns = [...document.querySelectorAll('button, [role="button"]')].filter(isEnabledBtn);
+        const candidates = allBtns.filter((b) => {
+          const txt = (b.innerText || "").trim().replace(/\\s+/g, " ");
+          const aria = (b.getAttribute("aria-label") || "").trim().replace(/\\s+/g, " ");
+          if (excludeRe.test(txt) || excludeRe.test(aria)) return false;
+          return consentAcceptRe.test(txt) || consentAcceptRe.test(aria);
+        });
+        if (candidates.length > 0) {
+          const best = candidates[candidates.length - 1];
+          best.setAttribute("data-flowcut-dialog-dismiss", "1");
+          return '[data-flowcut-dialog-dismiss="1"]';
+        }
+      }
+
+      const dialogs = [...document.querySelectorAll('dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"]')].filter(isVis);
+      for (const dlg of dialogs.slice().reverse()) {
         const dlgText = (dlg.innerText || "").trim();
-        if (/미디어\\s*업로드|Upload\\s*media|프롬프트에\\s*추가|Add\\s*to\\s*prompt/i.test(dlgText)) continue;
+        const isConsentDlg = consentTitleRe.test(dlgText);
+        if (!isConsentDlg && /미디어\\s*업로드|Upload\\s*media|프롬프트에\\s*추가|Add\\s*to\\s*prompt/i.test(dlgText)) continue;
         if (dlg.querySelector('button[aria-label*="모델 제품군 선택"], button[aria-label*="Select model"]')) continue;
         if (/captcha|recaptcha|turnstile|보안\\s*문자|로봇이\\s*아닙니다/i.test(dlgText)) continue;
 
-        const btns = [...dlg.querySelectorAll("button")].filter((b) => {
-          if (b.hasAttribute("disabled") || b.getAttribute("aria-disabled") === "true") return false;
-          return isVis(b);
-        });
+        const btns = [...dlg.querySelectorAll('button, [role="button"]')].filter(isEnabledBtn);
         let target = null;
         for (const b of btns) {
           const txt = (b.innerText || "").trim().replace(/\\s+/g, " ");
@@ -2808,9 +2896,20 @@ const dismissFlowAnnouncementDialogs = async () => {
       return "";
     }).catch(() => "");
     if (!dismissSel) break;
-    await page.click(dismissSel, { label: "dismiss Flow notice or consent dialog", timeout: 3000 }).catch(() => {});
+    dismissedAny = true;
+    const clicked = await page
+      .click(dismissSel, { label: "dismiss Flow notice or consent dialog", timeout: 3000 })
+      .then(() => true)
+      .catch(() => false);
+    if (!clicked) {
+      await page.evaluate((sel) => {
+        const el = document.querySelector(sel);
+        if (el) el.click();
+      }, dismissSel).catch(() => {});
+    }
     await sleep(500);
   }
+  return dismissedAny;
 };
 
 if (TARGET_FLOW_PROJECT_URL) {
@@ -3097,88 +3196,146 @@ if (hasSettingsTrigger) {
         }
       }
 
-      // 4) Aspect ratio (9:16 or 16:9): direct radio (video) OR dropdown (image)
-      await ensureSettingsPopoverOpen();
-      const ratioState = await page.evaluate((ratio) => {
-        document.querySelectorAll("[data-flowcut-flow-ratio], [data-flowcut-ratio-trigger]").forEach((el) => {
-          el.removeAttribute("data-flowcut-flow-ratio");
-          el.removeAttribute("data-flowcut-ratio-trigger");
-        });
-        const isVis = (el) => {
-          const st = getComputedStyle(el);
-          const r = el.getBoundingClientRect();
-          return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0" && r.width >= 8 && r.height >= 8;
-        };
-        const isPortrait = ratio === "9:16";
-        const ratioRe = new RegExp("(^|[^0-9])" + ratio + "([^0-9]|$)");
-        const orientationRe = isPortrait ? /(?:세로|portrait|vertical|crop_portrait|crop_9_16)/i : /(?:가로|landscape|horizontal|crop_landscape|crop_16_9)/i;
-        const getFullMeta = (el) => {
-          const icons = [...el.querySelectorAll("mat-icon, .google-symbols, .material-icons, .material-symbols-outlined")]
-            .map((m) => (m.textContent || "").trim())
-            .join(" ");
-          return ((el.innerText || "") + " " + (el.getAttribute("aria-label") || "") + " " + icons).trim();
-        };
-        const radios = [...document.querySelectorAll('button[role="radio"]')].filter(isVis);
-        for (const el of radios) {
-          if (el.getAttribute("aria-haspopup")) continue;
-          const txt = getFullMeta(el);
-          if (ratioRe.test(txt) || orientationRe.test(txt)) {
-            if (el.getAttribute("aria-checked") === "true") return { kind: "already" };
-            el.setAttribute("data-flowcut-flow-ratio", "1");
-            return { kind: "radio", sel: '[data-flowcut-flow-ratio="1"]' };
-          }
-        }
-        let trig = [...document.querySelectorAll('button[aria-label*="가로세로 비율"], button[aria-label*="Aspect ratio"], button[aria-haspopup]')].filter(isVis).find((el) => {
-          const t = getFullMeta(el);
-          return /가로세로\\s*비율|aspect\\s*ratio|\\b(?:9:16|16:9)\\b/i.test(t);
-        });
-        if (!trig) {
-          trig = [...document.querySelectorAll("button")].filter(isVis).find((el) => {
-            const t = getFullMeta(el);
-            return /\\b(?:9:16|16:9)\\b/.test(t) && !el.closest('[role="menu"], [role="listbox"]');
-          });
-        }
-        if (!trig) return { kind: "none" };
-        const trigText = getFullMeta(trig);
-        if (ratioRe.test(trigText)) return { kind: "already" };
-        trig.setAttribute("data-flowcut-ratio-trigger", "1");
-        return { kind: "dropdown", sel: '[data-flowcut-ratio-trigger="1"]' };
-      }, ${JSON.stringify(aspectRatio)});
+      // 4) Aspect ratio (9:16 or 16:9): direct radio (video) OR dropdown (image), verified against settings trigger
+      const isFlowTriggerMatchingRatio = () => page.evaluate((ratio) => {
+        const b = document.querySelector('button[aria-label="설정 트리거"], button[aria-label*="Settings trigger"]');
+        if (!b) return false;
+        const txt = (b.innerText || "").replace(/\\s+/g, " ");
+        if (ratio === "9:16") return /crop_9_16|crop_portrait|(?:^|[^0-9])9:16([^0-9]|$)/i.test(txt);
+        return /crop_16_9|crop_landscape|(?:^|[^0-9])16:9([^0-9]|$)/i.test(txt);
+      }, ${JSON.stringify(aspectRatio)}).catch(() => false);
 
-      if (ratioState.kind === "radio" && ratioState.sel) {
-        await page.click(ratioState.sel, { label: "select Flow video aspect ratio", timeout: 3000 });
-        await sleep(250);
-      } else if (ratioState.kind === "dropdown" && ratioState.sel) {
-        await page.click(ratioState.sel, { label: "open Flow aspect ratio menu", timeout: 3000 });
-        await sleep(450);
-        const optSel = await page.evaluate((ratio) => {
-          document.querySelectorAll("[data-flowcut-ratio-opt]").forEach((el) => el.removeAttribute("data-flowcut-ratio-opt"));
-          const isPortrait = ratio === "9:16";
-          const re = new RegExp("(^|[^0-9])" + ratio + "([^0-9]|$)");
-          const orientationRe = isPortrait ? /(?:세로|portrait|vertical|crop_portrait|crop_9_16)/i : /(?:가로|landscape|horizontal|crop_landscape|crop_16_9)/i;
-          const els = [...document.querySelectorAll('[role="menuitemradio"], [role="option"], [role="menuitem"], [role="menu"] button, .cdk-overlay-pane button, .mat-mdc-menu-panel button, [role="listbox"] button')].filter((el) => {
+      const applyFlowAspectRatioOnce = async () => {
+        await ensureSettingsPopoverOpen();
+        const ratioState = await page.evaluate((ratio) => {
+          document.querySelectorAll("[data-flowcut-flow-ratio], [data-flowcut-ratio-trigger]").forEach((el) => {
+            el.removeAttribute("data-flowcut-flow-ratio");
+            el.removeAttribute("data-flowcut-ratio-trigger");
+          });
+          const isVis = (el) => {
             const st = getComputedStyle(el);
             const r = el.getBoundingClientRect();
             return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0" && r.width >= 8 && r.height >= 8;
-          });
-          for (const el of els) {
+          };
+          const isPortrait = ratio === "9:16";
+          const ratioRe = new RegExp("(^|[^0-9])" + ratio + "([^0-9]|$)");
+          const orientationRe = isPortrait ? /(?:세로|portrait|vertical|crop_portrait|crop_9_16)/i : /(?:가로|landscape|horizontal|crop_landscape|crop_16_9)/i;
+          const getFullMeta = (el) => {
             const icons = [...el.querySelectorAll("mat-icon, .google-symbols, .material-icons, .material-symbols-outlined")]
               .map((m) => (m.textContent || "").trim())
               .join(" ");
-            const txt = ((el.innerText || "") + " " + (el.getAttribute("aria-label") || "") + " " + icons).trim().replace(/\\s+/g, " ");
-            if (!re.test(txt) && !orientationRe.test(txt)) continue;
-            el.setAttribute("data-flowcut-ratio-opt", "1");
-            return '[data-flowcut-ratio-opt="1"]';
+            return ((el.innerText || "") + " " + (el.getAttribute("aria-label") || "") + " " + icons).trim();
+          };
+          const isSettingsOrModelTrigger = (el) => {
+            const aria = el.getAttribute("aria-label") || "";
+            return /설정\\s*트리거|Settings\\s*trigger|모델\\s*제품군\\s*선택|Select\\s*model/i.test(aria);
+          };
+          const radios = [...document.querySelectorAll('button[role="radio"]')].filter((el) => isVis(el) && !isSettingsOrModelTrigger(el));
+          for (const el of radios) {
+            if (el.getAttribute("aria-haspopup")) continue;
+            const txt = getFullMeta(el);
+            if (ratioRe.test(txt)) {
+              if (el.getAttribute("aria-checked") === "true") return { kind: "already" };
+              el.setAttribute("data-flowcut-flow-ratio", "1");
+              return { kind: "radio", sel: '[data-flowcut-flow-ratio="1"]' };
+            }
           }
-          return "";
+          for (const el of radios) {
+            if (el.getAttribute("aria-haspopup")) continue;
+            const txt = getFullMeta(el);
+            if (orientationRe.test(txt)) {
+              if (el.getAttribute("aria-checked") === "true") return { kind: "already" };
+              el.setAttribute("data-flowcut-flow-ratio", "1");
+              return { kind: "radio", sel: '[data-flowcut-flow-ratio="1"]' };
+            }
+          }
+          const anyRatioMetaRe = /가로세로\\s*비율|aspect\\s*ratio|\\b(?:9:16|16:9|4:3|3:4|1:1)\\b|세로|가로|portrait|landscape|crop_16_9|crop_9_16|crop_landscape|crop_portrait|crop_square/i;
+          let trig = [...document.querySelectorAll('button[aria-label*="가로세로 비율"], button[aria-label*="Aspect ratio"]')]
+            .filter((el) => isVis(el) && !isSettingsOrModelTrigger(el))[0];
+          if (!trig) {
+            trig = [...document.querySelectorAll('button[aria-haspopup]')].filter((el) => isVis(el) && !isSettingsOrModelTrigger(el)).find((el) => {
+              const t = getFullMeta(el);
+              return anyRatioMetaRe.test(t) && !el.closest('[role="menu"], [role="listbox"]');
+            });
+          }
+          if (!trig) {
+            trig = [...document.querySelectorAll("button")].filter((el) => isVis(el) && !isSettingsOrModelTrigger(el)).find((el) => {
+              const t = getFullMeta(el);
+              return /\\b(?:9:16|16:9|4:3|3:4|1:1)\\b/.test(t) && !el.closest('[role="menu"], [role="listbox"]');
+            });
+          }
+          if (!trig) return { kind: "none" };
+          const trigText = getFullMeta(trig);
+          if (ratioRe.test(trigText)) return { kind: "already" };
+          trig.setAttribute("data-flowcut-ratio-trigger", "1");
+          return { kind: "dropdown", sel: '[data-flowcut-ratio-trigger="1"]' };
         }, ${JSON.stringify(aspectRatio)});
-        if (optSel) {
-          await page.click(optSel, { label: "select Flow image aspect ratio", timeout: 3000 });
-          await sleep(400);
-        } else {
-          await page.keyboard.press("Escape").catch(() => {});
-          await sleep(250);
+
+        if (ratioState.kind === "radio" && ratioState.sel) {
+          const ok = await page.click(ratioState.sel, { label: "select Flow video aspect ratio", timeout: 3000 }).then(() => true).catch(() => false);
+          if (!ok) {
+            await page.evaluate((s) => document.querySelector(s)?.click(), ratioState.sel).catch(() => {});
+          }
+          await sleep(300);
+        } else if (ratioState.kind === "dropdown" && ratioState.sel) {
+          const opened = await page.click(ratioState.sel, { label: "open Flow aspect ratio menu", timeout: 3000 }).then(() => true).catch(() => false);
+          if (!opened) {
+            await page.evaluate((s) => document.querySelector(s)?.click(), ratioState.sel).catch(() => {});
+          }
+          await sleep(450);
+          const optSel = await page.evaluate((ratio) => {
+            document.querySelectorAll("[data-flowcut-ratio-opt]").forEach((el) => el.removeAttribute("data-flowcut-ratio-opt"));
+            const isPortrait = ratio === "9:16";
+            const re = new RegExp("(^|[^0-9])" + ratio + "([^0-9]|$)");
+            const orientationRe = isPortrait ? /(?:세로|portrait|vertical|crop_portrait|crop_9_16)/i : /(?:가로|landscape|horizontal|crop_landscape|crop_16_9)/i;
+            const isVis = (el) => {
+              if (el.getAttribute("data-flowcut-ratio-trigger") === "1") return false;
+              const aria = el.getAttribute("aria-label") || "";
+              if (/설정\\s*트리거|Settings\\s*trigger/i.test(aria)) return false;
+              const st = getComputedStyle(el);
+              const r = el.getBoundingClientRect();
+              return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0" && r.width >= 8 && r.height >= 8;
+            };
+            const primaryEls = [...document.querySelectorAll('.aspect-ratio-menu-content [role="menuitemradio"], .mat-mdc-menu-content [role="menuitemradio"], [role="menu"] [role="menuitemradio"], [role="menuitemradio"], [role="option"], [role="menuitem"]')].filter(isVis);
+            const fallbackEls = primaryEls.length > 0
+              ? primaryEls
+              : [...document.querySelectorAll('[role="menu"] button, .mat-mdc-menu-panel button, [role="listbox"] button')].filter(isVis);
+            const getOptMeta = (el) => {
+              const icons = [...el.querySelectorAll("mat-icon, .google-symbols, .material-icons, .material-symbols-outlined")]
+                .map((m) => (m.textContent || "").trim())
+                .join(" ");
+              return ((el.innerText || "") + " " + (el.getAttribute("aria-label") || "") + " " + icons).trim().replace(/\\s+/g, " ");
+            };
+            for (const el of fallbackEls) {
+              if (!re.test(getOptMeta(el))) continue;
+              el.setAttribute("data-flowcut-ratio-opt", "1");
+              return '[data-flowcut-ratio-opt="1"]';
+            }
+            for (const el of fallbackEls) {
+              if (!orientationRe.test(getOptMeta(el))) continue;
+              el.setAttribute("data-flowcut-ratio-opt", "1");
+              return '[data-flowcut-ratio-opt="1"]';
+            }
+            return "";
+          }, ${JSON.stringify(aspectRatio)});
+          if (optSel) {
+            const clickedOpt = await page.click(optSel, { label: "select Flow image aspect ratio", timeout: 3000 }).then(() => true).catch(() => false);
+            if (!clickedOpt) {
+              await page.evaluate((s) => document.querySelector(s)?.click(), optSel).catch(() => {});
+            }
+            await sleep(450);
+          } else {
+            await page.keyboard.press("Escape").catch(() => {});
+            await sleep(250);
+          }
         }
+      };
+
+      for (let rTry = 0; rTry < 3; rTry++) {
+        await applyFlowAspectRatioOnce();
+        if (await isFlowTriggerMatchingRatio()) break;
+        await dismissFlowAnnouncementDialogs();
+        await sleep(300);
       }
 
       ${
@@ -3406,7 +3563,7 @@ const flowAttachItems = ${JSON.stringify(
                 ? [{ slot: 'end', filePath: existingEndFrame, fileName: path.basename(existingEndFrame) }]
                 : []),
             ]
-          : existingRefs.slice(0, 2).map((filePath) => ({
+          : existingRefs.slice(0, 4).map((filePath) => ({
               slot: 'asset',
               filePath,
               fileName: path.basename(filePath),
@@ -3635,7 +3792,7 @@ if (${isFlow ? 'flowAttachItems.length > 0' : 'refFiles.length > 0'}) {
   `
       : `
   // Clear any leftover attached asset/frame chips from an earlier scene before attaching this step's frames
-  for (let c = 0; c < 4; c++) {
+  for (let c = 0; c < 6; c++) {
     const clearSel = await page.evaluate(() => {
       document.querySelectorAll("[data-flowcut-clear-chip]").forEach((el) => el.removeAttribute("data-flowcut-clear-chip"));
       const btn = document.querySelector('button[aria-label="이미지 소재"]');
@@ -3728,7 +3885,7 @@ if (${isFlow ? 'flowAttachItems.length > 0' : 'refFiles.length > 0'}) {
 
       let assetState = await selectFileInModal(refItem.fileName);
       if (!assetState.found) {
-        const uploadBtnSel = await page.evaluate(() => {
+        const findUploadBtn = () => page.evaluate(() => {
           document.querySelectorAll("[data-flowcut-modal-upload]").forEach((el) => el.removeAttribute("data-flowcut-modal-upload"));
           const btn = [...document.querySelectorAll("button")].find((b) => {
             if (b.hasAttribute("disabled")) return false;
@@ -3740,14 +3897,31 @@ if (${isFlow ? 'flowAttachItems.length > 0' : 'refFiles.length > 0'}) {
           btn.setAttribute("data-flowcut-modal-upload", "1");
           return '[data-flowcut-modal-upload="1"]';
         });
+        const uploadBtnSel = await findUploadBtn();
         if (uploadBtnSel) {
-          const chooserPromise = page.waitForFileChooser({ timeout: 5000 }).catch(() => null);
+          const chooserPromise = page.waitForFileChooser({ timeout: 3500 }).catch(() => null);
           await page.click(uploadBtnSel, { label: "trigger Flow media upload chooser", timeout: 3000 });
-          const chooser = await chooserPromise;
+          let chooser = await chooserPromise;
+          if (!chooser) {
+            const postConsentChooserPromise = page.waitForFileChooser({ timeout: 2500 }).catch(() => null);
+            const dismissedConsent = await dismissFlowAnnouncementDialogs();
+            if (dismissedConsent) {
+              chooser = await postConsentChooserPromise;
+              if (!chooser) {
+                const retryUploadSel = await findUploadBtn();
+                if (retryUploadSel) {
+                  const retryChooserPromise = page.waitForFileChooser({ timeout: 5000 }).catch(() => null);
+                  await page.click(retryUploadSel, { label: "retry Flow media upload chooser after consent", timeout: 3000 }).catch(() => {});
+                  chooser = await retryChooserPromise;
+                }
+              }
+            }
+          }
           if (chooser) {
             await chooser.setFiles([refItem.filePath]);
             for (let w = 0; w < 60; w++) {
               await sleep(500);
+              if (w % 2 === 1) await dismissFlowAnnouncementDialogs();
               if (w % 4 === 0) await captureLivePreview();
               if (w < 2) continue;
               const upStatus = await page.evaluate((fname) => {
@@ -3774,6 +3948,7 @@ if (${isFlow ? 'flowAttachItems.length > 0' : 'refFiles.length > 0'}) {
                 break;
               }
             }
+            await dismissFlowAnnouncementDialogs();
             assetState = await selectFileInModal(refItem.fileName);
           }
         }
@@ -3782,6 +3957,7 @@ if (${isFlow ? 'flowAttachItems.length > 0' : 'refFiles.length > 0'}) {
       if (assetState.clickedSel) {
         await page.click(assetState.clickedSel, { label: "select uploaded frame image in modal", timeout: 3000 }).catch(() => {});
         await sleep(450);
+        await dismissFlowAnnouncementDialogs();
       }
 
       const addToPromptSel = await page.evaluate(() => {
@@ -3799,6 +3975,7 @@ if (${isFlow ? 'flowAttachItems.length > 0' : 'refFiles.length > 0'}) {
       if (addToPromptSel) {
         await page.click(addToPromptSel, { label: "attach selected asset to Flow prompt", timeout: 3000 });
         await sleep(700);
+        await dismissFlowAnnouncementDialogs();
         await captureLivePreview();
         uploaded = true;
         attachedSlots.push(refItem.slot + ":" + refItem.fileName);
@@ -3982,6 +4159,61 @@ if (${isMuse ? 'true' : 'false'} && !(await findAndTagVisiblePromptBox())) {
 }
 
 // Fill visible prompt box cleanly
+${isFlow ? 'await dismissFlowAnnouncementDialogs();' : ''}
+${
+  isFlow
+    ? `
+// Final guard before generation: verify Flow settings trigger reflects target aspect ratio (${aspectRatio})
+const ratioOkBeforeSend = await page.evaluate((ratio) => {
+  const b = document.querySelector('button[aria-label="설정 트리거"], button[aria-label*="Settings trigger"]');
+  if (!b) return true;
+  const txt = (b.innerText || "").replace(/\\s+/g, " ");
+  if (ratio === "9:16") return /crop_9_16|crop_portrait|(?:^|[^0-9])9:16([^0-9]|$)/i.test(txt);
+  return /crop_16_9|crop_landscape|(?:^|[^0-9])16:9([^0-9]|$)/i.test(txt);
+}, ${JSON.stringify(aspectRatio)}).catch(() => true);
+if (!ratioOkBeforeSend) {
+  try {
+    await page.evaluate(() => { document.querySelector('[id^="glue-cookie-notification-bar"] button')?.click(); }).catch(() => {});
+    const stBtn = 'button[aria-label="설정 트리거"], button[aria-label*="Settings trigger"]';
+    await page.click(stBtn, { label: "re-open Flow settings to enforce aspect ratio", timeout: 3000 }).catch(async () => {
+      await page.evaluate((s) => document.querySelector(s)?.click(), stBtn);
+    });
+    await sleep(450);
+    const ratioTrigSel = await page.evaluate(() => {
+      const b = [...document.querySelectorAll('button[aria-label*="가로세로 비율"], button[aria-label*="Aspect ratio"]')].find((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width >= 8 && r.height >= 8;
+      });
+      if (!b) return "";
+      b.setAttribute("data-flowcut-ratio-enforce", "1");
+      return '[data-flowcut-ratio-enforce="1"]';
+    });
+    if (ratioTrigSel) {
+      await page.click(ratioTrigSel, { label: "open Flow aspect ratio menu (enforce)", timeout: 3000 }).catch(async () => {
+        await page.evaluate((s) => document.querySelector(s)?.click(), ratioTrigSel);
+      });
+      await sleep(450);
+      const optSel = await page.evaluate((ratio) => {
+        const re = new RegExp("(^|[^0-9])" + ratio + "([^0-9]|$)");
+        const m = [...document.querySelectorAll('.aspect-ratio-menu-content [role="menuitemradio"], .mat-mdc-menu-content [role="menuitemradio"], [role="menuitemradio"]')].find((el) => re.test((el.innerText || "").trim()));
+        if (!m) return "";
+        m.setAttribute("data-flowcut-ratio-enforce-opt", "1");
+        return '[data-flowcut-ratio-enforce-opt="1"]';
+      }, ${JSON.stringify(aspectRatio)});
+      if (optSel) {
+        await page.click(optSel, { label: "enforce Flow aspect ratio option", timeout: 3000 }).catch(async () => {
+          await page.evaluate((s) => document.querySelector(s)?.click(), optSel);
+        });
+        await sleep(400);
+      }
+    }
+    await page.keyboard.press("Escape").catch(() => {});
+    await sleep(250);
+  } catch {}
+}
+`
+    : ''
+}
 let filled = false;
 const hasPrompt = await findAndTagVisiblePromptBox();
 if (hasPrompt) {
@@ -4038,6 +4270,7 @@ if (!clickedSend) {
 if (!clickedSend) {
   await page.keyboard.press("Enter");
 }
+${isFlow ? 'await sleep(600);\nawait dismissFlowAnnouncementDialogs();' : ''}
 
 let submittedMuseCutoffIndex = beforeMuseState.msgCount;
 if (${isMuse ? 'true' : 'false'}) {
@@ -4064,6 +4297,7 @@ sawInlineError = false;
 while (Date.now() - startTime < timeoutMs) {
   await sleep(1500);
   if (${isFlow ? 'true' : 'false'}) {
+    ${isFlow ? 'await dismissFlowAnnouncementDialogs();' : ''}
     const earlyBlockCount = await countFlowActivityBlocks();
     if (earlyBlockCount > beforeFlowBlockCount) {
       sawFlowActivityBlock = true;
@@ -5074,8 +5308,25 @@ emitResult({
       );
       for (const scene of items) {
         if (this.cancelled) break;
-        const linkedAssetRefPaths = scene.characterIds
-          .map((cid) => project.plan.characters.find((c) => c.id === cid)?.assetPath)
+        const linkedAssets = scene.characterIds
+          .map((cid) => project.plan.characters.find((c) => c.id === cid))
+          .filter((a): a is NonNullable<typeof a> => Boolean(a && a.assetPath));
+        const linkedLocations = linkedAssets.filter(
+          (a) => getConsistencyAssetCategory(a) === 'location',
+        );
+        const linkedCharacters = linkedAssets.filter(
+          (a) => getConsistencyAssetCategory(a) === 'character',
+        );
+        const linkedProps = linkedAssets.filter(
+          (a) => getConsistencyAssetCategory(a) === 'prop',
+        );
+        // Prioritize location reference FIRST so background/architecture is never dropped or overridden
+        const linkedAssetRefPaths = [
+          ...linkedLocations,
+          ...linkedCharacters,
+          ...linkedProps,
+        ]
+          .map((a) => a.assetPath)
           .filter((p): p is string => Boolean(p));
         const hasCurrentSceneRef = Boolean(
           effectiveRevisionPrompt && shouldUseCurrentImageAsRef && scene.imagePath,
@@ -5086,10 +5337,22 @@ emitResult({
             ...linkedAssetRefPaths,
           ]),
         );
-        const styledScenePrompt = applyArtStyleToImagePrompt(
+        const singleFrameGuard =
+          refPaths.length > 0
+            ? 'SINGLE CONTINUOUS FULL-FRAME SHOT ONLY: Render ONE uninterrupted single-frame scene filling the entire canvas — strictly NO split-screen, NO stacked panels, NO multi-panel collage, NO grid, NO diptych/triptych, and do NOT copy any multi-angle reference sheet layout. '
+            : '';
+        const locationConsistencyNote =
+          linkedLocations.length > 0
+            ? `STRICT LOCATION CONSISTENCY: Keep the EXACT same physical setting and background architecture from the attached location reference image (${linkedLocations.map((l) => l.name).join(', ')}) — preserve the identical walls, roofline, doors, windows, furniture layout, colors, and lighting; do NOT redesign or alter the building or room.${
+                linkedCharacters.length > 0
+                  ? ' Also strictly preserve the exact character face, hair, and outfit from the attached character reference image(s).'
+                  : ''
+              } `
+            : '';
+        const styledScenePrompt = `${singleFrameGuard}${locationConsistencyNote}${applyArtStyleToImagePrompt(
           scene.imagePrompt,
           project.plan.artStyle,
-        );
+        )}`.trim();
         const finalScenePrompt = applyRevisionToImagePrompt(
           styledScenePrompt,
           effectiveRevisionPrompt,

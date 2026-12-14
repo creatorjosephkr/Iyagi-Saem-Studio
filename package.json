@@ -1,6 +1,6 @@
 {
   "name": "iyagi-saem-studio",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "이야기샘 스튜디오 (Iyagi Saem Studio) — Cross-platform YouTube all-in-one content creator studio",
   "main": "dist/main/index.cjs",
   "private": true,

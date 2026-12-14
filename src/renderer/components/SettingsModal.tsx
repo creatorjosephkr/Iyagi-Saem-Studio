@@ -89,6 +89,8 @@ export const SettingsModal: React.FC = () => {
   const [museSyncNotice, setMuseSyncNotice] = useState<{ ok: boolean; message: string } | null>(null);
   const [activeTab, setActiveTab] = useState<SettingsTabId>('general');
   const [projectsDir, setProjectsDir] = useState('');
+  const [managedToolsDir, setManagedToolsDir] = useState('');
+  const [migratingToolsDir, setMigratingToolsDir] = useState<'move' | 'delete_and_reinstall' | null>(null);
   const [ytClientId, setYtClientId] = useState('');
   const [ytClientSecret, setYtClientSecret] = useState('');
   const [flowUrl, setFlowUrl] = useState('');
@@ -142,6 +144,8 @@ export const SettingsModal: React.FC = () => {
       setMuseCliPath(settings.customMuseCliPath || '');
       setMuseSyncNotice(null);
       setProjectsDir(settings.projectsRootDir);
+      setManagedToolsDir(settings.managedToolsRootDir || '');
+      setMigratingToolsDir(null);
       setYtClientId(settings.youtubeClientId);
       setFlowUrl(settings.flowSelectors.url);
       setGeminiKey('');
@@ -323,6 +327,34 @@ export const SettingsModal: React.FC = () => {
     } finally {
       setUninstallingTools(false);
       setConfirmUninstallTools(false);
+    }
+  };
+
+  const handleChangeManagedToolsRootDir = async (mode: 'move' | 'delete_and_reinstall') => {
+    const targetDir = managedToolsDir.trim();
+    if (!targetDir) {
+      setToast('저장 경로를 선택해주세요.');
+      return;
+    }
+    setMigratingToolsDir(mode);
+    try {
+      const res = await window.flowcut.changeManagedToolsRootDir({ targetDir, mode });
+      if (!res.ok) {
+        setToast(res.message);
+        return;
+      }
+      const updated = await window.flowcut.getSettings();
+      useAppStore.setState({ settings: updated });
+      setManagedToolsDir(updated.managedToolsRootDir);
+      await refreshDiagnostics();
+      setToast(res.message);
+      if (mode === 'delete_and_reinstall' && res.changed) {
+        void autoInstallMissingDependencies();
+      }
+    } catch (err) {
+      setToast(`저장 경로 변경 실패: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setMigratingToolsDir(null);
     }
   };
 
@@ -681,6 +713,107 @@ export const SettingsModal: React.FC = () => {
                 ) : null}
               </div>
             </div>
+          </section>
+
+          {/* Managed local AI models & tools storage path */}
+          <section className="p-4 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2.5">
+            <div className="space-y-0.5">
+              <div className="flex items-center gap-2 text-sm font-semibold text-zinc-200">
+                <FolderOpen className="w-4 h-4 text-indigo-400 shrink-0" />
+                로컬 모델 · 도구 저장 경로 (FFmpeg · Whisper · SA3)
+              </div>
+              <p className="text-xs text-zinc-400">
+                앱이 자동 설치하는 로컬 AI 모델과 도구 저장 위치입니다. 외장 드라이브나 다른 디스크로 변경해 메인 드라이브 용량을 절약할 수 있습니다.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={managedToolsDir}
+                onChange={(e) => setManagedToolsDir(e.target.value)}
+                disabled={Boolean(migratingToolsDir)}
+                placeholder="로컬 모델·도구 저장 폴더 경로"
+                className="flex-1 min-w-[260px] px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-700 text-sm text-white disabled:opacity-60"
+              />
+              <button
+                type="button"
+                disabled={Boolean(migratingToolsDir)}
+                onClick={async () => {
+                  const picked = await window.flowcut.pickDirectory('로컬 모델·도구 저장 폴더 선택');
+                  if (picked) setManagedToolsDir(picked);
+                }}
+                className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-xs font-medium text-zinc-200 flex items-center gap-1.5 cursor-pointer shrink-0"
+              >
+                <FolderOpen className="w-3.5 h-3.5" />
+                폴더 선택
+              </button>
+              <button
+                type="button"
+                disabled={!settings.managedToolsRootDir}
+                onClick={() => void window.flowcut.showItemInFolder(settings.managedToolsRootDir)}
+                className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-xs text-zinc-300 cursor-pointer shrink-0"
+              >
+                현재 폴더 열기
+              </button>
+            </div>
+            {managedToolsDir.trim() &&
+              managedToolsDir.trim() !== (settings.managedToolsRootDir || '').trim() && (
+                <div className="p-3 rounded-lg bg-indigo-500/10 border border-indigo-500/30 flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs text-indigo-200">
+                    저장 경로를 변경하면 기존에 설치된 모델·도구 처리 방식을 선택하세요.
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={
+                        Boolean(migratingToolsDir) ||
+                        ffmpegInstalling ||
+                        whisperInstalling ||
+                        sa3Installing
+                      }
+                      onClick={() => void handleChangeManagedToolsRootDir('move')}
+                      className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {migratingToolsDir === 'move' ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          이동 중...
+                        </>
+                      ) : (
+                        '기존 파일 이동 후 적용'
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={
+                        Boolean(migratingToolsDir) ||
+                        ffmpegInstalling ||
+                        whisperInstalling ||
+                        sa3Installing
+                      }
+                      onClick={() => void handleChangeManagedToolsRootDir('delete_and_reinstall')}
+                      className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {migratingToolsDir === 'delete_and_reinstall' ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          삭제 후 재설치 중...
+                        </>
+                      ) : (
+                        '기존 파일 삭제 후 재설치'
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={Boolean(migratingToolsDir)}
+                      onClick={() => setManagedToolsDir(settings.managedToolsRootDir || '')}
+                      className="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-xs text-zinc-300 cursor-pointer"
+                    >
+                      취소
+                    </button>
+                  </div>
+                </div>
+              )}
           </section>
 
           {/* Uninstall all app-managed optional dependencies */}
