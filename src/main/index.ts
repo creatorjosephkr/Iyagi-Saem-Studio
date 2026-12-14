@@ -25,12 +25,15 @@ import type {
   PlanProvider,
   ProjectData,
   Sa3ModelVariant,
+  SubtitleSegment,
+  SubtitleWord,
   ThumbnailGenerationProvider,
   VideoFormat,
   VideoGenerationProvider,
   WebAiProvider,
   YouTubeUploadConfig,
 } from '../shared/types';
+import { finalizeClipSubtitles } from '../shared/timelineUtils';
 import { ProjectStore } from './projectStore';
 import { SettingsStore } from './settingsStore';
 import {
@@ -53,7 +56,7 @@ import {
   detectStillSegments,
   convertImageToKenBurnsClip,
   detectHardwareEncoder,
-  extractAudioForStt,
+  extractAudioClipsForStt,
   extractAudioWaveformPeaks,
   inspectMediaMetadata,
   installFfmpegBinaries,
@@ -1214,35 +1217,76 @@ function registerIpcHandlers(): void {
     'stt:generate',
     async (_e, params: { project: ProjectData; source: 'clips' | 'tts' }) => {
       const settings = await settingsStore.getPublicSettings();
-      const wavPath = await projectStore.getAssetPath(
+      const cacheProbePath = await projectStore.getAssetPath(
         params.project.id,
         'cache',
         `stt_${params.source}_${Date.now()}.wav`,
       );
-      await extractAudioForStt(
+      const cacheDir = path.dirname(cacheProbePath);
+      const chunks = await extractAudioClipsForStt(
         params.project,
         params.source,
-        wavPath,
+        cacheDir,
         settings.customFfmpegPath,
       );
 
-      if (settings.sttProvider === 'whisper-local') {
-        return transcribeWithWhisperLocal({
-          customWhisperPath: settings.customWhisperPath,
-          managedRootDir: getManagedWhisperRootDir(),
-          audioWavPath: wavPath,
-          format: params.project.format,
-          presetId: params.project.timeline.defaultSubtitlePreset,
-        });
+      if (chunks.length === 0) {
+        return { words: [], segments: [] };
       }
 
-      const apiKey = await settingsStore.getGeminiApiKey();
-      return transcribeAudioWithGemini(
-        apiKey,
-        wavPath,
-        params.project.format,
-        params.project.timeline.defaultSubtitlePreset,
-      );
+      const isWhisper = settings.sttProvider === 'whisper-local';
+      const apiKey = isWhisper ? '' : await settingsStore.getGeminiApiKey();
+
+      const allWords: SubtitleWord[] = [];
+      const allSegments: SubtitleSegment[] = [];
+
+      try {
+        for (const chunk of chunks) {
+          const res = isWhisper
+            ? await transcribeWithWhisperLocal({
+                customWhisperPath: settings.customWhisperPath,
+                managedRootDir: getManagedWhisperRootDir(),
+                audioWavPath: chunk.wavPath,
+                format: params.project.format,
+                presetId: params.project.timeline.defaultSubtitlePreset,
+                clipDurationSec: chunk.durationSec,
+              })
+            : await transcribeAudioWithGemini(
+                apiKey,
+                chunk.wavPath,
+                params.project.format,
+                params.project.timeline.defaultSubtitlePreset,
+                chunk.durationSec,
+              );
+
+          const finalized = finalizeClipSubtitles(res.segments, {
+            timelineStartSec: chunk.timelineStartSec,
+            clipDurationSec: chunk.durationSec,
+            bridgeInternalGaps: chunk.bridgeInternalGaps,
+          });
+          allSegments.push(...finalized);
+
+          for (const w of res.words) {
+            const ws = Number((chunk.timelineStartSec + w.startSec).toFixed(3));
+            const we = Number(Math.max(ws + 0.04, chunk.timelineStartSec + w.endSec).toFixed(3));
+            allWords.push({ ...w, startSec: ws, endSec: we });
+          }
+        }
+      } finally {
+        await Promise.all(chunks.map((c) => fsp.unlink(c.wavPath).catch(() => undefined)));
+      }
+
+      allSegments.sort((a, b) => a.startSec - b.startSec);
+      for (let i = 0; i < allSegments.length - 1; i++) {
+        if (allSegments[i].endSec > allSegments[i + 1].startSec) {
+          allSegments[i].endSec = Number(
+            Math.max(allSegments[i].startSec + 0.05, allSegments[i + 1].startSec).toFixed(3),
+          );
+        }
+      }
+      allWords.sort((a, b) => a.startSec - b.startSec);
+
+      return { words: allWords, segments: allSegments };
     },
   );
 
@@ -1998,8 +2042,8 @@ function registerIpcHandlers(): void {
             prompt: composedPrompt,
             aspectRatio: targetAspectRatio,
             outputPath: outPath,
-            threadId: params.project.museCliThreadId,
-            projectName: params.project.name,
+            threadId: undefined,
+            projectName: `${params.project.name} - Thumbnail ${Date.now()}`,
             customPath: settings.customMuseCliPath,
             referenceFiles,
             allowText: includeText,
@@ -2042,7 +2086,7 @@ function registerIpcHandlers(): void {
         outputPath: outPath,
         spaceId,
         flowProjectUrl: params.project.flowProjectUrl,
-        museChatUrl: params.project.museChatUrl,
+        museChatUrl: undefined,
         flowSelectors: settings.flowSelectors,
         flowGenConfig: {
           imageModel: settings.flowImageModel,

@@ -282,6 +282,26 @@ export const InspectorPanel: React.FC = () => {
   const [ttsVoice, setTtsVoice] = useState(settings?.ttsVoice || 'Kore');
   const [ttsLoading, setTtsLoading] = useState(false);
   const subtitleInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const subtitleItemRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const resolvedAiDisclosure = project ? resolveAiDisclosure(project.timeline) : null;
+  const resolvedAiStartSec = resolvedAiDisclosure?.startSec ?? 0;
+  const resolvedAiDurationSec = resolvedAiDisclosure?.durationSec ?? 3;
+  const [aiStartDraft, setAiStartDraft] = useState<string>(() => String(resolvedAiStartSec));
+  const [aiDurationDraft, setAiDurationDraft] = useState<string>(() => String(resolvedAiDurationSec));
+  const aiStartFocusedRef = useRef(false);
+  const aiDurationFocusedRef = useRef(false);
+
+  useEffect(() => {
+    if (!aiStartFocusedRef.current) {
+      setAiStartDraft(String(resolvedAiStartSec));
+    }
+  }, [resolvedAiStartSec]);
+
+  useEffect(() => {
+    if (!aiDurationFocusedRef.current) {
+      setAiDurationDraft(String(resolvedAiDurationSec));
+    }
+  }, [resolvedAiDurationSec]);
 
   // Stage 3 AI Bridge Clip (Start + End Frame via Google Flow)
   const bridgeSectionRef = useRef<HTMLDivElement | null>(null);
@@ -485,6 +505,15 @@ export const InspectorPanel: React.FC = () => {
       setTab('text');
     } else if (selectedSubtitleId) {
       setTab('subtitle');
+      const targetId = selectedSubtitleId;
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          const inputEl = subtitleInputRefs.current[targetId];
+          if (inputEl && document.activeElement === inputEl) return;
+          const itemEl = subtitleItemRefs.current[targetId] ?? inputEl?.parentElement;
+          itemEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        });
+      });
     } else if (selectedAiDisclosure) {
       setTab('ai-disclosure');
     } else if (selectedPipId) {
@@ -510,8 +539,11 @@ export const InspectorPanel: React.FC = () => {
     raf1 = requestAnimationFrame(() => {
       raf2 = requestAnimationFrame(() => {
         const el = subtitleInputRefs.current[subtitleFocusRequest.id];
+        const itemEl = subtitleItemRefs.current[subtitleFocusRequest.id] ?? el?.parentElement;
+        if (itemEl) {
+          itemEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
         if (el) {
-          el.parentElement?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
           if (document.activeElement !== el) {
             el.focus();
             const len = el.value.length;
@@ -2786,6 +2818,13 @@ export const InspectorPanel: React.FC = () => {
                 {project.timeline.subtitles.map((seg, idx) => (
                   <div
                     key={seg.id}
+                    ref={(el) => {
+                      if (el) {
+                        subtitleItemRefs.current[seg.id] = el;
+                      } else {
+                        delete subtitleItemRefs.current[seg.id];
+                      }
+                    }}
                     className={`p-2 rounded-lg border space-y-1.5 ${
                       selectedSub?.id === seg.id
                         ? 'bg-zinc-800 border-amber-400'
@@ -3743,13 +3782,39 @@ export const InspectorPanel: React.FC = () => {
                 <span className="w-24 shrink-0 whitespace-nowrap">시작 시간</span>
                 <div className="flex-1 flex items-center gap-2">
                   <input
-                    type="number"
-                    min={0}
-                    step={0.1}
-                    value={aiDisclosure.startSec}
-                    onChange={(e) =>
-                      updateAiDisclosure({ startSec: Math.max(0, Number(e.target.value) || 0) })
-                    }
+                    type="text"
+                    inputMode="decimal"
+                    value={aiStartDraft}
+                    onFocus={() => {
+                      aiStartFocusedRef.current = true;
+                    }}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      if (raw !== '' && !/^\d*\.?\d*$/.test(raw)) return;
+                      setAiStartDraft(raw);
+                      if (raw === '' || raw === '.' || raw.endsWith('.')) return;
+                      const parsed = Number(raw);
+                      if (Number.isFinite(parsed) && parsed >= 0) {
+                        updateAiDisclosure({ startSec: parsed });
+                      }
+                    }}
+                    onBlur={() => {
+                      aiStartFocusedRef.current = false;
+                      const trimmed = aiStartDraft.trim();
+                      const parsed = trimmed === '' ? 0 : Number(trimmed);
+                      if (Number.isFinite(parsed) && parsed >= 0) {
+                        const clamped = Math.max(0, Number(parsed.toFixed(2)));
+                        updateAiDisclosure({ startSec: clamped });
+                        setAiStartDraft(String(clamped));
+                      } else {
+                        setAiStartDraft(String(aiDisclosure.startSec));
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.currentTarget.blur();
+                      }
+                    }}
                     className="flex-1 px-2 py-1 rounded bg-zinc-900 border border-zinc-700 text-xs text-white"
                   />
                   <span className="w-10 text-right text-zinc-400 shrink-0">초</span>
@@ -3759,13 +3824,39 @@ export const InspectorPanel: React.FC = () => {
                 <span className="w-24 shrink-0 whitespace-nowrap">표시 길이</span>
                 <div className="flex-1 flex items-center gap-2">
                   <input
-                    type="number"
-                    min={0.5}
-                    step={0.1}
-                    value={aiDisclosure.durationSec}
-                    onChange={(e) =>
-                      updateAiDisclosure({ durationSec: Math.max(0.5, Number(e.target.value) || 3) })
-                    }
+                    type="text"
+                    inputMode="decimal"
+                    value={aiDurationDraft}
+                    onFocus={() => {
+                      aiDurationFocusedRef.current = true;
+                    }}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      if (raw !== '' && !/^\d*\.?\d*$/.test(raw)) return;
+                      setAiDurationDraft(raw);
+                      if (raw === '' || raw === '.' || raw.endsWith('.')) return;
+                      const parsed = Number(raw);
+                      if (Number.isFinite(parsed) && parsed >= 0.5) {
+                        updateAiDisclosure({ durationSec: parsed });
+                      }
+                    }}
+                    onBlur={() => {
+                      aiDurationFocusedRef.current = false;
+                      const trimmed = aiDurationDraft.trim();
+                      const parsed = Number(trimmed);
+                      if (trimmed !== '' && Number.isFinite(parsed)) {
+                        const clamped = Math.max(0.5, Number(parsed.toFixed(2)));
+                        updateAiDisclosure({ durationSec: clamped });
+                        setAiDurationDraft(String(clamped));
+                      } else {
+                        setAiDurationDraft(String(aiDisclosure.durationSec));
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.currentTarget.blur();
+                      }
+                    }}
                     className="flex-1 px-2 py-1 rounded bg-zinc-900 border border-zinc-700 text-xs text-white"
                   />
                   <span className="w-10 text-right text-zinc-400 shrink-0">초</span>

@@ -420,18 +420,41 @@ export async function captureVideoFrame(
   };
 
   const targetSec = Math.max(0, timeSec);
-  await runAttempt([
-    '-y',
-    '-ss',
-    targetSec.toFixed(3),
-    '-i',
-    videoPath,
-    '-frames:v',
-    '1',
-    '-q:v',
-    '2',
-    outputPngPath,
-  ]);
+  // Frame-accurate seek: for timestamps > 15s, fast-seek to 2s before target then accurate-seek 2s;
+  // for timestamps <= 15s, decode-seek directly so single-keyframe AI clips capture the exact playhead frame.
+  const accurateSeekArgs =
+    targetSec > 15
+      ? [
+          '-y',
+          '-ss',
+          (targetSec - 2).toFixed(3),
+          '-i',
+          videoPath,
+          '-ss',
+          '2.000',
+          '-frames:v',
+          '1',
+          '-update',
+          '1',
+          '-q:v',
+          '2',
+          outputPngPath,
+        ]
+      : [
+          '-y',
+          '-i',
+          videoPath,
+          '-ss',
+          targetSec.toFixed(3),
+          '-frames:v',
+          '1',
+          '-update',
+          '1',
+          '-q:v',
+          '2',
+          outputPngPath,
+        ];
+  await runAttempt(accurateSeekArgs);
   if (await hasValidFile(outputPngPath)) return outputPngPath;
 
   const steppedBackSec = Math.max(0, targetSec - 0.35);
@@ -442,6 +465,8 @@ export async function captureVideoFrame(
     '-i',
     videoPath,
     '-frames:v',
+    '1',
+    '-update',
     '1',
     '-q:v',
     '2',
@@ -1122,6 +1147,133 @@ export async function extractAudioForStt(
   );
   await execFileAsync(ffmpegPath, args, { timeout: 60000 });
   return outputWavPath;
+}
+
+export interface SttAudioClipChunk {
+  wavPath: string;
+  timelineStartSec: number;
+  durationSec: number;
+  bridgeInternalGaps: boolean;
+}
+
+export async function extractAudioClipsForStt(
+  project: ProjectData,
+  source: 'clips' | 'tts',
+  outputDir: string,
+  customFfmpegPath?: string,
+): Promise<SttAudioClipChunk[]> {
+  const ffmpegPath = await resolveBinaryPath('ffmpeg', customFfmpegPath);
+  if (!ffmpegPath) throw new Error('ffmpeg를 찾을 수 없습니다.');
+
+  await fsp.mkdir(outputDir, { recursive: true });
+  const stamp = Date.now();
+  const chunks: SttAudioClipChunk[] = [];
+
+  if (source === 'tts') {
+    const ttsClips = project.timeline.audioClips
+      .filter((a) => a.track === 'tts')
+      .slice()
+      .sort((a, b) => a.startSec - b.startSec);
+    if (ttsClips.length === 0) {
+      throw new Error('타임라인에 TTS 내레이션 오디오가 없습니다.');
+    }
+
+    for (let idx = 0; idx < ttsClips.length; idx++) {
+      const ac = ttsClips[idx];
+      const trimStart = Math.max(0, ac.trimStartSec);
+      const trimEnd = Math.max(trimStart + 0.05, ac.trimEndSec);
+      const clipDurationSec = Math.max(
+        0.05,
+        ac.durationSec && ac.durationSec > 0 ? ac.durationSec : trimEnd - trimStart,
+      );
+      const wavPath = path.join(outputDir, `stt_tts_${stamp}_${idx}.wav`);
+      const filter = `atrim=start=${trimStart.toFixed(3)}:end=${trimEnd.toFixed(3)},asetpts=PTS-STARTPTS,aresample=16000,aformat=channel_layouts=mono`;
+      await execFileAsync(
+        ffmpegPath,
+        [
+          '-y',
+          '-i',
+          ac.filePath,
+          '-af',
+          filter,
+          '-t',
+          clipDurationSec.toFixed(3),
+          '-ar',
+          '16000',
+          '-ac',
+          '1',
+          '-c:a',
+          'pcm_s16le',
+          wavPath,
+        ],
+        { timeout: 60000 },
+      );
+      chunks.push({
+        wavPath,
+        timelineStartSec: Math.max(0, ac.startSec),
+        durationSec: clipDurationSec,
+        bridgeInternalGaps: true,
+      });
+    }
+    return chunks;
+  }
+
+  // source === 'clips'
+  const clips = project.timeline.videoClips;
+  if (clips.length === 0) {
+    throw new Error('타임라인에 영상 클립이 없습니다.');
+  }
+
+  const windows = computeClipWindows(clips, project.timeline.transitions);
+  for (let idx = 0; idx < windows.length; idx++) {
+    const win = windows[idx];
+    const c = win.clip;
+    if (c.muted) continue;
+
+    let hasAudio = c.hasAudio;
+    try {
+      const info = await probeMedia(c.filePath, customFfmpegPath);
+      hasAudio = info.hasAudio;
+    } catch {
+      // fall back to stored flag
+    }
+    if (!hasAudio) continue;
+
+    const speed = Math.min(2.0, Math.max(0.5, c.speed || 1));
+    const start = Math.max(0, c.trimStartSec).toFixed(3);
+    const end = Math.max(c.trimStartSec + 0.1, c.trimEndSec).toFixed(3);
+    const wavPath = path.join(outputDir, `stt_clip_${stamp}_${idx}.wav`);
+    const filter = `atrim=start=${start}:end=${end},asetpts=PTS-STARTPTS,${buildAtempoChain(speed)},aresample=16000,aformat=channel_layouts=mono`;
+    await execFileAsync(
+      ffmpegPath,
+      [
+        '-y',
+        '-i',
+        c.filePath,
+        '-vn',
+        '-af',
+        filter,
+        '-t',
+        win.effectiveDurationSec.toFixed(3),
+        '-ar',
+        '16000',
+        '-ac',
+        '1',
+        '-c:a',
+        'pcm_s16le',
+        wavPath,
+      ],
+      { timeout: 60000 },
+    );
+    chunks.push({
+      wavPath,
+      timelineStartSec: Math.max(0, win.timelineStartSec),
+      durationSec: win.effectiveDurationSec,
+      bridgeInternalGaps: false,
+    });
+  }
+
+  return chunks;
 }
 
 export function spawnFfmpegExport(options: {

@@ -25,7 +25,7 @@ import {
   snapPreviewOverlayPosition,
 } from '../../shared/timelineUtils';
 import { computePipAnimationFrame } from '../../shared/pipAnimation';
-import type { MediaSourceItem, PipClip, TransitionType } from '../../shared/types';
+import type { MediaSourceItem, PipClip, TimelineState, TransitionType } from '../../shared/types';
 import { useAppStore } from '../store/useAppStore';
 import { toMediaUrl } from '../utils/mediaUrl';
 import { audioMeterBus } from '../utils/audioMeterBus';
@@ -132,6 +132,7 @@ export const PreviewPlayer: React.FC = () => {
   const qualityScale = previewQuality === '100' ? 1 : previewQuality === '85' ? 0.85 : 0.6;
   const lastCheckedFontKeyRef = useRef<string>('');
   const lastOverlayKeyRef = useRef<string>('');
+  const lastTimelineRef = useRef<TimelineState | null>(null);
   const activePlaybackRef = useRef<{
     slot: number;
     win: ClipWindow | null;
@@ -851,13 +852,11 @@ export const PreviewPlayer: React.FC = () => {
       selectedTextId ?? '',
       selectedAiDisclosure ? 1 : 0,
       fontsReadyVersion,
-      aiActive
-        ? `${aiCfg.text}:${aiCfg.xPercent}:${aiCfg.yPercent}:${aiCfg.fontSize}:${aiCfg.fontFamily ?? ''}:${aiCfg.color}:${aiCfg.bgColor}:${aiCfg.bold !== false ? 1 : 0}:${aiCfg.animation ?? ''}:${aiCfg.animationDurationSec ?? ''}:${aiCfg.startSec}:${aiCfg.durationSec}`
-        : '',
+      aiActive ? JSON.stringify(aiCfg) : '',
+      project.timeline.defaultSubtitlePreset,
       project.timeline.defaultSubtitleFontFamily ?? '',
-      activeSubs
-        .map((s) => `${s.id}:${s.text}:${s.presetId}:${JSON.stringify(s.styleOverride ?? null)}`)
-        .join(','),
+      JSON.stringify(project.timeline.defaultSubtitleStyle ?? null),
+      activeSubs.map((s) => JSON.stringify(s)).join(','),
       activeTexts.map((t) => JSON.stringify(t)).join(','),
     ].join('|');
 
@@ -880,7 +879,9 @@ export const PreviewPlayer: React.FC = () => {
       ctx.setTransform(1, 0, 0, 1, 0, 0);
     };
 
-    if (lastOverlayKeyRef.current !== staticOverlayKey) {
+    const timelineChanged = lastTimelineRef.current !== project.timeline;
+    if (timelineChanged || lastOverlayKeyRef.current !== staticOverlayKey) {
+      lastTimelineRef.current = project.timeline;
       lastOverlayKeyRef.current = staticOverlayKey;
       drawOverlay();
     }

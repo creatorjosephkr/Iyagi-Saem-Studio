@@ -111,6 +111,54 @@ function loadSavedThumbnailBgDefault(): ThumbnailBgGradingPreset {
   }
 }
 
+const THUMBNAIL_BG_PROVIDER_KEY = 'flowcut_thumbnail_bg_provider_v1';
+const VALID_THUMBNAIL_PROVIDERS: ReadonlyArray<ThumbnailGenerationProvider> = [
+  'browser-flow',
+  'browser-muse',
+  'cli-muse',
+  'gemini-api',
+  'browser-gemini',
+  'browser-chatgpt',
+];
+
+function loadSavedThumbnailBgProvider(
+  fallback: ThumbnailGenerationProvider,
+): ThumbnailGenerationProvider {
+  try {
+    const raw = localStorage.getItem(THUMBNAIL_BG_PROVIDER_KEY) as ThumbnailGenerationProvider | null;
+    if (raw && VALID_THUMBNAIL_PROVIDERS.includes(raw)) {
+      return raw;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return fallback;
+}
+
+const UNIFIED_AI_THUMB_HEADER = '너는 유튜브 쇼츠 썸네일 기획/디자인 전문가야.';
+
+function buildUnifiedAiThumbPromptKo(topic?: string): string {
+  const cleanTopic = (topic || '').trim();
+  return [
+    UNIFIED_AI_THUMB_HEADER,
+    '첨부한 레퍼런스 이미지를 변형하지 말고 그대로 사용하면서 아래 주제를 잘 전달할 수 있는 한글 문구를 정하고 디자인 해서 썸네일 이미지를 만들어 줘.',
+    '* 텍스트 위치: 반드시 화면의 세로 위치 20% 에서 70% 사이에 배치한다.',
+    '* 주의 사항: 텍스트가 인물과 캐릭터의 얼굴을 가리지 않아야 한다.',
+    `* 영상 주제: ${cleanTopic}`,
+  ].join('\n');
+}
+
+function resolveInitialAiThumbPromptKo(
+  savedPromptKo: string | undefined,
+  topic: string | undefined,
+): string {
+  const trimmed = (savedPromptKo || '').trim();
+  if (trimmed.startsWith(UNIFIED_AI_THUMB_HEADER)) {
+    return trimmed;
+  }
+  return buildUnifiedAiThumbPromptKo(topic);
+}
+
 export const ThumbnailView: React.FC = () => {
   const {
     project,
@@ -130,14 +178,32 @@ export const ThumbnailView: React.FC = () => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageContainerRef = useRef<HTMLDivElement | null>(null);
   const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
-  const [aiPromptKo, setAiPromptKo] = useState(project?.plan.thumbnailPlan.visualPromptKo || '');
-  const [aiPrompt, setAiPrompt] = useState(project?.plan.thumbnailPlan.visualPrompt || '');
+  const [aiPromptKo, setAiPromptKo] = useState(() =>
+    resolveInitialAiThumbPromptKo(
+      project?.plan.thumbnailPlan.visualPromptKo,
+      project?.plan.topic || project?.name,
+    ),
+  );
+  const [aiPrompt, setAiPrompt] = useState(() => {
+    const savedKo = (project?.plan.thumbnailPlan.visualPromptKo || '').trim();
+    return savedKo.startsWith(UNIFIED_AI_THUMB_HEADER)
+      ? project?.plan.thumbnailPlan.visualPrompt || ''
+      : '';
+  });
   const [isPromptKoDirty, setIsPromptKoDirty] = useState(false);
   const [translatingPrompt, setTranslatingPrompt] = useState(false);
   const [generatingBg, setGeneratingBg] = useState(false);
-  const [bgProvider, setBgProvider] = useState<ThumbnailGenerationProvider>(
-    settings?.imageProvider ?? 'browser-flow',
+  const [bgProvider, setBgProvider] = useState<ThumbnailGenerationProvider>(() =>
+    loadSavedThumbnailBgProvider(settings?.imageProvider ?? 'browser-flow'),
   );
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(THUMBNAIL_BG_PROVIDER_KEY, bgProvider);
+    } catch {
+      // ignore storage errors
+    }
+  }, [bgProvider]);
   const [aiAspectRatio, setAiAspectRatio] = useState<'9:16' | '16:9'>(
     project?.format === 'shorts' ? '9:16' : '16:9',
   );
@@ -162,8 +228,16 @@ export const ThumbnailView: React.FC = () => {
     if (!project) return;
     if (syncedProjectIdRef.current !== project.id) {
       syncedProjectIdRef.current = project.id;
-      setAiPrompt(project.plan.thumbnailPlan.visualPrompt || '');
-      setAiPromptKo(project.plan.thumbnailPlan.visualPromptKo || '');
+      const savedKo = (project.plan.thumbnailPlan.visualPromptKo || '').trim();
+      setAiPromptKo(
+        resolveInitialAiThumbPromptKo(
+          project.plan.thumbnailPlan.visualPromptKo,
+          project.plan.topic || project.name,
+        ),
+      );
+      setAiPrompt(
+        savedKo.startsWith(UNIFIED_AI_THUMB_HEADER) ? project.plan.thumbnailPlan.visualPrompt || '' : '',
+      );
       setAiAspectRatio(project.format === 'shorts' ? '9:16' : '16:9');
       setIsPromptKoDirty(false);
     }
@@ -401,24 +475,39 @@ export const ThumbnailView: React.FC = () => {
     setPreviewThumbDataUrl(canvas.toDataURL('image/jpeg', 0.82));
   };
 
+  const [bgImageVersion, setBgImageVersion] = useState(0);
+
   useEffect(() => {
     if (!thumb) return;
-    if (!thumb.baseImagePath) {
+    const basePath = thumb.baseImagePath;
+    if (!basePath) {
+      loadedImageRef.current = null;
       drawThumbnail(null);
       return;
     }
-    if (loadedImageRef.current?.path === thumb.baseImagePath) {
+    if (loadedImageRef.current?.path === basePath) {
       drawThumbnail(loadedImageRef.current.img);
       return;
     }
+    let cancelled = false;
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
-      loadedImageRef.current = { path: thumb.baseImagePath!, img };
+      if (cancelled) return;
+      loadedImageRef.current = { path: basePath, img };
       drawThumbnail(img);
+      setBgImageVersion((v) => v + 1);
     };
-    img.src = toMediaUrl(thumb.baseImagePath);
-  });
+    img.onerror = () => {
+      if (cancelled) return;
+      loadedImageRef.current = null;
+      drawThumbnail(null);
+    };
+    img.src = toMediaUrl(basePath);
+    return () => {
+      cancelled = true;
+    };
+  }, [thumb, width, height, fontsReadyVersion, bgImageVersion]);
 
   useEffect(() => {
     let cancelled = false;
@@ -561,23 +650,18 @@ export const ThumbnailView: React.FC = () => {
       return;
     }
 
-    let effectivePrompt = aiPrompt.trim();
-    if (aiPromptKo.trim() && (isPromptKoDirty || !effectivePrompt)) {
-      const translated = await handleTranslateThumbnailPrompt();
-      if (!translated) {
-        return;
-      }
-      effectivePrompt = translated.trim();
-    }
-
-    const basePrompt = (effectivePrompt || aiPromptKo.trim() || project.plan.topic || project.name).trim();
+    const finalPrompt = (
+      (!isPromptKoDirty && aiPrompt.trim()) ||
+      aiPromptKo.trim() ||
+      buildUnifiedAiThumbPromptKo(project.plan.topic || project.name)
+    ).trim();
 
     setGeneratingBg(true);
     setPausedMsg(null);
     try {
       const res = await window.flowcut.generateThumbnailBgUnified({
         project,
-        prompt: basePrompt,
+        prompt: finalPrompt,
         provider: bgProvider,
         aspectRatio: aiAspectRatio,
         referenceImagePath: thumb.baseImagePath,
@@ -585,10 +669,7 @@ export const ThumbnailView: React.FC = () => {
         egoProfileId: settings?.egoBrowserProfileId,
         resumeFromUser,
       });
-      if (
-        (typeof res.taskSpaceId === 'number' || res.museChatUrl || res.museCliThreadId) &&
-        bgProvider !== 'gemini-api'
-      ) {
+      if (typeof res.taskSpaceId === 'number' && bgProvider !== 'gemini-api') {
         const webP: WebAiProvider =
           bgProvider === 'browser-muse'
             ? 'muse-ai'
@@ -598,16 +679,9 @@ export const ThumbnailView: React.FC = () => {
                 ? 'chatgpt'
                 : 'google-flow';
         const ts = res.taskSpaceId;
-        const nextMuseUrl = res.museChatUrl;
-        const nextCliThread = res.museCliThreadId;
         updateProject((p) => ({
           ...p,
-          museChatUrl: nextMuseUrl ?? p.museChatUrl,
-          museCliThreadId: nextCliThread ?? p.museCliThreadId,
-          providerTaskSpaceIds:
-            typeof ts === 'number'
-              ? { ...(p.providerTaskSpaceIds ?? {}), [webP]: ts }
-              : p.providerTaskSpaceIds,
+          providerTaskSpaceIds: { ...(p.providerTaskSpaceIds ?? {}), [webP]: ts },
         }));
       }
       if (res.status === 'needs_user_action') {
@@ -994,6 +1068,24 @@ export const ThumbnailView: React.FC = () => {
             </button>
           </div>
 
+          {thumb.baseImagePath && (
+            <div className="flex items-center gap-2.5 p-2 rounded-lg bg-zinc-950/90 border border-emerald-500/40">
+              <img
+                src={toMediaUrl(thumb.baseImagePath)}
+                alt="현재 지정된 배경"
+                className="w-12 h-12 rounded-md object-cover border border-zinc-700 shrink-0"
+              />
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-semibold text-emerald-300">
+                  현재 적용된 {modeTab === 'ai' ? '레퍼런스' : '배경'} 이미지
+                </div>
+                <div className="text-[11px] text-zinc-400 truncate">
+                  {thumb.baseImagePath.split(/[\\/]/).pop()}
+                </div>
+              </div>
+            </div>
+          )}
+
           {sceneImages.length > 0 && (
             <div>
               <div className="text-xs text-zinc-400 mb-1.5">생성된 씬 이미지에서 선택</div>
@@ -1095,7 +1187,7 @@ export const ThumbnailView: React.FC = () => {
                 </button>
               </div>
               <textarea
-                rows={2}
+                rows={7}
                 value={aiPromptKo}
                 onChange={(e) => {
                   const val = e.target.value;
@@ -1115,13 +1207,13 @@ export const ThumbnailView: React.FC = () => {
                   }));
                 }}
                 placeholder="한글로 썸네일 설명을 입력한 뒤 [완료 · 영문 번역] 버튼을 누르면 아래 영문 프롬프트에 반영됩니다..."
-                className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-xs text-white"
+                className="w-full min-h-[144px] resize-y px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-xs text-white leading-relaxed"
               />
             </div>
             <div className="space-y-1">
               <label className="block text-xs text-zinc-400">썸네일 프롬프트 (영문)</label>
               <textarea
-                rows={2}
+                rows={7}
                 value={aiPrompt}
                 onChange={(e) => {
                   const val = e.target.value;
@@ -1135,7 +1227,7 @@ export const ThumbnailView: React.FC = () => {
                   }));
                 }}
                 placeholder="AI로 생성할 썸네일 영문 프롬프트 (문구·배경·분위기 포함)..."
-                className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-xs text-white"
+                className="w-full min-h-[144px] resize-y px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-xs text-white leading-relaxed"
               />
             </div>
             {thumb.baseImagePath && (

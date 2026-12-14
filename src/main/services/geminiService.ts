@@ -3,7 +3,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { v4 as uuidv4 } from 'uuid';
 import { NARRATION_LANGUAGE_OPTIONS } from '../../shared/presets';
-import { buildSubtitlesFromWords } from '../../shared/timelineUtils';
+import {
+  alignWordsToSpeechIntervals,
+  buildSubtitlesFromWords,
+  detectSpeechIntervalsFromPcm,
+  parseMonoPcm16FromWavBuffer,
+} from '../../shared/timelineUtils';
 import type {
   ContentPlan,
   NarrationLanguage,
@@ -612,6 +617,7 @@ export async function transcribeAudioWithGemini(
   audioPath: string,
   format: VideoFormat,
   presetId: SubtitlePresetId,
+  clipDurationSec?: number,
 ): Promise<{ words: SubtitleWord[]; segments: SubtitleSegment[] }> {
   if (!apiKey.trim()) {
     throw new Error('Gemini API 키가 설정되지 않았습니다.');
@@ -621,6 +627,20 @@ export async function transcribeAudioWithGemini(
   const ext = path.extname(audioPath).toLowerCase();
   const mimeType = ext === '.mp3' ? 'audio/mp3' : ext === '.m4a' ? 'audio/mp4' : 'audio/wav';
   const audioBuffer = await fs.readFile(audioPath);
+  const parsedWav = ext === '.wav' ? parseMonoPcm16FromWavBuffer(audioBuffer) : null;
+  const speechIntervals = parsedWav
+    ? detectSpeechIntervalsFromPcm(parsedWav.samples, parsedWav.sampleRate)
+    : [];
+  const effectiveDurationSec =
+    parsedWav?.durationSec && parsedWav.durationSec > 0
+      ? parsedWav.durationSec
+      : clipDurationSec && clipDurationSec > 0
+        ? clipDurationSec
+        : undefined;
+
+  if (parsedWav && speechIntervals.length === 0) {
+    return { words: [], segments: [] };
+  }
 
   let audioInput: { type: 'audio'; uri?: string; data?: string; mime_type: string };
   if (audioBuffer.byteLength < 8 * 1024 * 1024) {
@@ -660,12 +680,16 @@ export async function transcribeAudioWithGemini(
     },
   };
 
+  const durationHint = effectiveDurationSec
+    ? ` The audio clip duration is ${effectiveDurationSec.toFixed(2)} seconds; all startSec and endSec values MUST be accurate seconds within [0, ${effectiveDurationSec.toFixed(2)}] matching the exact moment each word is spoken.`
+    : '';
+
   const interaction = await client.interactions.create({
     model: 'gemini-4-hydrogen',
     input: [
       {
         type: 'text',
-        text: 'Transcribe all spoken speech in this audio accurately in its spoken language (Korean or English) and return word-level timestamps in seconds (startSec, endSec) as JSON. If there is no speech, return {"words": []}.',
+        text: `Transcribe all spoken speech in this audio accurately in its spoken language (Korean or English) and return word-level timestamps in seconds (startSec, endSec) as JSON.${durationHint} If there is no speech, return {"words": []}.`,
       },
       audioInput,
     ],
@@ -682,7 +706,11 @@ export async function transcribeAudioWithGemini(
   }
 
   const parsed = JSON.parse(text) as { words?: SubtitleWord[] };
-  const words = (parsed.words || []).filter((w) => w.word && w.word.trim().length > 0);
+  const rawWords = (parsed.words || []).filter((w) => w.word && w.word.trim().length > 0);
+  const words =
+    effectiveDurationSec && rawWords.length > 0
+      ? alignWordsToSpeechIntervals(rawWords, effectiveDurationSec, speechIntervals)
+      : rawWords;
   const segments = buildSubtitlesFromWords(words, format, presetId, uuidv4);
   return { words, segments };
 }

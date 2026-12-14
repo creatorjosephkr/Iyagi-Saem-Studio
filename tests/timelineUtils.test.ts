@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createEmptyProject } from '../src/main/projectStore';
 import {
+  alignWordsToSpeechIntervals,
   buildBridgeTransitionPrompt,
   buildOverlayFrameSpans,
   buildSmoothConnectionPatch,
@@ -21,6 +22,8 @@ import {
   computeVideoTimelineGaps,
   deleteTimelineTrackGap,
   deleteVideoTimelineGap,
+  detectSpeechIntervalsFromPcm,
+  finalizeClipSubtitles,
   findAdjacentClipBoundary,
   fitVideoClipToNarrationDuration,
   formatRgbaColor,
@@ -1606,5 +1609,77 @@ describe('timelineUtils', () => {
     );
     expect(trimRes.didTrim).toBe(true);
     expect(trimRes.timeline.audioClips.find((a) => a.id === 'sfx1')?.trimEndSec).toBe(1.5);
+  });
+});
+
+describe('STT speech alignment and single-clip gap bridging', () => {
+  it('detects active speech region from PCM samples and aligns drifted STT words', () => {
+    const sampleRate = 16000;
+    const totalSec = 4.0;
+    const samples = new Int16Array(sampleRate * totalSec);
+    // Active voice between 0.5s and 3.0s
+    for (let i = Math.floor(0.5 * sampleRate); i < Math.floor(3.0 * sampleRate); i++) {
+      samples[i] = Math.round(Math.sin(i * 0.1) * 12000);
+    }
+
+    const intervals = detectSpeechIntervalsFromPcm(samples, sampleRate);
+    expect(intervals.length).toBe(1);
+    expect(intervals[0].startSec).toBeGreaterThanOrEqual(0.4);
+    expect(intervals[0].startSec).toBeLessThanOrEqual(0.55);
+    expect(intervals[0].endSec).toBeGreaterThanOrEqual(2.95);
+    expect(intervals[0].endSec).toBeLessThanOrEqual(3.12);
+
+    // Drifted STT timestamps (0.0s ~ 1.8s instead of 0.5s ~ 3.0s)
+    const drifted = [
+      { word: '오늘', startSec: 0.0, endSec: 0.6 },
+      { word: '날씨가', startSec: 0.6, endSec: 1.2 },
+      { word: '좋습니다', startSec: 1.2, endSec: 1.8 },
+    ];
+    const aligned = alignWordsToSpeechIntervals(drifted, totalSec, intervals);
+    expect(aligned).toHaveLength(3);
+    expect(aligned[0].startSec).toBeCloseTo(intervals[0].startSec, 1);
+    expect(aligned[2].endSec).toBeCloseTo(intervals[0].endSec, 1);
+  });
+
+  it('bridges internal gaps between subtitles within a single narration clip', () => {
+    const rawSegs = [
+      {
+        id: 's1',
+        startSec: 0.2,
+        endSec: 1.1,
+        text: '첫 번째 문장',
+        words: [{ word: '첫', startSec: 0.2, endSec: 1.1 }],
+        presetId: 'shorts-karaoke' as const,
+      },
+      {
+        id: 's2',
+        startSec: 1.5,
+        endSec: 2.4,
+        text: '두 번째 문장',
+        words: [{ word: '두', startSec: 1.5, endSec: 2.4 }],
+        presetId: 'shorts-karaoke' as const,
+      },
+      {
+        id: 's3',
+        startSec: 2.8,
+        endSec: 3.6,
+        text: '세 번째 문장',
+        words: [{ word: '세', startSec: 2.8, endSec: 3.6 }],
+        presetId: 'shorts-karaoke' as const,
+      },
+    ];
+
+    const bridged = finalizeClipSubtitles(rawSegs, {
+      timelineStartSec: 5.0,
+      clipDurationSec: 4.0,
+      bridgeInternalGaps: true,
+    });
+
+    expect(bridged[0].startSec).toBe(5.2);
+    expect(bridged[0].endSec).toBe(bridged[1].startSec);
+    expect(bridged[1].startSec).toBe(6.5);
+    expect(bridged[1].endSec).toBe(bridged[2].startSec);
+    expect(bridged[2].startSec).toBe(7.8);
+    expect(bridged[2].endSec).toBe(8.6);
   });
 });

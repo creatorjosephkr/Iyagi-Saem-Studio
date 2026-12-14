@@ -818,6 +818,364 @@ export function buildSubtitlesFromWords(
   return segments;
 }
 
+export interface SpeechInterval {
+  startSec: number;
+  endSec: number;
+}
+
+export function parseMonoPcm16FromWavBuffer(
+  bytes: Uint8Array,
+): { sampleRate: number; samples: Int16Array; durationSec: number } | null {
+  if (bytes.byteLength < 44) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const readTag = (offset: number) =>
+    String.fromCharCode(
+      bytes[offset],
+      bytes[offset + 1],
+      bytes[offset + 2],
+      bytes[offset + 3],
+    );
+  if (readTag(0) !== 'RIFF' || readTag(8) !== 'WAVE') return null;
+
+  let sampleRate = 16000;
+  let numChannels = 1;
+  let bitsPerSample = 16;
+  let dataOffset = -1;
+  let dataSize = 0;
+
+  let offset = 12;
+  while (offset + 8 <= bytes.byteLength) {
+    const id = readTag(offset);
+    const size = view.getUint32(offset + 4, true);
+    const bodyStart = offset + 8;
+    if (id === 'fmt ' && bodyStart + 16 <= bytes.byteLength) {
+      numChannels = Math.max(1, view.getUint16(bodyStart + 2, true));
+      sampleRate = Math.max(1, view.getUint32(bodyStart + 4, true));
+      bitsPerSample = view.getUint16(bodyStart + 14, true);
+    } else if (id === 'data') {
+      dataOffset = bodyStart;
+      dataSize = Math.min(size, bytes.byteLength - bodyStart);
+      break;
+    }
+    offset = bodyStart + size + (size % 2);
+  }
+
+  if (dataOffset < 0 || dataSize < 2 || bitsPerSample !== 16) return null;
+  const bytesPerFrame = 2 * numChannels;
+  const frameCount = Math.floor(dataSize / bytesPerFrame);
+  if (frameCount <= 0) return null;
+
+  const samples = new Int16Array(frameCount);
+  if (numChannels === 1) {
+    for (let i = 0; i < frameCount; i++) {
+      samples[i] = view.getInt16(dataOffset + i * 2, true);
+    }
+  } else {
+    for (let i = 0; i < frameCount; i++) {
+      let sum = 0;
+      for (let ch = 0; ch < numChannels; ch++) {
+        sum += view.getInt16(dataOffset + i * bytesPerFrame + ch * 2, true);
+      }
+      samples[i] = Math.round(sum / numChannels);
+    }
+  }
+
+  return {
+    sampleRate,
+    samples,
+    durationSec: frameCount / sampleRate,
+  };
+}
+
+export function detectSpeechIntervalsFromPcm(
+  samples: Int16Array,
+  sampleRate: number,
+): SpeechInterval[] {
+  if (samples.length === 0 || sampleRate <= 0) return [];
+  const durationSec = samples.length / sampleRate;
+  const frameSec = 0.02;
+  const frameSize = Math.max(1, Math.round(sampleRate * frameSec));
+  const frameCount = Math.ceil(samples.length / frameSize);
+  if (frameCount === 0) return [];
+
+  const rmsValues = new Float32Array(frameCount);
+  for (let f = 0; f < frameCount; f++) {
+    const start = f * frameSize;
+    const end = Math.min(samples.length, start + frameSize);
+    let sumSq = 0;
+    for (let i = start; i < end; i++) {
+      const norm = samples[i] / 32768;
+      sumSq += norm * norm;
+    }
+    rmsValues[f] = Math.sqrt(sumSq / Math.max(1, end - start));
+  }
+
+  const sorted = Array.from(rmsValues).sort((a, b) => a - b);
+  const noiseFloor = sorted[Math.floor(sorted.length * 0.15)] ?? 0;
+  const peakRms = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] ?? 0;
+  if (peakRms < 0.003) return [];
+
+  const threshold = Math.max(0.008, noiseFloor * 2.5, peakRms * 0.08);
+  const rawIntervals: SpeechInterval[] = [];
+  let inSpeech = false;
+  let segStart = 0;
+
+  for (let f = 0; f < frameCount; f++) {
+    const active = rmsValues[f] >= threshold;
+    if (active && !inSpeech) {
+      inSpeech = true;
+      segStart = f * frameSec;
+    } else if (!active && inSpeech) {
+      inSpeech = false;
+      rawIntervals.push({ startSec: segStart, endSec: Math.min(durationSec, f * frameSec) });
+    }
+  }
+  if (inSpeech) {
+    rawIntervals.push({ startSec: segStart, endSec: durationSec });
+  }
+  if (rawIntervals.length === 0) return [];
+
+  // Merge brief pauses (<= 0.25s) within the same spoken phrase
+  const merged: SpeechInterval[] = [];
+  for (const iv of rawIntervals) {
+    const prev = merged[merged.length - 1];
+    if (prev && iv.startSec - prev.endSec <= 0.25) {
+      prev.endSec = Math.max(prev.endSec, iv.endSec);
+    } else {
+      merged.push({ ...iv });
+    }
+  }
+
+  const filtered = merged.filter((iv) => iv.endSec - iv.startSec >= 0.06);
+  const effective = filtered.length > 0 ? filtered : merged;
+
+  // Pad slightly so consonants/tails are not clipped, then merge any resulting overlaps
+  const padded: SpeechInterval[] = [];
+  for (const iv of effective) {
+    const s = Math.max(0, Number((iv.startSec - 0.04).toFixed(3)));
+    const e = Math.min(durationSec, Number((iv.endSec + 0.06).toFixed(3)));
+    if (e <= s) continue;
+    const prev = padded[padded.length - 1];
+    if (prev && s <= prev.endSec) {
+      prev.endSec = Math.max(prev.endSec, e);
+    } else {
+      padded.push({ startSec: s, endSec: e });
+    }
+  }
+
+  return padded;
+}
+
+function distributeWordsAcrossIntervals(
+  words: string[],
+  intervals: SpeechInterval[],
+  clipDurationSec: number,
+): SubtitleWord[] {
+  const safeIntervals =
+    intervals.length > 0
+      ? intervals
+      : [{ startSec: 0, endSec: Math.max(0.2, clipDurationSec) }];
+  const totalSpeechDur = safeIntervals.reduce(
+    (acc, iv) => acc + Math.max(0.02, iv.endSec - iv.startSec),
+    0,
+  );
+  const weights = words.map((w) => Math.max(1, w.replace(/\s+/g, '').length));
+  const totalWeight = weights.reduce((a, b) => a + b, 0);
+
+  const mapSpeechPosToTime = (pos: number): number => {
+    let rem = Math.max(0, Math.min(totalSpeechDur, pos));
+    for (const iv of safeIntervals) {
+      const dur = Math.max(0.02, iv.endSec - iv.startSec);
+      if (rem <= dur) {
+        return iv.startSec + rem;
+      }
+      rem -= dur;
+    }
+    return safeIntervals[safeIntervals.length - 1].endSec;
+  };
+
+  let accWeight = 0;
+  return words.map((w, idx) => {
+    const startPos = (accWeight / totalWeight) * totalSpeechDur;
+    accWeight += weights[idx];
+    const endPos = (accWeight / totalWeight) * totalSpeechDur;
+    const startSec = mapSpeechPosToTime(startPos);
+    const endSec = Math.max(startSec + 0.05, mapSpeechPosToTime(endPos));
+    return {
+      word: w,
+      startSec: Number(startSec.toFixed(3)),
+      endSec: Number(Math.min(clipDurationSec, endSec).toFixed(3)),
+    };
+  });
+}
+
+export function alignWordsToSpeechIntervals(
+  rawWords: SubtitleWord[],
+  clipDurationSec: number,
+  speechIntervals: SpeechInterval[],
+): SubtitleWord[] {
+  const safeClipDur = Math.max(0.2, clipDurationSec);
+  const cleaned = rawWords
+    .map((w) => ({
+      word: (w.word || '').trim(),
+      startSec: Number.isFinite(w.startSec) ? w.startSec : 0,
+      endSec: Number.isFinite(w.endSec) ? w.endSec : 0,
+    }))
+    .filter((w) => w.word.length > 0);
+
+  if (cleaned.length === 0) return [];
+
+  // Guard against millisecond-scaled timestamps from LLM STT
+  const maxRawEnd = Math.max(...cleaned.map((w) => Math.max(w.startSec, w.endSec)));
+  const scaleDivisor =
+    maxRawEnd > safeClipDur * 5 && maxRawEnd / 1000 <= safeClipDur * 1.3 ? 1000 : 1;
+
+  const scaled = cleaned.map((w) => ({
+    word: w.word,
+    startSec: Math.max(0, w.startSec / scaleDivisor),
+    endSec: Math.max(0, w.endSec / scaleDivisor),
+  }));
+
+  const rawStart = Math.min(...scaled.map((w) => w.startSec));
+  const rawEnd = Math.max(...scaled.map((w) => Math.max(w.startSec, w.endSec)));
+  const rawSpan = rawEnd - rawStart;
+  const hasUsableTiming =
+    rawSpan >= 0.08 &&
+    rawStart < safeClipDur * 0.98 &&
+    rawEnd <= safeClipDur * 1.4 &&
+    scaled.some((w) => w.endSec > w.startSec);
+
+  if (!hasUsableTiming) {
+    return distributeWordsAcrossIntervals(
+      scaled.map((w) => w.word),
+      speechIntervals,
+      safeClipDur,
+    );
+  }
+
+  // Normalize monotonic order before envelope alignment
+  const monotonic: SubtitleWord[] = [];
+  for (let i = 0; i < scaled.length; i++) {
+    const prevEnd = i > 0 ? monotonic[i - 1].endSec : 0;
+    let s = scaled[i].startSec;
+    let e = scaled[i].endSec;
+    if (s < prevEnd - 0.05) {
+      s = prevEnd;
+    }
+    if (e <= s) {
+      const nextStart = i + 1 < scaled.length ? scaled[i + 1].startSec : rawEnd;
+      e = nextStart > s + 0.05 ? nextStart : s + 0.08;
+    }
+    monotonic.push({ word: scaled[i].word, startSec: s, endSec: e });
+  }
+
+  const monoStart = monotonic[0].startSec;
+  const monoEnd = Math.max(monoStart + 0.08, monotonic[monotonic.length - 1].endSec);
+  const monoSpan = monoEnd - monoStart;
+
+  const hasSpeech = speechIntervals.length > 0;
+  const targetStart = hasSpeech ? speechIntervals[0].startSec : Math.min(monoStart, safeClipDur);
+  const targetEnd = hasSpeech
+    ? speechIntervals[speechIntervals.length - 1].endSec
+    : Math.min(monoEnd, safeClipDur);
+  const targetSpan = Math.max(0.15, targetEnd - targetStart);
+
+  const shouldRemapToEnvelope =
+    hasSpeech &&
+    (Math.abs(monoStart - targetStart) > 0.1 ||
+      Math.abs(monoEnd - targetEnd) > 0.12 ||
+      monoEnd > safeClipDur);
+
+  const mapped = monotonic.map((w) => {
+    let s = w.startSec;
+    let e = w.endSec;
+    if (shouldRemapToEnvelope) {
+      const relS = Math.max(0, Math.min(1, (s - monoStart) / monoSpan));
+      const relE = Math.max(relS, Math.min(1, (e - monoStart) / monoSpan));
+      s = targetStart + relS * targetSpan;
+      e = targetStart + relE * targetSpan;
+    }
+    s = Math.max(0, Math.min(safeClipDur - 0.05, s));
+    e = Math.max(s + 0.05, Math.min(safeClipDur, e));
+    return {
+      word: w.word,
+      startSec: Number(s.toFixed(3)),
+      endSec: Number(e.toFixed(3)),
+    };
+  });
+
+  // Ensure monotonic non-overlapping word bounds
+  for (let i = 1; i < mapped.length; i++) {
+    if (mapped[i].startSec < mapped[i - 1].startSec) {
+      mapped[i].startSec = mapped[i - 1].startSec;
+    }
+    if (mapped[i - 1].endSec > mapped[i].startSec) {
+      mapped[i - 1].endSec = Number(
+        Math.max(mapped[i - 1].startSec + 0.04, mapped[i].startSec).toFixed(3),
+      );
+    }
+    if (mapped[i].endSec < mapped[i].startSec + 0.04) {
+      mapped[i].endSec = Number(Math.min(safeClipDur, mapped[i].startSec + 0.04).toFixed(3));
+    }
+  }
+
+  return mapped;
+}
+
+export function finalizeClipSubtitles(
+  segments: SubtitleSegment[],
+  options: {
+    timelineStartSec: number;
+    clipDurationSec: number;
+    bridgeInternalGaps: boolean;
+  },
+): SubtitleSegment[] {
+  if (segments.length === 0) return [];
+  const baseStart = Math.max(0, options.timelineStartSec);
+  const maxEnd = baseStart + Math.max(0.2, options.clipDurationSec);
+
+  const shifted = segments
+    .map((seg) => {
+      const startSec = Number(
+        Math.max(baseStart, Math.min(maxEnd - 0.05, baseStart + seg.startSec)).toFixed(3),
+      );
+      const endSec = Number(
+        Math.max(startSec + 0.05, Math.min(maxEnd, baseStart + seg.endSec)).toFixed(3),
+      );
+      const words = (seg.words || []).map((w) => {
+        const ws = Number(
+          Math.max(startSec, Math.min(endSec - 0.02, baseStart + w.startSec)).toFixed(3),
+        );
+        const we = Number(Math.max(ws + 0.02, Math.min(endSec, baseStart + w.endSec)).toFixed(3));
+        return { ...w, startSec: ws, endSec: we };
+      });
+      return {
+        ...seg,
+        startSec,
+        endSec,
+        words,
+      };
+    })
+    .sort((a, b) => a.startSec - b.startSec);
+
+  for (let i = 0; i < shifted.length - 1; i++) {
+    const curr = shifted[i];
+    const next = shifted[i + 1];
+    if (options.bridgeInternalGaps) {
+      const joinTime = Number(Math.max(curr.startSec + 0.05, next.startSec).toFixed(3));
+      curr.endSec = joinTime;
+      if (next.startSec < joinTime) {
+        next.startSec = joinTime;
+        next.endSec = Number(Math.max(next.endSec, joinTime + 0.05).toFixed(3));
+      }
+    } else if (curr.endSec > next.startSec) {
+      curr.endSec = Number(Math.max(curr.startSec + 0.05, next.startSec).toFixed(3));
+    }
+  }
+
+  return shifted;
+}
+
 export function buildSubtitlesFromPlan(
   plan: ContentPlan,
   videoClips: VideoClip[],

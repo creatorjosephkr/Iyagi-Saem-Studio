@@ -2524,19 +2524,22 @@ emitResult({
       isFlow && flowGenConfig?.promptSafetySanitize !== false
         ? sanitizeFlowPromptForSafety(prompt)
         : prompt;
+    const isThumbnailStage = stage === 'thumbnail';
     const formattedPrompt = isFlow
       ? `${effectiveFlowPrompt} Aspect ratio ${aspectRatio}.`
-      : isMuse
-        ? mode === 'image'
-          ? hasRefs
-            ? `Using the attached reference image(s), strictly preserve the exact same character face, hairstyle, outfit/clothing, accessories, colors, and art style (do NOT change the character's clothes or uniform), create a high-quality ${aspectRatio} image (no text, no watermarks): ${prompt}`
-            : `Create a high-quality ${aspectRatio} image (no text, no watermarks): ${prompt}`
-          : hasRefs
-            ? `Animate the attached reference image as the exact starting frame into a ${aspectRatio} video${flowGenConfig?.videoDurationSec ? ` (${flowGenConfig.videoDurationSec}s)` : ''} (strictly preserve the exact character, pose, background, colors, and art style from the attached image; no text, no watermarks): ${prompt}`
-            : `I want to create a ${aspectRatio} video${flowGenConfig?.videoDurationSec ? ` (${flowGenConfig.videoDurationSec}s)` : ''} (no text, no watermarks): ${prompt}`
-        : mode === 'image'
-          ? `Create a high-quality ${aspectRatio} image (no text, no watermarks): ${prompt}`
-          : `Create a ${aspectRatio} short video clip: ${prompt}`;
+      : isThumbnailStage
+        ? `${prompt}\nAspect ratio: ${aspectRatio}.`
+        : isMuse
+          ? mode === 'image'
+            ? hasRefs
+              ? `Using the attached reference image(s), strictly preserve the exact same character face, hairstyle, outfit/clothing, accessories, colors, and art style (do NOT change the character's clothes or uniform), create a high-quality ${aspectRatio} image (no text, no watermarks): ${prompt}`
+              : `Create a high-quality ${aspectRatio} image (no text, no watermarks): ${prompt}`
+            : hasRefs
+              ? `Animate the attached reference image as the exact starting frame into a ${aspectRatio} video${flowGenConfig?.videoDurationSec ? ` (${flowGenConfig.videoDurationSec}s)` : ''} (strictly preserve the exact character, pose, background, colors, and art style from the attached image; no text, no watermarks): ${prompt}`
+              : `I want to create a ${aspectRatio} video${flowGenConfig?.videoDurationSec ? ` (${flowGenConfig.videoDurationSec}s)` : ''} (no text, no watermarks): ${prompt}`
+          : mode === 'image'
+            ? `Create a high-quality ${aspectRatio} image (no text, no watermarks): ${prompt}`
+            : `Create a ${aspectRatio} short video clip: ${prompt}`;
 
     clipboard.writeText(formattedPrompt);
 
@@ -2548,8 +2551,10 @@ emitResult({
       isFlow && stage !== 'style-preview' ? (flowProjectUrl || '').trim() : '';
     const requireNewFlowProject = isFlow && stage !== 'style-preview' && !targetFlowProjectUrl;
     const targetMuseChatUrl =
-      isMuse && stage !== 'style-preview' ? (museChatUrl || '').trim() : '';
+      isMuse && stage !== 'style-preview' && stage !== 'thumbnail' ? (museChatUrl || '').trim() : '';
     const requireNewMuseChat = isMuse && !targetMuseChatUrl;
+    const requireFreshChatForThumbnail =
+      stage === 'thumbnail' && (provider === 'gemini-web' || provider === 'chatgpt');
     const freshMediaUrl =
       provider === 'google-flow' ? flowSelectors.url : WEB_AI_PROVIDERS[provider].url;
     const providerName = WEB_AI_PROVIDERS[provider].shortName;
@@ -2776,9 +2781,10 @@ const getResolvedFlowProjectUrl = async () => {
   const u = await getNormalizedFlowProjectUrl();
   return u || undefined;
 };
-const TRACK_MUSE_CHAT_URL = ${isMuse && stage !== 'style-preview' ? 'true' : 'false'};
+const TRACK_MUSE_CHAT_URL = ${isMuse && stage !== 'style-preview' && stage !== 'thumbnail' ? 'true' : 'false'};
 const TARGET_MUSE_CHAT_URL = ${JSON.stringify(targetMuseChatUrl)};
 const REQUIRE_NEW_MUSE_CHAT = ${requireNewMuseChat ? 'true' : 'false'};
+const REQUIRE_FRESH_THUMB_CHAT = ${requireFreshChatForThumbnail ? 'true' : 'false'};
 const getResolvedMuseChatUrl = async () => {
   if (!TRACK_MUSE_CHAT_URL) return undefined;
   try {
@@ -2789,7 +2795,7 @@ const getResolvedMuseChatUrl = async () => {
 };
 
 for (let attempt = 0; attempt < (${isFlow ? 1 : 2}); attempt++) {
-  if (attempt > 0 && !${isFlow ? 'true' : 'false'}) {
+  if ((attempt > 0 && !${isFlow ? 'true' : 'false'}) || (attempt === 0 && REQUIRE_FRESH_THUMB_CHAT)) {
     await page.goto(${JSON.stringify(freshMediaUrl)}, { timeout: 45000 });
     await page.waitForLoadState("domcontentloaded");
     await sleep(2000);

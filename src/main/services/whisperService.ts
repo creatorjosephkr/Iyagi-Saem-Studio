@@ -5,7 +5,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { v4 as uuidv4 } from 'uuid';
-import { buildSubtitlesFromWords } from '../../shared/timelineUtils';
+import {
+  alignWordsToSpeechIntervals,
+  buildSubtitlesFromWords,
+  detectSpeechIntervalsFromPcm,
+  parseMonoPcm16FromWavBuffer,
+} from '../../shared/timelineUtils';
 import type {
   SubtitlePresetId,
   SubtitleSegment,
@@ -238,6 +243,7 @@ export async function transcribeWithWhisperLocal(options: {
   audioWavPath: string;
   format: VideoFormat;
   presetId: SubtitlePresetId;
+  clipDurationSec?: number;
 }): Promise<{ words: SubtitleWord[]; segments: SubtitleSegment[] }> {
   const managedBinDir = options.managedRootDir
     ? path.join(options.managedRootDir, 'bin')
@@ -247,6 +253,22 @@ export async function transcribeWithWhisperLocal(options: {
     throw new Error(
       '로컬 whisper-cli를 찾을 수 없습니다. 설정에서 Whisper 자동 설치를 누르거나 경로를 지정해주세요.',
     );
+  }
+
+  const wavBytes = await fs.readFile(options.audioWavPath);
+  const parsedWav = parseMonoPcm16FromWavBuffer(wavBytes);
+  const speechIntervals = parsedWav
+    ? detectSpeechIntervalsFromPcm(parsedWav.samples, parsedWav.sampleRate)
+    : [];
+  const effectiveDurationSec =
+    parsedWav?.durationSec && parsedWav.durationSec > 0
+      ? parsedWav.durationSec
+      : options.clipDurationSec && options.clipDurationSec > 0
+        ? options.clipDurationSec
+        : undefined;
+
+  if (parsedWav && speechIntervals.length === 0) {
+    return { words: [], segments: [] };
   }
 
   const outBase = path.join(path.dirname(options.audioWavPath), `whisper_${Date.now()}`);
@@ -265,6 +287,7 @@ export async function transcribeWithWhisperLocal(options: {
 
   const jsonPath = `${outBase}.json`;
   const raw = await fs.readFile(jsonPath, 'utf8');
+  await fs.unlink(jsonPath).catch(() => undefined);
   const parsed = JSON.parse(raw) as {
     transcription?: Array<{
       offsets?: { from: number; to: number };
@@ -273,46 +296,81 @@ export async function transcribeWithWhisperLocal(options: {
     }>;
   };
 
-  const words: SubtitleWord[] = [];
+  const rawWords: SubtitleWord[] = [];
   for (const item of parsed.transcription || []) {
+    const segFromSec = Math.max(0, (item.offsets?.from ?? 0) / 1000);
+    const segToSec = Math.max(segFromSec + 0.1, (item.offsets?.to ?? 0) / 1000);
+    const segText = (item.text || '').replace(/\[[^\]]*\]/g, ' ').trim();
+
+    let itemWords: SubtitleWord[] = [];
     if (item.tokens && item.tokens.length > 0) {
       let currentWord = '';
-      let wordStart = 0;
-      let wordEnd = 0;
+      let wordStart = -1;
+      let wordEnd = -1;
       for (const tok of item.tokens) {
         const txt = tok.text || '';
         if (txt.startsWith('[')) continue;
-        const tStart = (tok.offsets?.from ?? item.offsets?.from ?? 0) / 1000;
-        const tEnd = (tok.offsets?.to ?? item.offsets?.to ?? 0) / 1000;
+        const hasTokOffsets =
+          tok.offsets &&
+          Number.isFinite(tok.offsets.from) &&
+          Number.isFinite(tok.offsets.to) &&
+          tok.offsets.to > tok.offsets.from;
+        const tStart = hasTokOffsets ? tok.offsets!.from / 1000 : -1;
+        const tEnd = hasTokOffsets ? tok.offsets!.to / 1000 : -1;
         if (txt.startsWith(' ') && currentWord.trim()) {
-          words.push({ word: currentWord.trim(), startSec: wordStart, endSec: wordEnd });
+          itemWords.push({
+            word: currentWord.trim(),
+            startSec: wordStart >= 0 ? wordStart : segFromSec,
+            endSec: wordEnd >= 0 ? wordEnd : segToSec,
+          });
           currentWord = txt.trimStart();
           wordStart = tStart;
           wordEnd = tEnd;
         } else {
-          if (!currentWord) wordStart = tStart;
+          if (!currentWord && tStart >= 0) wordStart = tStart;
           currentWord += txt;
-          wordEnd = tEnd;
+          if (tEnd >= 0) wordEnd = Math.max(wordEnd, tEnd);
         }
       }
       if (currentWord.trim()) {
-        words.push({ word: currentWord.trim(), startSec: wordStart, endSec: wordEnd });
-      }
-    } else if (item.text && item.offsets) {
-      const tokens = item.text.trim().split(/\s+/).filter(Boolean);
-      const fromSec = item.offsets.from / 1000;
-      const toSec = Math.max(fromSec + 0.2, item.offsets.to / 1000);
-      const step = (toSec - fromSec) / Math.max(1, tokens.length);
-      tokens.forEach((w, idx) => {
-        words.push({
-          word: w,
-          startSec: fromSec + idx * step,
-          endSec: fromSec + (idx + 1) * step,
+        itemWords.push({
+          word: currentWord.trim(),
+          startSec: wordStart >= 0 ? wordStart : segFromSec,
+          endSec: wordEnd >= 0 ? wordEnd : segToSec,
         });
+      }
+
+      // If token timestamps collapsed or are wildly out of segment bounds, interpolate proportionally across item.offsets
+      const tokenSpanInvalid =
+        itemWords.length > 1 &&
+        (itemWords.every((w) => Math.abs(w.endSec - w.startSec) < 0.01) ||
+          itemWords.some((w) => w.startSec < segFromSec - 0.5 || w.endSec > segToSec + 0.5));
+      if (tokenSpanInvalid) {
+        itemWords = [];
+      }
+    }
+
+    if (itemWords.length === 0 && segText) {
+      const tokens = segText.split(/\s+/).filter(Boolean);
+      const weights = tokens.map((w) => Math.max(1, w.length));
+      const totalWeight = weights.reduce((a, b) => a + b, 0);
+      let acc = 0;
+      const span = Math.max(0.1, segToSec - segFromSec);
+      itemWords = tokens.map((w, idx) => {
+        const s = segFromSec + (acc / totalWeight) * span;
+        acc += weights[idx];
+        const e = segFromSec + (acc / totalWeight) * span;
+        return { word: w, startSec: s, endSec: Math.max(s + 0.05, e) };
       });
     }
+
+    rawWords.push(...itemWords);
   }
 
+  const words =
+    effectiveDurationSec && rawWords.length > 0
+      ? alignWordsToSpeechIntervals(rawWords, effectiveDurationSec, speechIntervals)
+      : rawWords;
   const segments = buildSubtitlesFromWords(words, options.format, options.presetId, uuidv4);
   return { words, segments };
 }
