@@ -34,6 +34,11 @@ export function getEditorShortcuts(os: ShortcutOs): ShortcutItem[] {
     },
     {
       category: '재생 / 탐색',
+      keys: ['Shift', '+', 'Home', '/', 'End'],
+      description: '재생헤드를 선택한 소스의 시작 / 끝으로 이동',
+    },
+    {
+      category: '재생 / 탐색',
       keys: ['←', '/', '→'],
       description: '재생헤드를 1프레임씩 앞/뒤로 이동',
     },

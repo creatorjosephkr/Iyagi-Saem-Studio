@@ -6,6 +6,7 @@ import {
   getConsistencyAssetLabel,
 } from '../../shared/projectUtils';
 import {
+  applyVideoTransitionWithRipple,
   computeAlignedSceneTtsStarts,
   computeClipWindows,
   deleteTimelineTrackGap,
@@ -15,15 +16,24 @@ import {
   getTargetTrackForSourceKind,
   getTargetTrackLabel,
   insertVideoClipAtTime,
+  rippleMakeRoomAtTime,
   reorderVideoClip,
   reorderVideoClipsGroup,
+  relinkSubtitlesAfterVideoSplit,
   resolveAiDisclosure,
+  resolvePreviewPlaybackState,
+  resolveRightOfPlayheadSourceTime,
   resolveVideoSourceFrameAtTimelineTime,
   rippleDeleteVideoClip,
   rippleDeleteVideoClips,
   shiftSelectedTimelineItems,
+  snapTimeToFrameBoundary,
   splitVideoClip,
+  syncLinkedSubtitlesForClipWindows,
+  syncSubtitlesForVideoClipUpdate,
   trimSelectedTimelineItemsAtPlayhead,
+  updateVideoClipWithRipple,
+  updateVideoClipWithoutRipple,
   type MultiMoveSnapshot,
   type OverlappingTrackItem,
   type SourceTargetTrack,
@@ -39,6 +49,7 @@ import type {
   ExportProgressEvent,
   FfmpegInstallProgressEvent,
   FlowJobEvent,
+  ImageClipMotion,
   MediaSourceItem,
   MuseCliInstallProgressEvent,
   PipClip,
@@ -92,6 +103,7 @@ interface AppState {
   showSafeZone: boolean;
   selectedClipId: string | null;
   selectedClipIds: string[];
+  selectedVideoAudioClipId: string | null;
   selectedPipId: string | null;
   selectedPipIds: string[];
   selectedAudioId: string | null;
@@ -103,6 +115,12 @@ interface AppState {
   selectedAiDisclosure: boolean;
   selectedGap: { track: TimelineGapTrack; anchorId: string } | null;
   draggingMediaSource: MediaSourceItem | null;
+  previewFrameDrag: {
+    dataUrl: string;
+    capturedAtSec: number;
+    hoverTrack: 'video' | 'pip' | null;
+    hoverTimeSec: number | null;
+  } | null;
   pendingSourcePlacement: {
     source: MediaSourceItem;
     targetTimeSec: number;
@@ -149,6 +167,8 @@ interface AppState {
   toastMessage: string | null;
   toastId: number;
   capturingThumbnailFrame: boolean;
+  capturingFrameAsSource: boolean;
+  updatingImageMotionClipId: string | null;
 
   // Actions
   initApp: () => Promise<void>;
@@ -201,7 +221,11 @@ interface AppState {
   ) => void;
   insertBridgeClipBetween: (leftClipId: string, clip: VideoClip) => void;
   selectAudio: (id: string | null) => void;
+  selectVideoAudioClip: (clipId: string | null) => void;
+  detachVideoAudioClip: (clipId: string, recordUndo?: boolean) => AudioClip | null;
   selectSubtitle: (id: string | null, focusListInput?: boolean) => void;
+  toggleSubtitleSelection: (id: string) => void;
+  selectSubtitleRange: (targetId: string) => void;
   selectText: (id: string | null) => void;
   selectAiDisclosure: (selected: boolean) => void;
   selectTimelineGap: (gap: { track: TimelineGapTrack; anchorId: string } | null) => void;
@@ -225,6 +249,14 @@ interface AppState {
     } | null,
   ) => void;
   syncProjectMediaSources: () => void;
+  setPreviewFrameDrag: (
+    drag: {
+      dataUrl: string;
+      capturedAtSec: number;
+      hoverTrack: 'video' | 'pip' | null;
+      hoverTimeSec: number | null;
+    } | null,
+  ) => void;
   addMediaSources: (items: MediaSourceItem[]) => void;
   updateMediaSourceFile: (
     id: string,
@@ -237,6 +269,7 @@ interface AppState {
     targetTimeSec: number,
     options?: {
       skipOverlapCheck?: boolean;
+      rippleInsert?: boolean;
       targetTrackOverride?: SourceTargetTrack;
       pipPosition?: { xPercent: number; yPercent: number };
     },
@@ -247,7 +280,7 @@ interface AppState {
   matchVideoClipsToTtsDurations: () => void;
   splitSelectedClipAtPlayhead: () => void;
   splitTimelineItemAtTime: (
-    kind: 'video' | 'pip' | 'audio' | 'subtitle' | 'text',
+    kind: 'video' | 'video-audio' | 'pip' | 'audio' | 'subtitle' | 'text',
     id: string,
     splitTimeSec: number,
   ) => void;
@@ -263,7 +296,13 @@ interface AppState {
   duplicateSelectedClip: () => void;
   reorderClips: (fromIndex: number, toIndex: number) => void;
   reorderSelectedClips: (targetIndex: number) => void;
-  updateClip: (clipId: string, patch: Partial<VideoClip>, recordUndo?: boolean) => void;
+  updateClip: (
+    clipId: string,
+    patch: Partial<VideoClip>,
+    recordUndo?: boolean,
+    options?: { ripple?: boolean },
+  ) => void;
+  setImageClipMotion: (clipId: string, motion: ImageClipMotion) => Promise<boolean>;
   addPipClip: (clip: PipClip) => void;
   updatePipClip: (id: string, patch: Partial<PipClip>, recordUndo?: boolean) => void;
   deletePipClip: (id: string) => void;
@@ -298,6 +337,10 @@ interface AppState {
   setMuseCliInstallProgress: (ev: MuseCliInstallProgressEvent | null) => void;
   setArtStylePreview: (styleId: string, filePath: string) => void;
   capturePlayheadAsThumbnailBg: () => Promise<boolean>;
+  capturePlayheadAsMediaSource: (options?: {
+    timeSec?: number;
+    silentToast?: boolean;
+  }) => Promise<MediaSourceItem | null>;
 }
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -365,6 +408,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   showSafeZone: true,
   selectedClipId: null,
   selectedClipIds: [],
+  selectedVideoAudioClipId: null,
   selectedPipId: null,
   selectedPipIds: [],
   selectedAudioId: null,
@@ -376,6 +420,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   selectedAiDisclosure: false,
   selectedGap: null,
   draggingMediaSource: null,
+  previewFrameDrag: null,
   pendingSourcePlacement: null,
   placingMediaSourceId: null,
   selectionNonce: 0,
@@ -405,6 +450,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   toastMessage: null,
   toastId: 0,
   capturingThumbnailFrame: false,
+  capturingFrameAsSource: false,
+  updatingImageMotionClipId: null,
 
   initApp: async () => {
     try {
@@ -909,8 +956,29 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  setCurrentTime: (sec) => set({ currentTimeSec: Math.max(0, sec) }),
-  setIsPlaying: (playing) => set({ isPlaying: playing, playbackStopAtSec: null }),
+  setCurrentTime: (sec) => {
+    const state = get();
+    const safe = Math.max(0, sec);
+    if (state.isPlaying) {
+      set({ currentTimeSec: safe });
+    } else {
+      const fps = state.project?.timeline.fps || 30;
+      set({ currentTimeSec: snapTimeToFrameBoundary(safe, fps) });
+    }
+  },
+  setIsPlaying: (playing) => {
+    if (playing) {
+      set({ isPlaying: true, playbackStopAtSec: null });
+    } else {
+      const state = get();
+      const fps = state.project?.timeline.fps || 30;
+      set({
+        isPlaying: false,
+        playbackStopAtSec: null,
+        currentTimeSec: snapTimeToFrameBoundary(state.currentTimeSec, fps),
+      });
+    }
+  },
   playRange: (startSec, endSec) =>
     set({
       currentTimeSec: Math.max(0, startSec),
@@ -926,6 +994,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((state) => ({
       selectedClipId: id,
       selectedClipIds: id ? [id] : [],
+      selectedVideoAudioClipId: null,
       selectedPipId: null,
       selectedPipIds: [],
       selectedAudioId: null,
@@ -952,6 +1021,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({
       selectedClipIds: next,
       selectedClipId: next[next.length - 1] ?? null,
+      selectedVideoAudioClipId: null,
       selectedAudioId: null,
       selectedAudioIds: [],
       selectedSubtitleId: null,
@@ -972,6 +1042,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({
       selectedClipIds: [anchor, targetId],
       selectedClipId: targetId,
+      selectedVideoAudioClipId: null,
       selectedAudioId: null,
       selectedAudioIds: [],
       selectedSubtitleId: null,
@@ -1071,6 +1142,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectedPipIds: id ? [id] : [],
       selectedClipId: null,
       selectedClipIds: [],
+      selectedVideoAudioClipId: null,
       selectedAudioId: null,
       selectedAudioIds: [],
       selectedSubtitleId: null,
@@ -1087,6 +1159,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectedAudioIds: id ? [id] : [],
       selectedClipId: null,
       selectedClipIds: [],
+      selectedVideoAudioClipId: null,
       selectedPipId: null,
       selectedPipIds: [],
       selectedSubtitleId: null,
@@ -1097,12 +1170,72 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectedGap: null,
       selectionNonce: id ? state.selectionNonce + 1 : state.selectionNonce,
     })),
+  selectVideoAudioClip: (clipId) =>
+    set((state) => ({
+      selectedVideoAudioClipId: clipId,
+      selectedClipId: null,
+      selectedClipIds: [],
+      selectedPipId: null,
+      selectedPipIds: [],
+      selectedAudioId: null,
+      selectedAudioIds: [],
+      selectedSubtitleId: null,
+      selectedSubtitleIds: [],
+      selectedTextId: null,
+      selectedTextIds: [],
+      selectedAiDisclosure: false,
+      selectedGap: null,
+      selectionNonce: clipId ? state.selectionNonce + 1 : state.selectionNonce,
+    })),
+  detachVideoAudioClip: (clipId, recordUndo = true) => {
+    const st = get();
+    if (!st.project) return null;
+    const windows = computeClipWindows(
+      st.project.timeline.videoClips,
+      st.project.timeline.transitions,
+    );
+    const win = windows.find((w) => w.clip.id === clipId);
+    if (!win || !win.clip.hasAudio) return null;
+    const clip = win.clip;
+    const detached: AudioClip = {
+      id: uuidv4(),
+      track: 'video',
+      sceneId: clip.sceneId,
+      name: clip.name,
+      filePath: clip.filePath,
+      sourceDurationSec: clip.sourceDurationSec,
+      startSec: Number(win.timelineStartSec.toFixed(2)),
+      trimStartSec: clip.trimStartSec,
+      trimEndSec: clip.trimEndSec,
+      volume: clip.muted ? 0 : clip.volume,
+      fadeInSec: clip.fadeInSec ?? 0,
+      fadeOutSec: clip.fadeOutSec ?? 0,
+      loop: false,
+      speed: clip.speed && clip.speed !== 1 ? clip.speed : undefined,
+    };
+    get().updateProject(
+      (p) => ({
+        ...p,
+        timeline: {
+          ...p.timeline,
+          videoClips: p.timeline.videoClips.map((c) =>
+            c.id === clipId ? { ...c, hasAudio: false, muted: true } : c,
+          ),
+          audioClips: [...p.timeline.audioClips, detached],
+        },
+      }),
+      recordUndo,
+    );
+    get().selectAudio(detached.id);
+    return detached;
+  },
   selectSubtitle: (id, focusListInput = false) =>
     set((state) => ({
       selectedSubtitleId: id,
       selectedSubtitleIds: id ? [id] : [],
       selectedClipId: null,
       selectedClipIds: [],
+      selectedVideoAudioClipId: null,
       selectedPipId: null,
       selectedPipIds: [],
       selectedAudioId: null,
@@ -1115,12 +1248,73 @@ export const useAppStore = create<AppState>((set, get) => ({
       subtitleFocusRequest:
         id && focusListInput ? { id, nonce: Date.now() } : state.subtitleFocusRequest,
     })),
+  toggleSubtitleSelection: (id) => {
+    const prev = get().selectedSubtitleIds;
+    let next: string[];
+    if (prev.includes(id)) {
+      next = prev.length > 1 ? prev.filter((sid) => sid !== id) : prev;
+    } else {
+      next = [...prev, id];
+    }
+    set((state) => ({
+      selectedSubtitleIds: next,
+      selectedSubtitleId: next[next.length - 1] ?? null,
+      selectedClipId: null,
+      selectedClipIds: [],
+      selectedVideoAudioClipId: null,
+      selectedPipId: null,
+      selectedPipIds: [],
+      selectedAudioId: null,
+      selectedAudioIds: [],
+      selectedTextId: null,
+      selectedTextIds: [],
+      selectedAiDisclosure: false,
+      selectedGap: null,
+      selectionNonce: state.selectionNonce + 1,
+    }));
+  },
+  selectSubtitleRange: (targetId) => {
+    const st = get();
+    const subs = st.project?.timeline.subtitles ?? [];
+    const anchor = st.selectedSubtitleId;
+    if (!anchor || anchor === targetId || subs.length === 0) {
+      st.selectSubtitle(targetId);
+      return;
+    }
+    const sorted = [...subs].sort((a, b) => a.startSec - b.startSec);
+    const aIdx = sorted.findIndex((s) => s.id === anchor);
+    const tIdx = sorted.findIndex((s) => s.id === targetId);
+    if (aIdx === -1 || tIdx === -1) {
+      st.selectSubtitle(targetId);
+      return;
+    }
+    const lo = Math.min(aIdx, tIdx);
+    const hi = Math.max(aIdx, tIdx);
+    const rangeIds = sorted.slice(lo, hi + 1).map((s) => s.id);
+    set((state) => ({
+      selectedSubtitleIds: rangeIds,
+      selectedSubtitleId: targetId,
+      selectedClipId: null,
+      selectedClipIds: [],
+      selectedVideoAudioClipId: null,
+      selectedPipId: null,
+      selectedPipIds: [],
+      selectedAudioId: null,
+      selectedAudioIds: [],
+      selectedTextId: null,
+      selectedTextIds: [],
+      selectedAiDisclosure: false,
+      selectedGap: null,
+      selectionNonce: state.selectionNonce + 1,
+    }));
+  },
   selectText: (id) =>
     set((state) => ({
       selectedTextId: id,
       selectedTextIds: id ? [id] : [],
       selectedClipId: null,
       selectedClipIds: [],
+      selectedVideoAudioClipId: null,
       selectedPipId: null,
       selectedPipIds: [],
       selectedAudioId: null,
@@ -1138,6 +1332,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             selectedAiDisclosure: true,
             selectedClipId: null,
             selectedClipIds: [],
+            selectedVideoAudioClipId: null,
             selectedPipId: null,
             selectedPipIds: [],
             selectedAudioId: null,
@@ -1156,6 +1351,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectedGap: gap,
       selectedClipId: null,
       selectedClipIds: [],
+      selectedVideoAudioClipId: null,
       selectedPipId: null,
       selectedPipIds: [],
       selectedAudioId: null,
@@ -1175,6 +1371,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({
       selectedClipIds: uniqClips,
       selectedClipId: uniqClips[0] ?? null,
+      selectedVideoAudioClipId: null,
       selectedAudioIds: uniqAudios,
       selectedAudioId: uniqAudios[0] ?? null,
       selectedSubtitleIds: uniqSubtitles,
@@ -1190,6 +1387,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({
       selectedClipId: null,
       selectedClipIds: [],
+      selectedVideoAudioClipId: null,
       selectedPipId: null,
       selectedPipIds: [],
       selectedAudioId: null,
@@ -1472,8 +1670,17 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   splitSelectedClipAtPlayhead: () => {
-    const { project, selectedClipId, currentTimeSec } = get();
+    const { project, selectedClipId, selectedVideoAudioClipId, selectedAudioId, currentTimeSec } =
+      get();
     if (!project) return;
+    if (selectedVideoAudioClipId) {
+      get().splitTimelineItemAtTime('video-audio', selectedVideoAudioClipId, currentTimeSec);
+      return;
+    }
+    if (selectedAudioId) {
+      get().splitTimelineItemAtTime('audio', selectedAudioId, currentTimeSec);
+      return;
+    }
     const windows = computeClipWindows(project.timeline.videoClips, project.timeline.transitions);
     const targetClipId =
       selectedClipId ||
@@ -1493,14 +1700,28 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
     get().updateProject(
-      (p) => ({
-        ...p,
-        timeline: {
-          ...p.timeline,
-          videoClips: res.clips,
-          transitions: res.transitions,
-        },
-      }),
+      (p) => {
+        const secondHalfId = res.clips[
+          res.clips.findIndex((c) => c.id === targetClipId) + 1
+        ]?.id;
+        const nextSubtitles = secondHalfId
+          ? relinkSubtitlesAfterVideoSplit(
+              p.timeline.subtitles,
+              targetClipId,
+              secondHalfId,
+              currentTimeSec,
+            )
+          : p.timeline.subtitles;
+        return {
+          ...p,
+          timeline: {
+            ...p.timeline,
+            videoClips: res.clips,
+            transitions: res.transitions,
+            subtitles: nextSubtitles,
+          },
+        };
+      },
       true,
     );
   },
@@ -1511,6 +1732,66 @@ export const useAppStore = create<AppState>((set, get) => ({
     const tl = st.project.timeline;
     const t = Number(splitTimeSec.toFixed(2));
     const MIN_PART_SEC = 0.2;
+
+    if (kind === 'video-audio') {
+      const windows = computeClipWindows(tl.videoClips, tl.transitions);
+      const win = windows.find((w) => w.clip.id === id);
+      if (!win || !win.clip.hasAudio) return;
+      const clip = win.clip;
+      const speed = Math.min(2.0, Math.max(0.5, clip.speed || 1));
+      const leftDur = Number((t - win.timelineStartSec).toFixed(2));
+      const rightDur = Number((win.timelineEndSec - t).toFixed(2));
+      if (leftDur < MIN_PART_SEC || rightDur < MIN_PART_SEC) {
+        st.setToast('오디오의 시작/끝에 너무 가까워 분할할 수 없습니다.');
+        return;
+      }
+      const splitSourceSec = Number(
+        Math.min(clip.sourceDurationSec, clip.trimStartSec + leftDur * speed).toFixed(2),
+      );
+      const baseAudio: Omit<AudioClip, 'id' | 'startSec' | 'trimStartSec' | 'trimEndSec' | 'fadeInSec' | 'fadeOutSec'> = {
+        track: 'video',
+        sceneId: clip.sceneId,
+        name: clip.name,
+        filePath: clip.filePath,
+        sourceDurationSec: clip.sourceDurationSec,
+        volume: clip.muted ? 0 : clip.volume,
+        loop: false,
+        speed: speed !== 1 ? speed : undefined,
+      };
+      const first: AudioClip = {
+        ...baseAudio,
+        id: uuidv4(),
+        startSec: Number(win.timelineStartSec.toFixed(2)),
+        trimStartSec: clip.trimStartSec,
+        trimEndSec: splitSourceSec,
+        fadeInSec: clip.fadeInSec ?? 0,
+        fadeOutSec: 0,
+      };
+      const second: AudioClip = {
+        ...baseAudio,
+        id: uuidv4(),
+        startSec: t,
+        trimStartSec: splitSourceSec,
+        trimEndSec: clip.trimEndSec,
+        fadeInSec: 0,
+        fadeOutSec: clip.fadeOutSec ?? 0,
+      };
+      st.updateProject(
+        (p) => ({
+          ...p,
+          timeline: {
+            ...p.timeline,
+            videoClips: p.timeline.videoClips.map((c) =>
+              c.id === id ? { ...c, hasAudio: false, muted: true } : c,
+            ),
+            audioClips: [...p.timeline.audioClips, first, second],
+          },
+        }),
+        true,
+      );
+      st.selectAudio(first.id);
+      return;
+    }
 
     if (kind === 'video') {
       const res = splitVideoClip(tl.videoClips, tl.transitions, id, t, uuidv4);
@@ -1577,21 +1858,25 @@ export const useAppStore = create<AppState>((set, get) => ({
       const idx = tl.audioClips.findIndex((a) => a.id === id);
       if (idx < 0) return;
       const ac = tl.audioClips[idx];
+      const speed = Math.min(2.0, Math.max(0.5, ac.speed || 1));
       const visDur =
         ac.loop && ac.durationSec && ac.durationSec > 0
           ? ac.durationSec
-          : Math.max(0.2, ac.trimEndSec - ac.trimStartSec);
+          : Math.max(0.2, (ac.trimEndSec - ac.trimStartSec) / speed);
       const leftDur = Number((t - ac.startSec).toFixed(2));
       const rightDur = Number((ac.startSec + visDur - t).toFixed(2));
       if (leftDur < MIN_PART_SEC || rightDur < MIN_PART_SEC) {
         st.setToast('오디오의 시작/끝에 너무 가까워 분할할 수 없습니다.');
         return;
       }
+      const splitSourceSec = Number(
+        Math.min(ac.sourceDurationSec, ac.trimStartSec + leftDur * speed).toFixed(2),
+      );
       const first: AudioClip = ac.loop
         ? { ...ac, durationSec: leftDur, fadeOutSec: 0 }
         : {
             ...ac,
-            trimEndSec: Number(Math.min(ac.sourceDurationSec, ac.trimStartSec + leftDur).toFixed(2)),
+            trimEndSec: splitSourceSec,
             fadeOutSec: 0,
           };
       const second: AudioClip = ac.loop
@@ -1600,7 +1885,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             ...ac,
             id: uuidv4(),
             startSec: t,
-            trimStartSec: Number(Math.min(ac.sourceDurationSec, ac.trimStartSec + leftDur).toFixed(2)),
+            trimStartSec: splitSourceSec,
             fadeInSec: 0,
           };
       const next = [...tl.audioClips];
@@ -1679,6 +1964,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   trimSelectedTimelineItemAtPlayhead: (side) => {
+    const initialSt = get();
+    if (!initialSt.project) return;
+    if (initialSt.selectedVideoAudioClipId) {
+      const detached = initialSt.detachVideoAudioClip(initialSt.selectedVideoAudioClipId, true);
+      if (!detached) return;
+    }
     const st = get();
     if (!st.project) return;
     let clipIds =
@@ -1759,9 +2050,21 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!id) return;
     get().updateProject((p) => {
       const res = rippleDeleteVideoClip(p.timeline.videoClips, p.timeline.transitions, id);
+      const nextSubtitles = syncLinkedSubtitlesForClipWindows(
+        p.timeline.subtitles,
+        p.timeline.videoClips,
+        p.timeline.transitions,
+        res.clips,
+        res.transitions,
+      );
       return {
         ...p,
-        timeline: { ...p.timeline, videoClips: res.clips, transitions: res.transitions },
+        timeline: {
+          ...p.timeline,
+          videoClips: res.clips,
+          transitions: res.transitions,
+          subtitles: nextSubtitles,
+        },
       };
     }, true);
     set({ selectedClipId: null, selectedClipIds: [] });
@@ -1777,9 +2080,22 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     get().updateProject((p) => {
       const res = deleteTimelineTrackGap(p.timeline, track, anchorId);
+      const nextSubtitles =
+        track === 'video'
+          ? syncLinkedSubtitlesForClipWindows(
+              res.timeline.subtitles,
+              p.timeline.videoClips,
+              p.timeline.transitions,
+              res.timeline.videoClips,
+              res.timeline.transitions,
+            )
+          : res.timeline.subtitles;
       return {
         ...p,
-        timeline: res.timeline,
+        timeline: {
+          ...res.timeline,
+          subtitles: nextSubtitles,
+        },
       };
     }, true);
     set({ selectedGap: null });
@@ -1826,6 +2142,24 @@ export const useAppStore = create<AppState>((set, get) => ({
     const totalDeleted =
       clipIds.size + pipIds.size + audioIds.size + subtitleIds.size + textIds.size;
     if (totalDeleted === 0) {
+      if (st.selectedVideoAudioClipId) {
+        const targetClipId = st.selectedVideoAudioClipId;
+        get().updateProject(
+          (p) => ({
+            ...p,
+            timeline: {
+              ...p.timeline,
+              videoClips: p.timeline.videoClips.map((c) =>
+                c.id === targetClipId ? { ...c, hasAudio: false, muted: true } : c,
+              ),
+            },
+          }),
+          true,
+        );
+        get().clearSelection();
+        get().setToast('영상 A1 오디오를 삭제했습니다.');
+        return;
+      }
       if (st.selectedGap) {
         st.deleteTimelineGap(st.selectedGap.track, st.selectedGap.anchorId);
       }
@@ -1837,6 +2171,20 @@ export const useAppStore = create<AppState>((set, get) => ({
         clipIds.size > 0
           ? rippleDeleteVideoClips(p.timeline.videoClips, p.timeline.transitions, clipIds)
           : { clips: p.timeline.videoClips, transitions: p.timeline.transitions };
+      const filteredSubtitles =
+        subtitleIds.size > 0
+          ? p.timeline.subtitles.filter((s) => !subtitleIds.has(s.id))
+          : p.timeline.subtitles;
+      const syncedSubtitles =
+        clipIds.size > 0
+          ? syncLinkedSubtitlesForClipWindows(
+              filteredSubtitles,
+              p.timeline.videoClips,
+              p.timeline.transitions,
+              videoRes.clips,
+              videoRes.transitions,
+            )
+          : filteredSubtitles;
       return {
         ...p,
         timeline: {
@@ -1851,10 +2199,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             audioIds.size > 0
               ? p.timeline.audioClips.filter((a) => !audioIds.has(a.id))
               : p.timeline.audioClips,
-          subtitles:
-            subtitleIds.size > 0
-              ? p.timeline.subtitles.filter((s) => !subtitleIds.has(s.id))
-              : p.timeline.subtitles,
+          subtitles: syncedSubtitles,
           textOverlays:
             textIds.size > 0
               ? p.timeline.textOverlays.filter((t) => !textIds.has(t.id))
@@ -1910,13 +2255,24 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   reorderClips: (fromIndex, toIndex) => {
     get().updateProject(
-      (p) => ({
-        ...p,
-        timeline: {
-          ...p.timeline,
-          videoClips: reorderVideoClip(p.timeline.videoClips, fromIndex, toIndex),
-        },
-      }),
+      (p) => {
+        const nextVideoClips = reorderVideoClip(p.timeline.videoClips, fromIndex, toIndex);
+        const nextSubtitles = syncLinkedSubtitlesForClipWindows(
+          p.timeline.subtitles,
+          p.timeline.videoClips,
+          p.timeline.transitions,
+          nextVideoClips,
+          p.timeline.transitions,
+        );
+        return {
+          ...p,
+          timeline: {
+            ...p.timeline,
+            videoClips: nextVideoClips,
+            subtitles: nextSubtitles,
+          },
+        };
+      },
       true,
     );
   },
@@ -1925,44 +2281,133 @@ export const useAppStore = create<AppState>((set, get) => ({
     const selectedIds = get().selectedClipIds;
     if (selectedIds.length === 0) return;
     get().updateProject(
-      (p) => ({
-        ...p,
-        timeline: {
-          ...p.timeline,
-          videoClips: reorderVideoClipsGroup(p.timeline.videoClips, selectedIds, targetIndex),
-        },
-      }),
+      (p) => {
+        const nextVideoClips = reorderVideoClipsGroup(
+          p.timeline.videoClips,
+          selectedIds,
+          targetIndex,
+        );
+        const nextSubtitles = syncLinkedSubtitlesForClipWindows(
+          p.timeline.subtitles,
+          p.timeline.videoClips,
+          p.timeline.transitions,
+          nextVideoClips,
+          p.timeline.transitions,
+        );
+        return {
+          ...p,
+          timeline: {
+            ...p.timeline,
+            videoClips: nextVideoClips,
+            subtitles: nextSubtitles,
+          },
+        };
+      },
       true,
     );
   },
 
-  updateClip: (clipId, patch, recordUndo = true) => {
+  updateClip: (clipId, patch, recordUndo = true, options) => {
+    const ripple = options?.ripple !== false;
     get().updateProject(
-      (p) => ({
-        ...p,
-        timeline: {
-          ...p.timeline,
-          videoClips: p.timeline.videoClips.map((c) => (c.id === clipId ? { ...c, ...patch } : c)),
-        },
-      }),
+      (p) => {
+        const nextVideoClips = ripple
+          ? updateVideoClipWithRipple(
+              p.timeline.videoClips,
+              p.timeline.transitions,
+              clipId,
+              patch,
+            )
+          : updateVideoClipWithoutRipple(
+              p.timeline.videoClips,
+              p.timeline.transitions,
+              clipId,
+              patch,
+            );
+        const nextSubtitles = syncSubtitlesForVideoClipUpdate(
+          p.timeline.subtitles,
+          p.timeline.videoClips,
+          nextVideoClips,
+          p.timeline.transitions,
+          clipId,
+          ripple,
+        );
+        return {
+          ...p,
+          timeline: {
+            ...p.timeline,
+            videoClips: nextVideoClips,
+            subtitles: nextSubtitles,
+          },
+        };
+      },
       recordUndo,
     );
   },
 
+  setImageClipMotion: async (clipId, motion) => {
+    const { project, updatingImageMotionClipId, setToast, updateProject } = get();
+    if (!project || updatingImageMotionClipId) return false;
+    const targetClip = project.timeline.videoClips.find((c) => c.id === clipId);
+    if (!targetClip || !targetClip.sourceImagePath) {
+      setToast('원본 이미지 정보가 없는 클립입니다.');
+      return false;
+    }
+    if ((targetClip.imageMotion ?? 'none') === motion) return true;
+    set({ updatingImageMotionClipId: clipId });
+    try {
+      const safeFile = `img_clip_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.mp4`;
+      const converted = await window.flowcut.convertImageToVideo({
+        projectId: project.id,
+        imagePath: targetClip.sourceImagePath,
+        durationSec: Math.max(2, targetClip.sourceDurationSec || 5),
+        format: project.format,
+        motion,
+        filename: safeFile,
+      });
+      updateProject(
+        (p) => ({
+          ...p,
+          timeline: {
+            ...p.timeline,
+            videoClips: p.timeline.videoClips.map((c) =>
+              c.id === clipId
+                ? { ...c, filePath: converted.filePath, imageMotion: motion }
+                : c,
+            ),
+          },
+        }),
+        true,
+      );
+      const labels: Record<ImageClipMotion, string> = {
+        none: '정지 (모션 없음)',
+        'zoom-in': '줌 인',
+        'zoom-out': '줌 아웃',
+        'pan-left': '왼쪽 패닝',
+        'pan-right': '오른쪽 패닝',
+      };
+      setToast(`이미지 모션을 '${labels[motion]}'(으)로 적용했습니다.`);
+      return true;
+    } catch (err) {
+      setToast(
+        `이미지 모션 적용 실패: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return false;
+    } finally {
+      set({ updatingImageMotionClipId: null });
+    }
+  },
+
   setTransition: (afterClipId, type, durationSec = 1) => {
     get().updateProject((p) => {
-      const next = { ...p.timeline.transitions };
-      if (type === 'none') {
-        delete next[afterClipId];
-      } else {
-        next[afterClipId] = {
-          id: next[afterClipId]?.id || uuidv4(),
-          afterClipId,
-          type,
-          durationSec: Math.max(0.2, Math.min(1.5, durationSec)),
-        };
-      }
-      return { ...p, timeline: { ...p.timeline, transitions: next } };
+      const nextTimeline = applyVideoTransitionWithRipple(
+        p.timeline,
+        afterClipId,
+        type,
+        durationSec,
+        uuidv4(),
+      );
+      return { ...p, timeline: nextTimeline };
     }, true);
   },
 
@@ -2545,17 +2990,35 @@ export const useAppStore = create<AppState>((set, get) => ({
   capturePlayheadAsThumbnailBg: async () => {
     const { project, currentTimeSec, setToast, updateProject, capturingThumbnailFrame } = get();
     if (!project || capturingThumbnailFrame) return false;
-    const resolved = resolveVideoSourceFrameAtTimelineTime(project.timeline, currentTimeSec);
-    if (!resolved) {
+    const windows = computeClipWindows(project.timeline.videoClips, project.timeline.transitions);
+    const playback = resolvePreviewPlaybackState(windows, project.timeline.transitions, currentTimeSec);
+    const targetWin =
+      playback.activeWindow ??
+      (windows.length > 0
+        ? currentTimeSec <= windows[0].timelineStartSec
+          ? windows[0]
+          : windows[windows.length - 1]
+        : null);
+    if (!targetWin) {
       setToast('캡처할 영상 클립이 타임라인에 없습니다.');
       return false;
     }
     set({ capturingThumbnailFrame: true });
     try {
+      const fps = project.timeline.fps || 30;
+      const speed = Math.min(4.0, Math.max(0.25, targetWin.clip.speed || 1));
+      const exactSourceSec = resolveRightOfPlayheadSourceTime(
+        targetWin.clip.trimStartSec,
+        targetWin.clip.trimEndSec,
+        Math.max(0, Math.min(targetWin.effectiveDurationSec, currentTimeSec - targetWin.timelineStartSec)),
+        speed,
+        fps,
+        false,
+      );
       const framePath = await window.flowcut.captureFrameForThumbnail({
         projectId: project.id,
-        videoPath: resolved.videoPath,
-        timeSec: resolved.sourceTimeSec,
+        videoPath: targetWin.clip.filePath,
+        timeSec: exactSourceSec,
       });
       updateProject((p) => ({
         ...p,
@@ -2577,6 +3040,66 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({ capturingThumbnailFrame: false });
     }
   },
+  capturePlayheadAsMediaSource: async (options) => {
+    const { project, currentTimeSec, setToast, addMediaSources, capturingFrameAsSource } = get();
+    if (!project || capturingFrameAsSource) return null;
+    const targetSec = options?.timeSec ?? currentTimeSec;
+    const windows = computeClipWindows(project.timeline.videoClips, project.timeline.transitions);
+    const playback = resolvePreviewPlaybackState(windows, project.timeline.transitions, targetSec);
+    const targetWin =
+      playback.activeWindow ??
+      (windows.length > 0
+        ? targetSec <= windows[0].timelineStartSec
+          ? windows[0]
+          : windows[windows.length - 1]
+        : null);
+    if (!targetWin) {
+      setToast('캡처할 영상 클립이 타임라인에 없습니다.');
+      return null;
+    }
+    set({ capturingFrameAsSource: true });
+    try {
+      const fps = project.timeline.fps || 30;
+      const speed = Math.min(4.0, Math.max(0.25, targetWin.clip.speed || 1));
+      const exactSourceSec = resolveRightOfPlayheadSourceTime(
+        targetWin.clip.trimStartSec,
+        targetWin.clip.trimEndSec,
+        Math.max(0, Math.min(targetWin.effectiveDurationSec, targetSec - targetWin.timelineStartSec)),
+        speed,
+        fps,
+        false,
+      );
+      const framePath = await window.flowcut.captureFrameForThumbnail({
+        projectId: project.id,
+        videoPath: targetWin.clip.filePath,
+        timeSec: exactSourceSec,
+      });
+      const timeLabel = formatTimecode(targetSec);
+      const newSource: MediaSourceItem = {
+        id: uuidv4(),
+        name: `프레임 캡처 (${timeLabel})`,
+        filePath: framePath,
+        kind: 'image',
+        origin: 'user',
+        durationSec: 5,
+        createdAt: new Date().toISOString(),
+      };
+      addMediaSources([newSource]);
+      if (!options?.silentToast) {
+        setToast(
+          `재생헤드(${timeLabel}) 프레임을 사용자 소스에 추가했습니다!`,
+        );
+      }
+      return newSource;
+    } catch (err) {
+      setToast(
+        `프레임 소스 추가 실패: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return null;
+    } finally {
+      set({ capturingFrameAsSource: false });
+    }
+  },
   setExportProgress: (ev) => set({ exportProgress: ev }),
   setUploadProgress: (ev) => set({ uploadProgress: ev }),
   setSa3InstallProgress: (ev) => set({ sa3InstallProgress: ev }),
@@ -2589,6 +3112,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     })),
 
   setDraggingMediaSource: (source) => set({ draggingMediaSource: source }),
+  setPreviewFrameDrag: (drag) => set({ previewFrameDrag: drag }),
   setPendingSourcePlacement: (pending) => set({ pendingSourcePlacement: pending }),
 
   syncProjectMediaSources: () => {
@@ -2939,7 +3463,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             ? 30
             : 5;
 
-    if (!options?.skipOverlapCheck) {
+    if (!options?.skipOverlapCheck && !options?.rippleInsert) {
       const overlaps = findOverlappingTrackItems(
         project.timeline,
         targetTrack,
@@ -3000,6 +3524,26 @@ export const useAppStore = create<AppState>((set, get) => ({
           fadeInSec: 0,
           fadeOutSec: 0,
         };
+        if (options?.rippleInsert) {
+          get().updateProject(
+            (p) => {
+              const roomed = rippleMakeRoomAtTime(p.timeline, safeTime, dur, uuidv4);
+              return {
+                ...p,
+                timeline: {
+                  ...roomed,
+                  pipClips: [...(roomed.pipClips ?? []), newPip],
+                },
+              };
+            },
+            true,
+          );
+          get().selectPip(newPip.id);
+          get().setToast(
+            `'${source.name}'을(를) V2 PIP(${formatTimecode(safeTime)})에 끼워 넣었습니다.`,
+          );
+          return 'placed';
+        }
         get().addPipClip(newPip);
         get().setToast(
           `'${source.name}'을(를) V2 PIP(${formatTimecode(safeTime)})에 배치했습니다.`,
@@ -3019,6 +3563,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             imagePath: source.filePath,
             durationSec: estimatedDur,
             format: project.format,
+            motion: 'none',
             filename: safeFile,
           });
           clipFilePath = converted.filePath;
@@ -3038,6 +3583,9 @@ export const useAppStore = create<AppState>((set, get) => ({
           id: newClipId,
           name: source.name,
           filePath: clipFilePath,
+          ...(source.kind === 'image'
+            ? { sourceImagePath: source.filePath, imageMotion: 'none' as const }
+            : {}),
           sourceDurationSec: clipDur,
           trimStartSec: 0,
           trimEndSec: clipDur,
@@ -3048,18 +3596,34 @@ export const useAppStore = create<AppState>((set, get) => ({
         };
 
         get().updateProject(
-          (p) => ({
-            ...p,
-            timeline: {
-              ...p.timeline,
-              videoClips: insertVideoClipAtTime(p.timeline, newClip, safeTime),
-            },
-          }),
+          (p) => {
+            const baseTimeline = options?.rippleInsert
+              ? rippleMakeRoomAtTime(p.timeline, safeTime, clipDur, uuidv4)
+              : p.timeline;
+            const nextVideoClips = insertVideoClipAtTime(baseTimeline, newClip, safeTime);
+            const nextSubtitles = syncLinkedSubtitlesForClipWindows(
+              baseTimeline.subtitles,
+              baseTimeline.videoClips,
+              baseTimeline.transitions,
+              nextVideoClips,
+              baseTimeline.transitions,
+            );
+            return {
+              ...p,
+              timeline: {
+                ...baseTimeline,
+                videoClips: nextVideoClips,
+                subtitles: nextSubtitles,
+              },
+            };
+          },
           true,
         );
         get().selectClip(newClipId);
         get().setToast(
-          `'${source.name}'을(를) ${getTargetTrackLabel(targetTrack)}(${formatTimecode(safeTime)})에 배치했습니다.`,
+          options?.rippleInsert
+            ? `'${source.name}'을(를) ${getTargetTrackLabel(targetTrack)}(${formatTimecode(safeTime)})에 끼워 넣었습니다.`
+            : `'${source.name}'을(를) ${getTargetTrackLabel(targetTrack)}(${formatTimecode(safeTime)})에 배치했습니다.`,
         );
         return 'placed';
       }
@@ -3078,7 +3642,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const newAudioId = uuidv4();
       const isBgm = targetTrack === 'bgm';
       const isSfx = targetTrack === 'sfx';
-      get().addAudioClip({
+      const newAudioClip: AudioClip = {
         id: newAudioId,
         track: isBgm ? 'bgm' : isSfx ? 'sfx' : 'tts',
         name: source.name,
@@ -3092,10 +3656,29 @@ export const useAppStore = create<AppState>((set, get) => ({
         fadeInSec: isBgm ? 0.5 : 0,
         fadeOutSec: isBgm ? 1.0 : 0,
         loop: false,
-      });
+      };
+      if (options?.rippleInsert) {
+        get().updateProject(
+          (p) => {
+            const roomed = rippleMakeRoomAtTime(p.timeline, safeTime, audioDur, uuidv4);
+            return {
+              ...p,
+              timeline: {
+                ...roomed,
+                audioClips: [...roomed.audioClips, newAudioClip],
+              },
+            };
+          },
+          true,
+        );
+      } else {
+        get().addAudioClip(newAudioClip);
+      }
       get().selectAudio(newAudioId);
       get().setToast(
-        `'${source.name}'을(를) ${getTargetTrackLabel(targetTrack)}(${formatTimecode(safeTime)})에 배치했습니다.`,
+        options?.rippleInsert
+          ? `'${source.name}'을(를) ${getTargetTrackLabel(targetTrack)}(${formatTimecode(safeTime)})에 끼워 넣었습니다.`
+          : `'${source.name}'을(를) ${getTargetTrackLabel(targetTrack)}(${formatTimecode(safeTime)})에 배치했습니다.`,
       );
       return 'placed';
     } catch (err) {

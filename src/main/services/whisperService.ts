@@ -244,6 +244,7 @@ export async function transcribeWithWhisperLocal(options: {
   format: VideoFormat;
   presetId: SubtitlePresetId;
   clipDurationSec?: number;
+  remapToSpeechEnvelope?: boolean;
 }): Promise<{ words: SubtitleWord[]; segments: SubtitleSegment[] }> {
   const managedBinDir = options.managedRootDir
     ? path.join(options.managedRootDir, 'bin')
@@ -369,7 +370,9 @@ export async function transcribeWithWhisperLocal(options: {
 
   const words =
     effectiveDurationSec && rawWords.length > 0
-      ? alignWordsToSpeechIntervals(rawWords, effectiveDurationSec, speechIntervals)
+      ? alignWordsToSpeechIntervals(rawWords, effectiveDurationSec, speechIntervals, {
+          remapToSpeechEnvelope: options.remapToSpeechEnvelope ?? false,
+        })
       : rawWords;
   const segments = buildSubtitlesFromWords(words, options.format, options.presetId, uuidv4);
   return { words, segments };

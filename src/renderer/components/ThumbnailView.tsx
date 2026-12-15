@@ -174,6 +174,7 @@ export const ThumbnailView: React.FC = () => {
 
   const [showSafeZone, setShowSafeZone] = useState(true);
   const [modeTab, setModeTab] = useState<'ai' | 'manual'>('ai');
+  const [aiShowTextLayers, setAiShowTextLayers] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageContainerRef = useRef<HTMLDivElement | null>(null);
@@ -283,7 +284,9 @@ export const ThumbnailView: React.FC = () => {
     ctx.fillStyle = vig;
     ctx.fillRect(0, 0, width, height);
 
-    if (thumb.showTextLayers !== false) {
+    const showOverlayText =
+      modeTab === 'ai' ? aiShowTextLayers : thumb.showTextLayers !== false;
+    if (showOverlayText) {
     for (const layer of thumb.layers) {
       ctx.save();
       const lines = layer.text.split(/\r?\n/);
@@ -507,7 +510,7 @@ export const ThumbnailView: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [thumb, width, height, fontsReadyVersion, bgImageVersion]);
+  }, [thumb, width, height, fontsReadyVersion, bgImageVersion, modeTab, aiShowTextLayers]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1159,6 +1162,21 @@ export const ThumbnailView: React.FC = () => {
                   </button>
                 ))}
               </div>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-zinc-300">텍스트 오버레이</span>
+              <button
+                type="button"
+                onClick={() => setAiShowTextLayers((v) => !v)}
+                className={`px-2.5 py-0.5 rounded-full text-xs font-semibold border cursor-pointer transition ${
+                  aiShowTextLayers
+                    ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
+                    : 'bg-zinc-800 border-zinc-700 text-zinc-400 hover:text-zinc-200'
+                }`}
+                title="AI 썸네일 위 문구 오버레이 표시 켜기/끄기 (기본 꺼짐)"
+              >
+                {aiShowTextLayers ? '켜짐' : '꺼짐'}
+              </button>
             </div>
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">

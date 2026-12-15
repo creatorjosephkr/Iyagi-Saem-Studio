@@ -6,6 +6,7 @@ import {
   SkipBack,
   Film,
   Camera,
+  ImagePlus,
 } from 'lucide-react';
 import { FORMAT_SPECS } from '../../shared/presets';
 import { renderOverlayFrame } from '../../shared/overlayRenderer';
@@ -20,9 +21,12 @@ import {
   getActiveAudioVolumeFactor,
   getTargetTrackForSourceKind,
   getTargetTrackLabel,
+  getTimelineAllTrackBoundaries,
   resolveAiDisclosure,
   resolvePreviewPlaybackState,
+  resolveRightOfPlayheadSourceTime,
   snapPreviewOverlayPosition,
+  snapTimelinePoint,
 } from '../../shared/timelineUtils';
 import { computePipAnimationFrame } from '../../shared/pipAnimation';
 import type { MediaSourceItem, PipClip, TimelineState, TransitionType } from '../../shared/types';
@@ -97,9 +101,13 @@ export const PreviewPlayer: React.FC = () => {
     selectAiDisclosure,
     draggingMediaSource,
     setDraggingMediaSource,
+    setPreviewFrameDrag,
     placeMediaSourceOnTimeline,
+    setToast,
     capturingThumbnailFrame,
     capturePlayheadAsThumbnailBg,
+    capturingFrameAsSource,
+    capturePlayheadAsMediaSource,
   } = useAppStore(
     useShallow((s) => ({
       project: s.project,
@@ -122,11 +130,24 @@ export const PreviewPlayer: React.FC = () => {
       selectAiDisclosure: s.selectAiDisclosure,
       draggingMediaSource: s.draggingMediaSource,
       setDraggingMediaSource: s.setDraggingMediaSource,
+      setPreviewFrameDrag: s.setPreviewFrameDrag,
       placeMediaSourceOnTimeline: s.placeMediaSourceOnTimeline,
+      setToast: s.setToast,
       capturingThumbnailFrame: s.capturingThumbnailFrame,
       capturePlayheadAsThumbnailBg: s.capturePlayheadAsThumbnailBg,
+      capturingFrameAsSource: s.capturingFrameAsSource,
+      capturePlayheadAsMediaSource: s.capturePlayheadAsMediaSource,
     })),
   );
+
+  const [frameDragGhost, setFrameDragGhost] = useState<{
+    dataUrl: string;
+    capturedAtSec: number;
+    x: number;
+    y: number;
+    hoverTrack: 'video' | 'pip' | null;
+    hoverTimeSec: number | null;
+  } | null>(null);
 
   const [previewQuality, setPreviewQuality] = useState<PreviewQuality>(loadSavedPreviewQuality);
   const qualityScale = previewQuality === '100' ? 1 : previewQuality === '85' ? 0.85 : 0.6;
@@ -576,12 +597,6 @@ export const PreviewPlayer: React.FC = () => {
         video.muted = nextMuted;
       }
 
-      const localTime =
-        role === 'preload'
-          ? win.clip.trimStartSec
-          : win.clip.trimStartSec + Math.max(0, currentTimeSec - win.timelineStartSec) * speed;
-      video.dataset.pendingSeek = String(localTime);
-
       const canScrubAudio =
         scrubAudioActive &&
         role === 'active' &&
@@ -589,6 +604,27 @@ export const PreviewPlayer: React.FC = () => {
         win.clip.hasAudio &&
         !win.clip.muted;
       const shouldPlay = (isPlaying && role !== 'preload') || canScrubAudio;
+      const timelineFps = project.timeline.fps || 30;
+      const localTime =
+        role === 'preload'
+          ? resolveRightOfPlayheadSourceTime(
+              win.clip.trimStartSec,
+              win.clip.trimEndSec,
+              0,
+              speed,
+              timelineFps,
+              false,
+            )
+          : resolveRightOfPlayheadSourceTime(
+              win.clip.trimStartSec,
+              win.clip.trimEndSec,
+              Math.max(0, currentTimeSec - win.timelineStartSec),
+              speed,
+              timelineFps,
+              shouldPlay,
+            );
+      video.dataset.pendingSeek = String(localTime);
+
       const nowMs = performance.now();
       const canSeekScrub = !scrubAudioActive || nowMs - lastVideoScrubSeekMsRef.current >= 75;
       const tolerance = scrubAudioActive
@@ -597,7 +633,7 @@ export const PreviewPlayer: React.FC = () => {
           ? video.paused
             ? 0.08
             : 0.75
-          : 0.05;
+          : 0.002;
       if (
         !video.seeking &&
         video.readyState >= 1 &&
@@ -658,9 +694,10 @@ export const PreviewPlayer: React.FC = () => {
       ((activeWindow && !activeWindow.clip.muted && activeWindow.clip.hasAudio) ||
         project.timeline.audioClips.some(
           (a) =>
-            a.track === 'tts' &&
+            (a.track === 'tts' || a.track === 'video') &&
             currentTimeSec >= a.startSec &&
-            currentTimeSec <= a.startSec + (a.trimEndSec - a.trimStartSec),
+            currentTimeSec <=
+              a.startSec + (a.trimEndSec - a.trimStartSec) / Math.max(0.5, a.speed || 1),
         ));
 
     const nowMs = performance.now();
@@ -683,7 +720,8 @@ export const PreviewPlayer: React.FC = () => {
       const isLoopableTrack = ac.track === 'bgm' || ac.track === 'sfx';
       el.loop = ac.loop && isLoopableTrack;
 
-      const sourceSegDur = Math.max(0.1, ac.trimEndSec - ac.trimStartSec);
+      const speed = Math.min(2.0, Math.max(0.5, ac.speed || 1));
+      const sourceSegDur = Math.max(0.1, (ac.trimEndSec - ac.trimStartSec) / speed);
       const hasExplicitLoopDur =
         isLoopableTrack &&
         ac.loop &&
@@ -696,12 +734,17 @@ export const PreviewPlayer: React.FC = () => {
       const inRange = local >= 0 && (unboundedLoop || local <= playbackDur);
 
       if ((isPlaying || scrubAudioActive) && inRange) {
+        if (Math.abs(el.playbackRate - speed) > 0.01) {
+          el.playbackRate = speed;
+        }
         const master =
           ac.track === 'bgm'
             ? project.timeline.audioMix.bgmMasterVolume
             : ac.track === 'sfx'
               ? (project.timeline.audioMix.sfxMasterVolume ?? 1)
-              : project.timeline.audioMix.ttsMasterVolume;
+              : ac.track === 'video'
+                ? project.timeline.audioMix.clipMasterVolume
+                : project.timeline.audioMix.ttsMasterVolume;
         let vol = getActiveAudioVolumeFactor(ac, currentTimeSec) * master;
         if (ac.track === 'bgm' && hasActiveVoice) {
           const duckLinear = Math.pow(10, (project.timeline.audioMix.duckingAmountDb || -12) / 20);
@@ -712,7 +755,7 @@ export const PreviewPlayer: React.FC = () => {
           el.volume = clampedAudioVol;
         }
 
-        const targetOffset = ac.trimStartSec + (ac.loop ? local % sourceSegDur : local);
+        const targetOffset = ac.trimStartSec + (ac.loop ? (local % sourceSegDur) * speed : local * speed);
         const audioTolerance = scrubAudioActive ? 0.08 : el.paused ? 0.08 : 0.65;
         if (
           !el.seeking &&
@@ -951,13 +994,17 @@ export const PreviewPlayer: React.FC = () => {
         if (!vid.paused) vid.pause();
         continue;
       }
-      const targetSrcTime = Math.max(
-        0,
-        pip.trimStartSec + (currentTimeSec - pip.startSec),
+      const targetSrcTime = resolveRightOfPlayheadSourceTime(
+        pip.trimStartSec,
+        pip.trimEndSec,
+        Math.max(0, currentTimeSec - pip.startSec),
+        1,
+        project.timeline.fps || 30,
+        isPlaying,
       );
       vid.muted = pip.muted !== false;
       vid.volume = Math.max(0, Math.min(1, pip.volume ?? 1));
-      if (Math.abs(vid.currentTime - targetSrcTime) > (isPlaying ? 0.3 : 0.06)) {
+      if (Math.abs(vid.currentTime - targetSrcTime) > (isPlaying ? 0.3 : 0.002)) {
         try {
           vid.currentTime = targetSrcTime;
         } catch {
@@ -973,6 +1020,124 @@ export const PreviewPlayer: React.FC = () => {
   }, [project, currentTimeSec, isPlaying]);
 
   if (!project) return null;
+
+  const commitPreviewFrameDrop = async (
+    capturedAtSec: number,
+    track: 'video' | 'pip',
+    dropTimeSec: number,
+  ) => {
+    const newSource = await capturePlayheadAsMediaSource({
+      timeSec: capturedAtSec,
+      silentToast: true,
+    });
+    if (!newSource) return;
+    const result = await placeMediaSourceOnTimeline(newSource, dropTimeSec, {
+      targetTrackOverride: track,
+    });
+    if (result === 'needs_confirm') {
+      setToast(`'${newSource.name}' 이미지를 소스에 추가했습니다. 배치 방식을 선택하세요.`);
+    }
+  };
+
+  const startPreviewFrameDrag = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let active = false;
+    const capturedAtSec = currentTimeSec;
+    let lastHoverTrack: 'video' | 'pip' | null = null;
+    let lastHoverTimeSec: number | null = null;
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('blur', onCancel);
+      setPreviewFrameDrag(null);
+      setFrameDragGhost(null);
+    };
+
+    const resolveDropHover = (clientX: number, clientY: number, disableSnap: boolean) => {
+      const els = document.elementsFromPoint(clientX, clientY);
+      const trackEl = els.find((el) => {
+        const attr = el.getAttribute('data-timeline-drop-track');
+        return attr === 'video' || attr === 'pip';
+      }) as HTMLElement | undefined;
+      if (!trackEl) {
+        return { track: null as 'video' | 'pip' | null, timeSec: null as number | null };
+      }
+      const track = trackEl.getAttribute('data-timeline-drop-track') as 'video' | 'pip';
+      const rect = trackEl.getBoundingClientRect();
+      const store = useAppStore.getState();
+      const zoom = Math.max(10, store.timelineZoom || 60);
+      let timeSec = Math.max(0, (clientX - rect.left) / zoom);
+      if (!disableSnap && store.project) {
+        const thresholdSec = 10 / zoom;
+        const snap = snapTimelinePoint(
+          timeSec,
+          store.currentTimeSec,
+          getTimelineAllTrackBoundaries(store.project.timeline),
+          thresholdSec,
+        );
+        timeSec = snap.valueSec;
+      }
+      return { track, timeSec: Number(timeSec.toFixed(2)) };
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      if ((ev.buttons & 1) === 0) {
+        onUp();
+        return;
+      }
+      if (!active) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 8) return;
+        active = true;
+      }
+      const { track, timeSec } = resolveDropHover(ev.clientX, ev.clientY, ev.altKey);
+      lastHoverTrack = track;
+      lastHoverTimeSec = timeSec;
+      setPreviewFrameDrag({
+        dataUrl: '',
+        capturedAtSec,
+        hoverTrack: track,
+        hoverTimeSec: timeSec,
+      });
+      setFrameDragGhost({
+        dataUrl: '',
+        capturedAtSec,
+        x: ev.clientX,
+        y: ev.clientY,
+        hoverTrack: track,
+        hoverTimeSec: timeSec,
+      });
+    };
+
+    const onUp = () => {
+      const shouldCommit = active && lastHoverTrack !== null && lastHoverTimeSec !== null;
+      const track = lastHoverTrack;
+      const timeSec = lastHoverTimeSec;
+      cleanup();
+      if (shouldCommit && track && timeSec !== null) {
+        void commitPreviewFrameDrop(capturedAtSec, track, timeSec);
+      }
+    };
+
+    const onCancel = () => {
+      cleanup();
+    };
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        cleanup();
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('blur', onCancel);
+  };
 
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
@@ -1049,6 +1214,9 @@ export const PreviewPlayer: React.FC = () => {
       selectText(null);
       selectAiDisclosure(false);
       selectPip(null);
+      if (e.button === 0) {
+        startPreviewFrameDrag(e);
+      }
     }
   };
 
@@ -1457,6 +1625,7 @@ export const PreviewPlayer: React.FC = () => {
                     <img
                       src={toMediaUrl(pip.filePath)}
                       alt={pip.name}
+                      crossOrigin="anonymous"
                       draggable={false}
                       onLoad={() => setPipLayoutVersion((v) => v + 1)}
                       className="w-full h-auto block select-none"
@@ -1613,8 +1782,20 @@ export const PreviewPlayer: React.FC = () => {
           </button>
         </div>
 
-        {/* Right: Thumbnail Bg, Safe Zone, Video Spec */}
+        {/* Right: Add as Source, Thumbnail Bg, Safe Zone, Video Spec */}
         <div className="justify-self-end flex items-center gap-1.5 whitespace-nowrap">
+          <button
+            onClick={() => void capturePlayheadAsMediaSource()}
+            disabled={!activeWindow || capturingFrameAsSource}
+            className="flex items-center gap-1 px-0.5 py-0 text-[11.5px] font-medium text-zinc-200 hover:text-indigo-200 disabled:opacity-40 cursor-pointer transition-colors whitespace-nowrap"
+            title="현재 재생헤드 위치의 프레임을 이미지로 캡처하여 사용자 소스에 추가"
+          >
+            <ImagePlus
+              className={`w-3.5 h-3.5 text-indigo-400 ${capturingFrameAsSource ? 'animate-pulse' : ''}`}
+            />
+            {capturingFrameAsSource ? '추가 중...' : '소스로 추가'}
+          </button>
+          <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
           <button
             onClick={() => void capturePlayheadAsThumbnailBg()}
             disabled={!activeWindow || capturingThumbnailFrame}
@@ -1642,6 +1823,50 @@ export const PreviewPlayer: React.FC = () => {
           </span>
         </div>
       </div>
+
+      {frameDragGhost && (
+        <div
+          style={{
+            left: `${frameDragGhost.x + 14}px`,
+            top: `${frameDragGhost.y + 14}px`,
+          }}
+          className="fixed z-[9999] pointer-events-none flex items-center gap-2 p-1.5 rounded-lg bg-zinc-900/95 border border-indigo-400/80 shadow-2xl backdrop-blur-sm"
+        >
+          {frameDragGhost.dataUrl ? (
+            <img
+              src={frameDragGhost.dataUrl}
+              alt="프레임 캡처 미리보기"
+              className={`${
+                project.format === 'shorts' ? 'w-9 h-16' : 'w-16 h-9'
+              } rounded object-cover border border-zinc-700 bg-black shrink-0`}
+            />
+          ) : (
+            <div
+              className={`${
+                project.format === 'shorts' ? 'w-9 h-16' : 'w-16 h-9'
+              } rounded border border-zinc-700 bg-zinc-800 flex items-center justify-center shrink-0`}
+            >
+              <Camera className="w-4 h-4 text-indigo-300 animate-pulse" />
+            </div>
+          )}
+          <div className="pr-1.5 space-y-0.5">
+            <div className="text-[11px] font-semibold text-zinc-100 whitespace-nowrap">
+              프레임 캡처 ({formatTimecode(frameDragGhost.capturedAtSec)})
+            </div>
+            <div
+              className={`text-[10px] font-medium whitespace-nowrap ${
+                frameDragGhost.hoverTrack ? 'text-indigo-300' : 'text-zinc-400'
+              }`}
+            >
+              {frameDragGhost.hoverTrack === 'video'
+                ? `V1 영상 트랙 (${formatTimecode(frameDragGhost.hoverTimeSec ?? 0)})에 놓기`
+                : frameDragGhost.hoverTrack === 'pip'
+                  ? `V2 PIP 트랙 (${formatTimecode(frameDragGhost.hoverTimeSec ?? 0)})에 놓기`
+                  : 'V1 또는 V2 타임라인으로 드래그'}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import {
   computeTotalTimelineDuration,
+  computeTotalVideoDuration,
   formatTimecode,
 } from '../../shared/timelineUtils';
 import type {
@@ -297,6 +298,7 @@ export const SourcePanel: React.FC = () => {
 
   // Selection & Rename
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const selectionAnchorIdRef = useRef<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const renameInputRef = useRef<HTMLInputElement | null>(null);
@@ -316,6 +318,11 @@ export const SourcePanel: React.FC = () => {
     x: number;
     y: number;
     item?: MediaSourceItem;
+  } | null>(null);
+  const [placeChoiceMenu, setPlaceChoiceMenu] = useState<{
+    x: number;
+    y: number;
+    item: MediaSourceItem;
   } | null>(null);
 
   // Delete confirmation modal
@@ -361,10 +368,13 @@ export const SourcePanel: React.FC = () => {
     };
   }, []);
 
-  // Close context menu on outside click / scroll / escape
+  // Close context menu / placement choice menu on outside click / scroll / escape
   useEffect(() => {
-    if (!contextMenu) return;
-    const close = () => setContextMenu(null);
+    if (!contextMenu && !placeChoiceMenu) return;
+    const close = () => {
+      setContextMenu(null);
+      setPlaceChoiceMenu(null);
+    };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') close();
     };
@@ -376,7 +386,7 @@ export const SourcePanel: React.FC = () => {
       window.removeEventListener('wheel', close);
       window.removeEventListener('keydown', onKey);
     };
-  }, [contextMenu]);
+  }, [contextMenu, placeChoiceMenu]);
 
   // Auto-focus rename input
   useEffect(() => {
@@ -827,21 +837,29 @@ export const SourcePanel: React.FC = () => {
   const handleItemClick = (e: React.MouseEvent, item: MediaSourceItem, index: number) => {
     e.stopPropagation();
     clearSelection(); // clear timeline selection so Delete/Backspace targets source bin
-    if (e.metaKey || e.ctrlKey) {
+    const isMod = e.metaKey || e.ctrlKey;
+    if (e.shiftKey) {
+      const anchorId = selectionAnchorIdRef.current ?? selectedIds[0] ?? null;
+      const anchorIdx = anchorId ? filteredSources.findIndex((s) => s.id === anchorId) : -1;
+      if (anchorIdx !== -1) {
+        const [start, end] = anchorIdx < index ? [anchorIdx, index] : [index, anchorIdx];
+        const rangeIds = filteredSources.slice(start, end + 1).map((s) => s.id);
+        if (isMod) {
+          setSelectedIds((prev) => Array.from(new Set([...prev, ...rangeIds])));
+        } else {
+          setSelectedIds(rangeIds);
+        }
+        return;
+      }
+    }
+    if (isMod) {
+      selectionAnchorIdRef.current = item.id;
       setSelectedIds((prev) =>
         prev.includes(item.id) ? prev.filter((id) => id !== item.id) : [...prev, item.id],
       );
       return;
     }
-    if (e.shiftKey && selectedIds.length > 0) {
-      const lastId = selectedIds[selectedIds.length - 1];
-      const lastIdx = filteredSources.findIndex((s) => s.id === lastId);
-      if (lastIdx !== -1) {
-        const [start, end] = lastIdx < index ? [lastIdx, index] : [index, lastIdx];
-        setSelectedIds(filteredSources.slice(start, end + 1).map((s) => s.id));
-        return;
-      }
-    }
+    selectionAnchorIdRef.current = item.id;
     setSelectedIds([item.id]);
   };
 
@@ -955,13 +973,31 @@ export const SourcePanel: React.FC = () => {
 
   const handlePlaceAtPlayhead = (e: React.MouseEvent, item: MediaSourceItem) => {
     e.stopPropagation();
-    void placeMediaSourceOnTimeline(item, useAppStore.getState().currentTimeSec);
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    setContextMenu(null);
+    setPlaceChoiceMenu({
+      x: rect.left + rect.width / 2,
+      y: rect.bottom + 6,
+      item,
+    });
+  };
+
+  const handleInsertAtPlayhead = (item: MediaSourceItem) => {
+    setContextMenu(null);
+    setPlaceChoiceMenu(null);
+    void placeMediaSourceOnTimeline(item, useAppStore.getState().currentTimeSec, {
+      rippleInsert: true,
+    });
   };
 
   const handlePlaceAtEnd = (item: MediaSourceItem) => {
     if (!project) return;
-    const endSec = computeTotalTimelineDuration(project.timeline);
+    const endSec =
+      item.kind === 'video'
+        ? computeTotalVideoDuration(project.timeline.videoClips, project.timeline.transitions)
+        : computeTotalTimelineDuration(project.timeline);
     setContextMenu(null);
+    setPlaceChoiceMenu(null);
     void placeMediaSourceOnTimeline(item, endSec);
   };
 
@@ -1302,12 +1338,17 @@ export const SourcePanel: React.FC = () => {
                   onContextMenu={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
+                    if (e.ctrlKey && e.button === 0) {
+                      handleItemClick(e, item, idx);
+                      return;
+                    }
                     if (!selectedIds.includes(item.id)) {
+                      selectionAnchorIdRef.current = item.id;
                       setSelectedIds([item.id]);
                     }
                     setContextMenu({ x: e.clientX, y: e.clientY, item });
                   }}
-                  className={`group rounded-lg overflow-hidden transition cursor-pointer flex flex-col ${
+                  className={`group rounded-lg overflow-hidden transition cursor-pointer select-none flex flex-col ${
                     isSelected
                       ? 'ring-2 ring-indigo-400 bg-indigo-500/15'
                       : 'bg-zinc-950/60 hover:bg-zinc-800/60 ring-1 ring-zinc-800/80'
@@ -1365,7 +1406,7 @@ export const SourcePanel: React.FC = () => {
                       type="button"
                       disabled={isPlacing}
                       onClick={(e) => handlePlaceAtPlayhead(e, item)}
-                      title="재생헤드 위치의 대상 트랙에 배치"
+                      title="타임라인에 배치 (끼워 넣기 / 재생헤드 / 끝 선택)"
                       className="absolute bottom-1.5 left-1/2 -translate-x-1/2 w-6 h-6 rounded-full bg-indigo-500/95 hover:bg-indigo-400 text-white flex items-center justify-center shadow-lg opacity-0 group-hover:opacity-100 focus:opacity-100 transition cursor-pointer z-10"
                     >
                       {isPlacing ? (
@@ -1396,7 +1437,7 @@ export const SourcePanel: React.FC = () => {
                     ) : (
                       <div
                         onClick={(e) => {
-                          if (isSelected && selectedIds.length === 1) {
+                          if (!e.shiftKey && !e.ctrlKey && !e.metaKey && isSelected && selectedIds.length === 1) {
                             e.stopPropagation();
                             startRename(item);
                           }
@@ -1444,12 +1485,17 @@ export const SourcePanel: React.FC = () => {
                   onContextMenu={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
+                    if (e.ctrlKey && e.button === 0) {
+                      handleItemClick(e, item, idx);
+                      return;
+                    }
                     if (!selectedIds.includes(item.id)) {
+                      selectionAnchorIdRef.current = item.id;
                       setSelectedIds([item.id]);
                     }
                     setContextMenu({ x: e.clientX, y: e.clientY, item });
                   }}
-                  className={`group relative flex items-center gap-2 px-1.5 py-1 rounded-md transition cursor-pointer ${
+                  className={`group relative flex items-center gap-2 px-1.5 py-1 rounded-md transition cursor-pointer select-none ${
                     isSelected
                       ? 'bg-indigo-500/20 ring-1 ring-indigo-400'
                       : 'hover:bg-zinc-800/60'
@@ -1486,7 +1532,7 @@ export const SourcePanel: React.FC = () => {
                     ) : (
                       <div
                         onClick={(e) => {
-                          if (isSelected && selectedIds.length === 1) {
+                          if (!e.shiftKey && !e.ctrlKey && !e.metaKey && isSelected && selectedIds.length === 1) {
                             e.stopPropagation();
                             startRename(item);
                           }
@@ -1554,7 +1600,7 @@ export const SourcePanel: React.FC = () => {
                     type="button"
                     disabled={isPlacing}
                     onClick={(e) => handlePlaceAtPlayhead(e, item)}
-                    title="재생헤드 위치의 대상 트랙에 배치"
+                    title="타임라인에 배치 (끼워 넣기 / 재생헤드 / 끝 선택)"
                     className="absolute bottom-1 left-1/2 -translate-x-1/2 w-5 h-5 rounded-full bg-indigo-500/95 hover:bg-indigo-400 text-white flex items-center justify-center shadow opacity-0 group-hover:opacity-100 focus:opacity-100 transition cursor-pointer z-10"
                   >
                     {isPlacing ? (
@@ -1708,18 +1754,84 @@ export const SourcePanel: React.FC = () => {
         </div>
       </div>
 
+      {/* Placement choice popover for '+' button */}
+      {placeChoiceMenu && (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          style={{
+            left: `${Math.max(8, Math.min(placeChoiceMenu.x - 112, window.innerWidth - 232))}px`,
+            top: `${Math.max(8, Math.min(placeChoiceMenu.y, window.innerHeight - 132))}px`,
+          }}
+          className="fixed z-[125] w-56 rounded-lg bg-zinc-900 border border-zinc-700/90 shadow-2xl py-1 text-xs text-zinc-200"
+        >
+          <div className="px-3 py-1 text-[10.5px] font-medium text-zinc-400 border-b border-zinc-800">
+            배치 방식 선택
+          </div>
+          <button
+            type="button"
+            onClick={() => handleInsertAtPlayhead(placeChoiceMenu.item)}
+            className="w-full px-3 py-1.5 text-left flex items-center justify-between gap-2 bg-transparent border-0 text-zinc-200 hover:bg-zinc-800/80 hover:text-amber-300 cursor-pointer"
+            title="재생헤드 위치에 끼워 넣고 오른쪽 모든 트랙을 소스 길이만큼 뒤로 밀기"
+          >
+            <span className="flex items-center gap-2">
+              <Plus className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span>끼워 넣기 (Insert)</span>
+            </span>
+            <span className="text-[10px] font-mono text-zinc-400">
+              {formatTimecode(useAppStore.getState().currentTimeSec)}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const targetItem = placeChoiceMenu.item;
+              setPlaceChoiceMenu(null);
+              void placeMediaSourceOnTimeline(targetItem, useAppStore.getState().currentTimeSec);
+            }}
+            className="w-full px-3 py-1.5 text-left flex items-center justify-between gap-2 bg-transparent border-0 text-zinc-200 hover:bg-zinc-800/80 hover:text-indigo-300 cursor-pointer"
+          >
+            <span className="flex items-center gap-2">
+              <CornerDownRight className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span>재생헤드 위치에 배치</span>
+            </span>
+            <span className="text-[10px] font-mono text-zinc-400">
+              {formatTimecode(useAppStore.getState().currentTimeSec)}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handlePlaceAtEnd(placeChoiceMenu.item)}
+            className="w-full px-3 py-1.5 text-left flex items-center justify-between gap-2 bg-transparent border-0 text-zinc-200 hover:bg-zinc-800/80 hover:text-indigo-300 cursor-pointer"
+          >
+            <span className="flex items-center gap-2">
+              <FastForward className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+              <span>타임라인 끝에 자동 배치</span>
+            </span>
+          </button>
+        </div>
+      )}
+
       {/* Right-click Context Menu */}
       {contextMenu && (
         <div
           onMouseDown={(e) => e.stopPropagation()}
           style={{
             left: `${Math.min(contextMenu.x, window.innerWidth - 190)}px`,
-            top: `${Math.min(contextMenu.y, window.innerHeight - (contextMenu.item ? 270 : 60))}px`,
+            top: `${Math.min(contextMenu.y, window.innerHeight - (contextMenu.item ? 300 : 60))}px`,
           }}
-          className="fixed z-[120] w-44 rounded-lg bg-zinc-900 border border-zinc-700/90 shadow-2xl py-1 text-xs text-zinc-200"
+          className="fixed z-[120] w-48 rounded-lg bg-zinc-900 border border-zinc-700/90 shadow-2xl py-1 text-xs text-zinc-200"
         >
           {contextMenu.item ? (
             <>
+              <button
+                type="button"
+                onClick={() => handleInsertAtPlayhead(contextMenu.item!)}
+                className="w-full px-3 py-1.5 text-left flex items-center gap-2 bg-transparent border-0 text-zinc-200 hover:text-amber-300 cursor-pointer"
+                title="재생헤드 위치에 끼워 넣고 오른쪽 모든 트랙을 소스 길이만큼 뒤로 밀기"
+              >
+                <Plus className="w-3.5 h-3.5 text-amber-400" />
+                <span>끼워 넣기 (Insert)</span>
+              </button>
               <button
                 type="button"
                 onClick={() => {

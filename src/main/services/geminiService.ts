@@ -618,6 +618,7 @@ export async function transcribeAudioWithGemini(
   format: VideoFormat,
   presetId: SubtitlePresetId,
   clipDurationSec?: number,
+  options?: { remapToSpeechEnvelope?: boolean },
 ): Promise<{ words: SubtitleWord[]; segments: SubtitleSegment[] }> {
   if (!apiKey.trim()) {
     throw new Error('Gemini API 키가 설정되지 않았습니다.');
@@ -689,7 +690,7 @@ export async function transcribeAudioWithGemini(
     input: [
       {
         type: 'text',
-        text: `Transcribe all spoken speech in this audio accurately in its spoken language (Korean or English) and return word-level timestamps in seconds (startSec, endSec) as JSON.${durationHint} If there is no speech, return {"words": []}.`,
+        text: `Transcribe all spoken speech in this audio accurately in its spoken language (Korean or English) and return word-level timestamps in seconds (startSec, endSec) as JSON.${durationHint} Ignore background music, ambient noise, and sound effects — only transcribe spoken words, and keep each word's exact startSec/endSec relative to the start of the audio file (0.0s) without shifting timestamps if speech starts after silence or music. If there is no speech, return {"words": []}.`,
       },
       audioInput,
     ],
@@ -709,7 +710,9 @@ export async function transcribeAudioWithGemini(
   const rawWords = (parsed.words || []).filter((w) => w.word && w.word.trim().length > 0);
   const words =
     effectiveDurationSec && rawWords.length > 0
-      ? alignWordsToSpeechIntervals(rawWords, effectiveDurationSec, speechIntervals)
+      ? alignWordsToSpeechIntervals(rawWords, effectiveDurationSec, speechIntervals, {
+          remapToSpeechEnvelope: options?.remapToSpeechEnvelope ?? true,
+        })
       : rawWords;
   const segments = buildSubtitlesFromWords(words, format, presetId, uuidv4);
   return { words, segments };

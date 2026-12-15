@@ -50,7 +50,7 @@ export const BgmGeneratorModal: React.FC<BgmGeneratorModalProps> = ({ open, onCl
 
   const [provider, setProvider] = useState<BgmProvider>(settings?.bgmProvider ?? 'sa3-local');
   const [sa3Model, setSa3Model] = useState<Sa3ModelVariant>(settings?.sa3Model ?? 'small-music');
-  const [selectedPresetId, setSelectedPresetId] = useState<string>('auto-video');
+  const [selectedPresetId, setSelectedPresetId] = useState<string | null>('auto-video');
   const [customPrompt, setCustomPrompt] = useState('');
   const [durationDraft, setDurationDraft] = useState(String(videoDurationSec));
   const [generating, setGenerating] = useState(false);
@@ -86,8 +86,9 @@ export const BgmGeneratorModal: React.FC<BgmGeneratorModalProps> = ({ open, onCl
   if (!open || !project) return null;
 
   const sceneMoods = project.plan.scenes.map((s) => s.bgmMood).filter(Boolean);
-  const selectedPreset =
-    BGM_STYLE_PRESETS.find((p) => p.id === selectedPresetId) ?? BGM_STYLE_PRESETS[0];
+  const selectedPreset = selectedPresetId
+    ? BGM_STYLE_PRESETS.find((p) => p.id === selectedPresetId) ?? null
+    : null;
 
   const parsedDur = Number.parseInt(durationDraft.trim(), 10);
   const effectiveDurationSec = Number.isNaN(parsedDur)
@@ -99,7 +100,7 @@ export const BgmGeneratorModal: React.FC<BgmGeneratorModalProps> = ({ open, onCl
     tone: project.plan.tone,
     sceneMoods,
     format: project.format,
-    presetPrompt: selectedPreset.prompt,
+    presetPrompt: selectedPreset?.prompt,
     customPrompt,
     durationSec: effectiveDurationSec,
   });
@@ -158,7 +159,7 @@ export const BgmGeneratorModal: React.FC<BgmGeneratorModalProps> = ({ open, onCl
 
       const clipLabel = customPrompt.trim()
         ? `AI BGM (${customPrompt.trim().slice(0, 18)})`
-        : `AI BGM (${selectedPreset.name})`;
+        : `AI BGM (${selectedPreset?.name ?? '영상 맞춤'})`;
       const actualDur = Math.max(1, res.durationSec || effectiveDurationSec);
 
       addAudioClip({
@@ -340,7 +341,10 @@ export const BgmGeneratorModal: React.FC<BgmGeneratorModalProps> = ({ open, onCl
                   <button
                     key={preset.id}
                     type="button"
-                    onClick={() => setSelectedPresetId(preset.id)}
+                    onClick={() => {
+                      setSelectedPresetId(preset.id);
+                      if (customPrompt) setCustomPrompt('');
+                    }}
                     className={`p-2 rounded-lg border text-left transition cursor-pointer ${
                       active
                         ? 'bg-emerald-500/15 border-emerald-500 text-white'
@@ -367,7 +371,13 @@ export const BgmGeneratorModal: React.FC<BgmGeneratorModalProps> = ({ open, onCl
                 <input
                   type="text"
                   value={customPrompt}
-                  onChange={(e) => setCustomPrompt(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setCustomPrompt(val);
+                    if (val.trim().length > 0 && selectedPresetId !== null) {
+                      setSelectedPresetId(null);
+                    }
+                  }}
                   placeholder="예: 따뜻한 어쿠스틱 기타와 잔잔한 피아노가 어우러진 브이로그 배경음악, 보컬 없음"
                   className="w-full px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-700 text-xs text-white focus:outline-none focus:border-emerald-500"
                 />

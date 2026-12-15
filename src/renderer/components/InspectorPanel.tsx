@@ -199,7 +199,9 @@ export const InspectorPanel: React.FC = () => {
     subtitleFocusRequest,
     fadeFocusRequest,
     flowLivePreview,
+    updatingImageMotionClipId,
     updateClip,
+    setImageClipMotion,
     addPipClip,
     updatePipClip,
     deletePipClip,
@@ -241,7 +243,9 @@ export const InspectorPanel: React.FC = () => {
       subtitleFocusRequest: s.subtitleFocusRequest,
       fadeFocusRequest: s.fadeFocusRequest,
       flowLivePreview: s.flowLivePreview,
+      updatingImageMotionClipId: s.updatingImageMotionClipId,
       updateClip: s.updateClip,
+      setImageClipMotion: s.setImageClipMotion,
       addPipClip: s.addPipClip,
       updatePipClip: s.updatePipClip,
       deletePipClip: s.deletePipClip,
@@ -1876,6 +1880,46 @@ export const InspectorPanel: React.FC = () => {
                     );
                   })}
                 </div>
+
+                {selectedClip.sourceImagePath && (
+                  <div className="pt-3 border-t border-zinc-800 space-y-2.5 text-xs text-zinc-400">
+                    <div className="flex items-center justify-between">
+                      <span className="text-sm font-semibold text-indigo-300">
+                        이미지 모션 효과
+                      </span>
+                      {updatingImageMotionClipId === selectedClip.id && (
+                        <span className="text-[11px] text-indigo-300 animate-pulse">
+                          적용 중...
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <span className="w-24 shrink-0 whitespace-nowrap">모션 효과</span>
+                      <select
+                        value={selectedClip.imageMotion ?? 'none'}
+                        disabled={updatingImageMotionClipId === selectedClip.id}
+                        onChange={(e) =>
+                          void setImageClipMotion(
+                            selectedClip.id,
+                            e.target.value as
+                              | 'none'
+                              | 'zoom-in'
+                              | 'zoom-out'
+                              | 'pan-left'
+                              | 'pan-right',
+                          )
+                        }
+                        className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-700 text-xs text-white disabled:opacity-50"
+                      >
+                        <option value="none">없음 (정지 화면)</option>
+                        <option value="zoom-in">줌 인 (천천히 확대)</option>
+                        <option value="zoom-out">줌 아웃 (천천히 축소)</option>
+                        <option value="pan-left">왼쪽으로 패닝</option>
+                        <option value="pan-right">오른쪽으로 패닝</option>
+                      </select>
+                    </div>
+                  </div>
+                )}
 
                 {hasNextClip && nextClip && (
                   <div

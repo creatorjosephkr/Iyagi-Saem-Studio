@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createEmptyProject } from '../src/main/projectStore';
 import {
   alignWordsToSpeechIntervals,
+  applyVideoTransitionWithRipple,
   buildBridgeTransitionPrompt,
   buildOverlayFrameSpans,
   buildSmoothConnectionPatch,
@@ -29,30 +30,41 @@ import {
   formatRgbaColor,
   getActiveAudioVolumeFactor,
   getAudioClipTimelineDuration,
+  getSelectedTimelineItemsBounds,
   getTimelineAllTrackBoundaries,
   getTimelineClipBoundaries,
   mergeSubtitleWithPrevious,
   normalizeMarqueeRect,
   parseRgbaColor,
   rectsIntersect,
+  relinkSubtitlesAfterVideoSplit,
+  reorderVideoClip,
   reorderVideoClipsGroup,
   resolveAiDisclosure,
   resolvePreviewPlaybackState,
+  resolveRightOfPlayheadSourceTime,
   resolveTextOverlayStyle,
   resolveVideoSourceFrameAtTimelineTime,
   rippleDeleteVideoClip,
+  syncLinkedSubtitlesForClipWindows,
   rippleDeleteVideoClips,
+  rippleMakeRoomAtTime,
+  rippleResizeTimelineItem,
   shiftSelectedTimelineItems,
   snapPlayheadToClipBoundaries,
   snapPreviewOverlayPosition,
+  snapTimeToFrameBoundary,
   snapTimelinePoint,
   snapTimelineSpanMove,
   splitSubtitleSegmentAtCursor,
   splitVideoClip,
   stepTimelineByFrames,
+  syncSubtitlesForVideoClipUpdate,
   trimSelectedTimelineItemsAtPlayhead,
+  updateVideoClipWithRipple,
+  updateVideoClipWithoutRipple,
 } from '../src/shared/timelineUtils';
-import type { TransitionItem, VideoClip } from '../src/shared/types';
+import type { TimelineState, TransitionItem, VideoClip } from '../src/shared/types';
 
 function makeClip(id: string, dur: number, speed = 1): VideoClip {
   return {
@@ -1681,5 +1693,854 @@ describe('STT speech alignment and single-clip gap bridging', () => {
     expect(bridged[1].endSec).toBe(bridged[2].startSec);
     expect(bridged[2].startSec).toBe(7.8);
     expect(bridged[2].endSec).toBe(8.6);
+  });
+
+  it('preserves original STT timestamps for video audio with background sound when remapToSpeechEnvelope is false', () => {
+    const words = [
+      { word: '영상', startSec: 2.5, endSec: 3.1 },
+      { word: '자막', startSec: 3.2, endSec: 4.0 },
+      { word: '싱크', startSec: 4.1, endSec: 5.5 },
+    ];
+    // Background music/ambient sound spans the entire 8s clip
+    const fullBgmIntervals = [{ startSec: 0, endSec: 8.0 }];
+    const aligned = alignWordsToSpeechIntervals(words, 8.0, fullBgmIntervals, {
+      remapToSpeechEnvelope: false,
+    });
+    expect(aligned).toHaveLength(3);
+    expect(aligned[0].startSec).toBeCloseTo(2.5, 2);
+    expect(aligned[2].endSec).toBeCloseTo(5.5, 2);
+  });
+});
+
+describe('rippleMakeRoomAtTime', () => {
+  it('splits spanning items at playhead and shifts all right-side tracks by inserted duration', () => {
+    let seq = 0;
+    const nextId = () => `id_${++seq}`;
+    const tl: TimelineState = {
+      fps: 30,
+      videoClips: [
+        {
+          id: 'v1',
+          name: 'Clip 1',
+          filePath: '/v1.mp4',
+          sourceDurationSec: 10,
+          trimStartSec: 0,
+          trimEndSec: 10,
+          speed: 1,
+          volume: 1,
+          muted: false,
+          hasAudio: true,
+        },
+        {
+          id: 'v2',
+          name: 'Clip 2',
+          filePath: '/v2.mp4',
+          sourceDurationSec: 5,
+          trimStartSec: 0,
+          trimEndSec: 5,
+          speed: 1,
+          volume: 1,
+          muted: false,
+          hasAudio: true,
+        },
+      ],
+      transitions: {},
+      audioClips: [
+        {
+          id: 'a1',
+          track: 'tts',
+          name: 'Voice',
+          filePath: '/tts.wav',
+          sourceDurationSec: 4,
+          startSec: 6,
+          trimStartSec: 0,
+          trimEndSec: 4,
+          volume: 1,
+          fadeInSec: 0,
+          fadeOutSec: 0,
+          loop: false,
+        },
+      ],
+      subtitles: [
+        {
+          id: 's1',
+          startSec: 1,
+          endSec: 3,
+          text: '앞 자막',
+          words: [{ word: '앞', startSec: 1, endSec: 3 }],
+          presetId: 'shorts-karaoke',
+        },
+        {
+          id: 's2',
+          startSec: 6,
+          endSec: 8,
+          text: '뒤 자막',
+          words: [{ word: '뒤', startSec: 6, endSec: 8 }],
+          presetId: 'shorts-karaoke',
+        },
+      ],
+      textOverlays: [
+        {
+          id: 't1',
+          text: '오버레이',
+          startSec: 5,
+          endSec: 9,
+          xPercent: 50,
+          yPercent: 20,
+          fontSize: 40,
+          fontFamily: 'default',
+          color: '#FFFFFF',
+          bgColor: 'transparent',
+          strokeColor: '#000000',
+          strokeWidth: 2,
+          bold: true,
+          maxWidthPercent: 80,
+          rotation: 0,
+          animation: 'none',
+          align: 'center',
+        },
+      ],
+      audioMix: {
+        clipMasterVolume: 1,
+        ttsMasterVolume: 1,
+        bgmMasterVolume: 0.3,
+        sfxMasterVolume: 1,
+        autoDucking: false,
+        duckingAmountDb: -12,
+      },
+      defaultSubtitlePreset: 'shorts-karaoke',
+    };
+
+    const res = rippleMakeRoomAtTime(tl, 4, 3, nextId);
+    // v1 (0..10) was split at 4s -> left (0..4) and right (7..13); v2 shifted from 10..15 to 13..18
+    const wins = computeClipWindows(res.videoClips, res.transitions);
+    expect(wins).toHaveLength(3);
+    expect(wins[0].timelineStartSec).toBeCloseTo(0, 2);
+    expect(wins[0].timelineEndSec).toBeCloseTo(4, 2);
+    expect(wins[1].timelineStartSec).toBeCloseTo(7, 2);
+    expect(wins[1].timelineEndSec).toBeCloseTo(13, 2);
+    expect(wins[2].timelineStartSec).toBeCloseTo(13, 2);
+
+    // Right-side TTS shifted by +3s (6 -> 9)
+    expect(res.audioClips[0].startSec).toBe(9);
+    // Left subtitle untouched, right subtitle shifted by +3s (6..8 -> 9..11)
+    expect(res.subtitles[0].startSec).toBe(1);
+    expect(res.subtitles[1].startSec).toBe(9);
+    expect(res.subtitles[1].endSec).toBe(11);
+    // Right text overlay shifted by +3s (5..9 -> 8..12)
+    expect(res.textOverlays[0].startSec).toBe(8);
+    expect(res.textOverlays[0].endSec).toBe(12);
+  });
+});
+
+describe('rippleResizeTimelineItem', () => {
+  it('resizes a video clip and ripple-shifts all right-side tracks by the duration delta', () => {
+    const tl: TimelineState = {
+      fps: 30,
+      videoClips: [
+        {
+          id: 'v1',
+          name: 'Clip 1',
+          filePath: '/v1.mp4',
+          sourceDurationSec: 10,
+          trimStartSec: 0,
+          trimEndSec: 6,
+          speed: 1,
+          volume: 1,
+          muted: false,
+          hasAudio: true,
+        },
+        {
+          id: 'v2',
+          name: 'Clip 2',
+          filePath: '/v2.mp4',
+          sourceDurationSec: 5,
+          trimStartSec: 0,
+          trimEndSec: 5,
+          speed: 1,
+          volume: 1,
+          muted: false,
+          hasAudio: true,
+        },
+      ],
+      transitions: {},
+      audioClips: [
+        {
+          id: 'a1',
+          track: 'tts',
+          name: 'Voice',
+          filePath: '/tts.wav',
+          sourceDurationSec: 4,
+          startSec: 6,
+          trimStartSec: 0,
+          trimEndSec: 4,
+          volume: 1,
+          fadeInSec: 0,
+          fadeOutSec: 0,
+          loop: false,
+        },
+      ],
+      subtitles: [
+        {
+          id: 's1',
+          startSec: 6.5,
+          endSec: 9,
+          text: '뒤 자막',
+          words: [{ word: '뒤', startSec: 6.5, endSec: 9 }],
+          presetId: 'shorts-karaoke',
+        },
+      ],
+      textOverlays: [
+        {
+          id: 't1',
+          text: '오버레이',
+          startSec: 7,
+          endSec: 10,
+          xPercent: 50,
+          yPercent: 20,
+          fontSize: 40,
+          fontFamily: 'default',
+          color: '#FFFFFF',
+          bgColor: 'transparent',
+          strokeColor: '#000000',
+          strokeWidth: 2,
+          bold: true,
+          maxWidthPercent: 80,
+          rotation: 0,
+          animation: 'none',
+          align: 'center',
+        },
+      ],
+      audioMix: {
+        clipMasterVolume: 1,
+        ttsMasterVolume: 1,
+        bgmMasterVolume: 0.3,
+        sfxMasterVolume: 1,
+        autoDucking: false,
+        duckingAmountDb: -12,
+      },
+      defaultSubtitlePreset: 'shorts-karaoke',
+    };
+
+    // Shorten v1 from 6s to 4s (delta = -2s)
+    const shrunk = rippleResizeTimelineItem(tl, { kind: 'video', id: 'v1', durationSec: 4 });
+    expect(shrunk.deltaSec).toBe(-2);
+    expect(shrunk.timeline.videoClips[0].trimEndSec).toBe(4);
+    expect(shrunk.timeline.audioClips[0].startSec).toBe(4);
+    expect(shrunk.timeline.subtitles[0].startSec).toBe(4.5);
+    expect(shrunk.timeline.subtitles[0].endSec).toBe(7);
+    expect(shrunk.timeline.textOverlays[0].startSec).toBe(5);
+    expect(shrunk.timeline.textOverlays[0].endSec).toBe(8);
+
+    // Extend v1 from 6s to 9s (delta = +3s)
+    const extended = rippleResizeTimelineItem(tl, { kind: 'video', id: 'v1', durationSec: 9 });
+    expect(extended.deltaSec).toBe(3);
+    expect(extended.timeline.videoClips[0].trimEndSec).toBe(9);
+    expect(extended.timeline.audioClips[0].startSec).toBe(9);
+    expect(extended.timeline.subtitles[0].startSec).toBe(9.5);
+    expect(extended.timeline.textOverlays[0].startSec).toBe(10);
+  });
+});
+
+describe('updateVideoClipWithRipple', () => {
+  it('shifts all subsequent V1 clips with explicit startSec when trimming an earlier clip', () => {
+    const clips: VideoClip[] = [
+      { ...makeClip('img', 5), startSec: 0 },
+      makeClip('v1', 8), // contiguous (startSec undefined) -> 5..13
+      { ...makeClip('v2', 7.9), startSec: 13 }, // explicit startSec -> 13..20.9
+      { ...makeClip('v3', 7), startSec: 20.9 }, // explicit startSec -> 20.9..27.9
+      makeClip('v4', 5.5), // contiguous -> 27.9..33.4
+    ];
+
+    // Shrink img trimEndSec from 5s to 2s (delta = -3s)
+    const shrunk = updateVideoClipWithRipple(clips, {}, 'img', { trimEndSec: 2 });
+    const winShrunk = computeClipWindows(shrunk, {});
+    expect(winShrunk.map((w) => [w.timelineStartSec, Number(w.timelineEndSec.toFixed(1))])).toEqual([
+      [0, 2],
+      [2, 10],
+      [10, 17.9],
+      [17.9, 24.9],
+      [24.9, 30.4],
+    ]);
+
+    // Extend img back from 2s to 5s (delta = +3s)
+    const extended = updateVideoClipWithRipple(shrunk, {}, 'img', { trimEndSec: 5 });
+    const winExt = computeClipWindows(extended, {});
+    expect(winExt.map((w) => [w.timelineStartSec, Number(w.timelineEndSec.toFixed(1))])).toEqual([
+      [0, 5],
+      [5, 13],
+      [13, 20.9],
+      [20.9, 27.9],
+      [27.9, 33.4],
+    ]);
+  });
+
+  it('does not shift subsequent clips when left-edge trim keeps timeline end fixed', () => {
+    const clips: VideoClip[] = [
+      { ...makeClip('v0', 5), startSec: 0 },
+      { ...makeClip('v1', 6), startSec: 7 },
+    ];
+    const next = updateVideoClipWithRipple(clips, {}, 'v0', { startSec: 1, trimStartSec: 1 });
+    expect(next[1].startSec).toBe(7);
+  });
+});
+
+describe('updateVideoClipWithoutRipple', () => {
+  it('changes only the target clip length and pins the following clip in place when shrinking', () => {
+    const clips: VideoClip[] = [
+      { ...makeClip('img', 5), startSec: 0 },
+      makeClip('v1', 8), // contiguous -> 5..13
+      makeClip('v2', 6), // contiguous -> 13..19
+    ];
+
+    const shrunk = updateVideoClipWithoutRipple(clips, {}, 'img', { trimEndSec: 2 });
+    const winShrunk = computeClipWindows(shrunk, {});
+    expect(winShrunk.map((w) => [w.timelineStartSec, w.timelineEndSec])).toEqual([
+      [0, 2],
+      [5, 13],
+      [13, 19],
+    ]);
+  });
+});
+
+describe('syncSubtitlesForVideoClipUpdate', () => {
+  it('shifts right-side subtitles when an earlier V1 clip length changes with ripple', () => {
+    const beforeClips: VideoClip[] = [
+      { ...makeClip('img', 5), startSec: 0 },
+      makeClip('v1', 8), // 5..13
+      { ...makeClip('v2', 7), startSec: 13 }, // 13..20
+    ];
+    const afterClips = updateVideoClipWithRipple(beforeClips, {}, 'img', { trimEndSec: 2 });
+    const subs = [
+      {
+        id: 's1',
+        startSec: 6,
+        endSec: 8,
+        text: '첫 자막',
+        words: [{ word: '첫 자막', startSec: 6, endSec: 8 }],
+        presetId: 'shorts-karaoke' as const,
+      },
+      {
+        id: 's2',
+        startSec: 14,
+        endSec: 16.5,
+        text: '둘째 자막',
+        words: [{ word: '둘째 자막', startSec: 14, endSec: 16.5 }],
+        presetId: 'shorts-karaoke' as const,
+      },
+    ];
+
+    const synced = syncSubtitlesForVideoClipUpdate(subs, beforeClips, afterClips, {}, 'img', true);
+    expect(synced[0].startSec).toBe(3);
+    expect(synced[0].endSec).toBe(5);
+    expect(synced[0].words[0]).toEqual({ word: '첫 자막', startSec: 3, endSec: 5 });
+    expect(synced[1].startSec).toBe(11);
+    expect(synced[1].endSec).toBe(13.5);
+  });
+
+  it('remaps subtitles inside a clip when trimStartSec or speed changes', () => {
+    const beforeClips: VideoClip[] = [makeClip('v0', 10), makeClip('v1', 6)];
+    const afterClips = updateVideoClipWithRipple(beforeClips, {}, 'v0', { speed: 2 });
+    const subs = [
+      {
+        id: 's_in',
+        startSec: 2,
+        endSec: 6,
+        text: '클립 안 자막',
+        words: [{ word: '클립', startSec: 2, endSec: 4 }],
+        presetId: 'shorts-karaoke' as const,
+      },
+      {
+        id: 's_after',
+        startSec: 11,
+        endSec: 13,
+        text: '뒤 자막',
+        words: [{ word: '뒤', startSec: 11, endSec: 13 }],
+        presetId: 'shorts-karaoke' as const,
+      },
+    ];
+
+    const synced = syncSubtitlesForVideoClipUpdate(subs, beforeClips, afterClips, {}, 'v0', true);
+    expect(synced[0].startSec).toBe(1);
+    expect(synced[0].endSec).toBe(3);
+    expect(synced[0].words[0]).toEqual({ word: '클립', startSec: 1, endSec: 2 });
+    expect(synced[1].startSec).toBe(6);
+    expect(synced[1].endSec).toBe(8);
+  });
+});
+
+describe('frame-boundary playhead & right-of-playhead preview', () => {
+  it('snaps arbitrary playhead times to exact frame boundaries', () => {
+    expect(snapTimeToFrameBoundary(1.01, 30)).toBeCloseTo(1.0, 6);
+    expect(snapTimeToFrameBoundary(1.02, 30)).toBeCloseTo(1 + 1 / 30, 6);
+    expect(snapTimeToFrameBoundary(5.999, 30, 5.5)).toBeCloseTo(5.5, 6);
+  });
+
+  it('resolves exact cut boundaries to the right-side clip and samples inside the right frame when paused', () => {
+    const clips: VideoClip[] = [makeClip('a', 5), makeClip('b', 5)];
+    const wins = computeClipWindows(clips, {});
+    const stateAtCut = resolvePreviewPlaybackState(wins, {}, 5);
+    expect(stateAtCut.activeWindow?.clip.id).toBe('b');
+
+    const pausedSrc = resolveRightOfPlayheadSourceTime(0, 5, 0, 1, 30, false);
+    expect(pausedSrc).toBeGreaterThan(0);
+    expect(pausedSrc).toBeLessThan(1 / 30);
+
+    const playingSrc = resolveRightOfPlayheadSourceTime(0, 5, 0, 1, 30, true);
+    expect(playingSrc).toBe(0);
+  });
+});
+
+describe('getSelectedTimelineItemsBounds', () => {
+  it('returns exact start and end bounds for selected clip, audio, or subtitles', () => {
+    const tl: TimelineState = {
+      fps: 30,
+      videoClips: [makeClip('v1', 4), makeClip('v2', 6)],
+      transitions: {},
+      pipClips: [
+        {
+          id: 'p1',
+          name: 'PIP',
+          kind: 'image',
+          filePath: '/p.png',
+          startSec: 2,
+          durationSec: 3.5,
+          sourceDurationSec: 3.5,
+          trimStartSec: 0,
+          trimEndSec: 3.5,
+          xPercent: 50,
+          yPercent: 50,
+          widthPercent: 30,
+          opacity: 1,
+          borderRadius: 0,
+          borderEnabled: false,
+          borderColor: '#FFFFFF',
+          borderWidth: 2,
+          rotation: 0,
+          volume: 1,
+          muted: true,
+          hasAudio: false,
+        },
+      ],
+      audioClips: [],
+      subtitles: [
+        {
+          id: 's1',
+          startSec: 1.5,
+          endSec: 3,
+          text: '하나',
+          words: [],
+          presetId: 'shorts-karaoke',
+        },
+        {
+          id: 's2',
+          startSec: 3.2,
+          endSec: 5.5,
+          text: '둘',
+          words: [],
+          presetId: 'shorts-karaoke',
+        },
+      ],
+      textOverlays: [],
+      audioMix: {
+        clipMasterVolume: 1,
+        ttsMasterVolume: 1,
+        bgmMasterVolume: 0.3,
+        sfxMasterVolume: 1,
+        autoDucking: false,
+        duckingAmountDb: -12,
+      },
+      defaultSubtitlePreset: 'shorts-karaoke',
+    };
+
+    expect(getSelectedTimelineItemsBounds(tl, { clipIds: ['v2'] })).toEqual({ startSec: 4, endSec: 10 });
+    expect(getSelectedTimelineItemsBounds(tl, { pipIds: ['p1'] })).toEqual({ startSec: 2, endSec: 5.5 });
+    expect(getSelectedTimelineItemsBounds(tl, { subtitleIds: ['s1', 's2'] })).toEqual({ startSec: 1.5, endSec: 5.5 });
+    expect(getSelectedTimelineItemsBounds(tl, {})).toBeNull();
+  });
+});
+
+describe('applyVideoTransitionWithRipple', () => {
+  it('shifts all right-side items across every track when applying, resizing, and removing a transition', () => {
+    const project = createEmptyProject('tr-ripple', 'shorts');
+    project.timeline.videoClips = [
+      {
+        id: 'v1',
+        name: 'v1',
+        sceneId: 's1',
+        filePath: '/tmp/v1.mp4',
+        sourceDurationSec: 5,
+        trimStartSec: 0,
+        trimEndSec: 5,
+        speed: 1,
+        volume: 1,
+        muted: false,
+        hasAudio: false,
+      },
+      {
+        id: 'v2',
+        name: 'v2',
+        sceneId: 's2',
+        filePath: '/tmp/v2.mp4',
+        sourceDurationSec: 5,
+        trimStartSec: 0,
+        trimEndSec: 5,
+        startSec: 5,
+        speed: 1,
+        volume: 1,
+        muted: false,
+        hasAudio: false,
+      },
+      {
+        id: 'v3',
+        name: 'v3',
+        sceneId: 's3',
+        filePath: '/tmp/v3.mp4',
+        sourceDurationSec: 5,
+        trimStartSec: 0,
+        trimEndSec: 5,
+        startSec: 12, // intentional 2s gap after v2
+        speed: 1,
+        volume: 1,
+        muted: false,
+        hasAudio: false,
+      },
+    ];
+    project.timeline.pipClips = [
+      {
+        id: 'pip-left',
+        name: 'pip-left',
+        kind: 'image',
+        filePath: '/tmp/p1.png',
+        sourceDurationSec: 2,
+        trimStartSec: 0,
+        trimEndSec: 2,
+        startSec: 1,
+        durationSec: 2,
+        xPercent: 50,
+        yPercent: 50,
+        widthPercent: 30,
+        borderRadius: 0,
+        opacity: 1,
+        muted: true,
+        volume: 0,
+        hasAudio: false,
+      },
+      {
+        id: 'pip-right',
+        name: 'pip-right',
+        kind: 'image',
+        filePath: '/tmp/p2.png',
+        sourceDurationSec: 3,
+        trimStartSec: 0,
+        trimEndSec: 3,
+        startSec: 5,
+        durationSec: 3,
+        xPercent: 50,
+        yPercent: 50,
+        widthPercent: 30,
+        borderRadius: 0,
+        opacity: 1,
+        muted: true,
+        volume: 0,
+        hasAudio: false,
+      },
+    ];
+    project.timeline.audioClips = [
+      {
+        id: 'bgm',
+        name: 'bgm',
+        track: 'bgm',
+        filePath: '/tmp/bgm.mp3',
+        sourceDurationSec: 30,
+        trimStartSec: 0,
+        trimEndSec: 30,
+        startSec: 0,
+        volume: 0.3,
+        loop: true,
+        fadeInSec: 0,
+        fadeOutSec: 0,
+      },
+      {
+        id: 'sfx-right',
+        name: 'sfx-right',
+        track: 'sfx',
+        filePath: '/tmp/sfx.mp3',
+        sourceDurationSec: 2,
+        trimStartSec: 0,
+        trimEndSec: 2,
+        startSec: 6,
+        volume: 1,
+        loop: false,
+        fadeInSec: 0,
+        fadeOutSec: 0,
+      },
+    ];
+    project.timeline.subtitles = [
+      {
+        id: 'sub-left',
+        startSec: 0.5,
+        endSec: 4.5,
+        text: '왼쪽',
+        words: [{ word: '왼쪽', startSec: 0.5, endSec: 4.5 }],
+        presetId: 'shorts-karaoke',
+      },
+      {
+        id: 'sub-right',
+        startSec: 5,
+        endSec: 9,
+        text: '오른쪽',
+        words: [{ word: '오른쪽', startSec: 5, endSec: 9 }],
+        presetId: 'shorts-karaoke',
+      },
+    ];
+    project.timeline.textOverlays = [
+      {
+        id: 'txt-right',
+        text: '텍스트',
+        startSec: 5.5,
+        endSec: 8.5,
+        xPercent: 50,
+        yPercent: 20,
+        maxWidthPercent: 80,
+        rotation: 0,
+        animation: 'none',
+        align: 'center',
+        fontSize: 40,
+        fontFamily: 'Pretendard',
+        color: '#FFFFFF',
+        bgColor: 'transparent',
+        strokeColor: '#000000',
+        strokeWidth: 2,
+        bold: true,
+      },
+    ];
+    project.timeline.aiDisclosure = {
+      enabled: true,
+      text: 'AI 활용',
+      startSec: 12,
+      durationSec: 3,
+      xPercent: 50,
+      yPercent: 8,
+      fontSize: 35,
+      color: '#FFFFFF',
+      bgColor: 'rgba(0,0,0,0.55)',
+      bold: true,
+    };
+
+    // 1. Apply 1.0s fade after v1 -> overlap is 1s, right-side items shift -1s
+    const applied = applyVideoTransitionWithRipple(project.timeline, 'v1', 'fade', 1.0, 't1');
+    const wins1 = computeClipWindows(applied.videoClips, applied.transitions);
+    expect(wins1.map((w) => [w.timelineStartSec, w.timelineEndSec])).toEqual([
+      [0, 5],
+      [4, 9],
+      [11, 16], // 2s gap preserved (9 -> 11)
+    ]);
+    expect(applied.pipClips?.find((p) => p.id === 'pip-left')?.startSec).toBe(1);
+    expect(applied.pipClips?.find((p) => p.id === 'pip-right')?.startSec).toBe(4);
+    expect(applied.audioClips.find((a) => a.id === 'bgm')?.startSec).toBe(0);
+    expect(applied.audioClips.find((a) => a.id === 'sfx-right')?.startSec).toBe(5);
+    expect(applied.subtitles.find((s) => s.id === 'sub-left')?.startSec).toBe(0.5);
+    expect(applied.subtitles.find((s) => s.id === 'sub-right')?.startSec).toBe(4);
+    expect(applied.subtitles.find((s) => s.id === 'sub-right')?.endSec).toBe(8);
+    expect(applied.subtitles.find((s) => s.id === 'sub-right')?.words[0]).toEqual({
+      word: '오른쪽',
+      startSec: 4,
+      endSec: 8,
+    });
+    expect(applied.textOverlays[0].startSec).toBe(4.5);
+    expect(applied.textOverlays[0].endSec).toBe(7.5);
+    expect(applied.aiDisclosure?.startSec).toBe(11);
+
+    // 2. Reduce transition to 0.4s -> right-side items shift +0.6s
+    const resized = applyVideoTransitionWithRipple(applied, 'v1', 'fade', 0.4, 't1');
+    const wins2 = computeClipWindows(resized.videoClips, resized.transitions);
+    expect(wins2.map((w) => [w.timelineStartSec, w.timelineEndSec])).toEqual([
+      [0, 5],
+      [4.6, 9.6],
+      [11.6, 16.6],
+    ]);
+    expect(resized.pipClips?.find((p) => p.id === 'pip-right')?.startSec).toBe(4.6);
+    expect(resized.subtitles.find((s) => s.id === 'sub-right')?.startSec).toBe(4.6);
+
+    // 3. Remove transition -> right-side items restore to original positions
+    const removed = applyVideoTransitionWithRipple(resized, 'v1', 'none');
+    const wins3 = computeClipWindows(removed.videoClips, removed.transitions);
+    expect(wins3.map((w) => [w.timelineStartSec, w.timelineEndSec])).toEqual([
+      [0, 5],
+      [5, 10],
+      [12, 17],
+    ]);
+    expect(removed.pipClips?.find((p) => p.id === 'pip-right')?.startSec).toBe(5);
+    expect(removed.audioClips.find((a) => a.id === 'sfx-right')?.startSec).toBe(6);
+    expect(removed.subtitles.find((s) => s.id === 'sub-right')?.startSec).toBe(5);
+    expect(removed.textOverlays[0].startSec).toBe(5.5);
+    expect(removed.aiDisclosure?.startSec).toBe(12);
+  });
+});
+
+describe('linked video speech subtitles sync', () => {
+  it('moves linked subtitles when dragging a video clip without double-shifting', () => {
+    const project = createEmptyProject('linked-sub-drag', 'shorts');
+    project.timeline.videoClips = [
+      {
+        id: 'v1',
+        name: 'v1',
+        sceneId: 's1',
+        filePath: '/tmp/v1.mp4',
+        sourceDurationSec: 5,
+        trimStartSec: 0,
+        trimEndSec: 5,
+        startSec: 2,
+        speed: 1,
+        volume: 1,
+        muted: false,
+        hasAudio: false,
+      },
+    ];
+    project.timeline.subtitles = [
+      {
+        id: 'sub-linked',
+        startSec: 2.5,
+        endSec: 4.5,
+        text: '영상 자막',
+        words: [{ word: '영상 자막', startSec: 2.5, endSec: 4.5 }],
+        presetId: 'shorts-karaoke',
+        sourceClipId: 'v1',
+        sourceClipKind: 'video',
+      },
+      {
+        id: 'sub-unlinked',
+        startSec: 2.5,
+        endSec: 4.5,
+        text: '수동 자막',
+        words: [],
+        presetId: 'shorts-karaoke',
+      },
+    ];
+
+    const moved = shiftSelectedTimelineItems(
+      project.timeline,
+      {
+        clipIds: ['v1'],
+        audioIds: [],
+        subtitleIds: ['sub-linked'],
+        textIds: [],
+      },
+      {
+        clipStarts: { v1: 2 },
+        audioStarts: {},
+        subtitleRanges: {
+          'sub-linked': {
+            startSec: 2.5,
+            endSec: 4.5,
+            words: [{ word: '영상 자막', startSec: 2.5, endSec: 4.5 }],
+          },
+        },
+        textRanges: {},
+      },
+      3,
+    );
+
+    expect(moved.videoClips[0].startSec).toBe(5);
+    expect(moved.subtitles[0].startSec).toBe(5.5);
+    expect(moved.subtitles[0].endSec).toBe(7.5);
+    expect(moved.subtitles[0].words[0]).toEqual({
+      word: '영상 자막',
+      startSec: 5.5,
+      endSec: 7.5,
+    });
+    expect(moved.subtitles[1].startSec).toBe(2.5);
+  });
+
+  it('syncs linked subtitles on clip reorder and re-links second half on split', () => {
+    const clips = [
+      {
+        id: 'v1',
+        name: 'v1',
+        sceneId: 's1',
+        filePath: '/tmp/v1.mp4',
+        sourceDurationSec: 4,
+        trimStartSec: 0,
+        trimEndSec: 4,
+        speed: 1,
+        volume: 1,
+        muted: false,
+        hasAudio: false,
+      },
+      {
+        id: 'v2',
+        name: 'v2',
+        sceneId: 's2',
+        filePath: '/tmp/v2.mp4',
+        sourceDurationSec: 6,
+        trimStartSec: 0,
+        trimEndSec: 6,
+        speed: 1,
+        volume: 1,
+        muted: false,
+        hasAudio: false,
+      },
+    ];
+    const subs = [
+      {
+        id: 's1',
+        startSec: 0.5,
+        endSec: 3.5,
+        text: '첫째',
+        words: [{ word: '첫째', startSec: 0.5, endSec: 3.5 }],
+        presetId: 'shorts-karaoke' as const,
+        sourceClipId: 'v1',
+        sourceClipKind: 'video' as const,
+      },
+      {
+        id: 's2',
+        startSec: 4.5,
+        endSec: 7.5,
+        text: '둘째',
+        words: [{ word: '둘째', startSec: 4.5, endSec: 7.5 }],
+        presetId: 'shorts-karaoke' as const,
+        sourceClipId: 'v2',
+        sourceClipKind: 'video' as const,
+      },
+    ];
+
+    const reordered = reorderVideoClip(clips, 0, 1);
+    const synced = syncLinkedSubtitlesForClipWindows(subs, clips, {}, reordered, {});
+    // v1 moved 0 -> 6 (+6), v2 moved 4 -> 0 (-4)
+    expect(synced[0].startSec).toBe(6.5);
+    expect(synced[0].endSec).toBe(9.5);
+    expect(synced[1].startSec).toBe(0.5);
+    expect(synced[1].endSec).toBe(3.5);
+
+    const relinked = relinkSubtitlesAfterVideoSplit(
+      [
+        {
+          id: 'a',
+          startSec: 0.5,
+          endSec: 1.5,
+          text: '앞',
+          words: [],
+          presetId: 'shorts-karaoke',
+          sourceClipId: 'v2',
+          sourceClipKind: 'video',
+        },
+        {
+          id: 'b',
+          startSec: 3.2,
+          endSec: 4.8,
+          text: '뒤',
+          words: [],
+          presetId: 'shorts-karaoke',
+          sourceClipId: 'v2',
+          sourceClipKind: 'video',
+        },
+      ],
+      'v2',
+      'v2-part2',
+      3.0,
+    );
+    expect(relinked[0].sourceClipId).toBe('v2');
+    expect(relinked[1].sourceClipId).toBe('v2-part2');
   });
 });

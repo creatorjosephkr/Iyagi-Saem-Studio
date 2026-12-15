@@ -708,8 +708,8 @@ export const FLOW_IMAGE_MODELS: Array<{ id: FlowImageModel; label: string }> = [
 ];
 
 export const FLOW_VIDEO_MODELS: Array<{ id: FlowVideoModel; label: string }> = [
-  { id: 'Omni 1.2 Flash', label: 'Omni 1.2 Flash (기본 추천)' },
-  { id: 'Veo 3.1 - Lite', label: 'Veo 3.1 - Lite' },
+  { id: 'Veo 3.1 - Lite', label: 'Veo 3.1 - Lite (기본 추천)' },
+  { id: 'Omni 1.2 Flash', label: 'Omni 1.2 Flash' },
 ];
 
 export const FLOW_VIDEO_RESOLUTIONS: Array<{ id: FlowVideoResolution; label: string }> = [

@@ -132,11 +132,15 @@ export interface ContentPlan {
   };
 }
 
+export type ImageClipMotion = 'none' | 'zoom-in' | 'zoom-out' | 'pan-left' | 'pan-right';
+
 export interface VideoClip {
   id: string;
   sceneId?: string;
   name: string;
   filePath: string;
+  sourceImagePath?: string;
+  imageMotion?: ImageClipMotion;
   sourceDurationSec: number;
   startSec?: number;
   trimStartSec: number;
@@ -204,7 +208,7 @@ export interface TransitionItem {
   durationSec: number; // 0.2 ~ 1.5
 }
 
-export type AudioTrackType = 'tts' | 'bgm' | 'sfx';
+export type AudioTrackType = 'video' | 'tts' | 'bgm' | 'sfx';
 
 export interface AudioClip {
   id: string;
@@ -221,6 +225,7 @@ export interface AudioClip {
   fadeInSec: number;
   fadeOutSec: number;
   loop: boolean;
+  speed?: number; // 0.5 ~ 2.0 (used for detached video audio)
 }
 
 export interface SubtitleWord {
@@ -253,6 +258,8 @@ export interface SubtitleSegment {
   styleOverride?: SubtitleStyleOverride;
   fadeInSec?: number;
   fadeOutSec?: number;
+  sourceClipId?: string;
+  sourceClipKind?: 'video' | 'audio';
 }
 
 export type TextBorderStyle = 'solid' | 'dashed' | 'dotted' | 'double';

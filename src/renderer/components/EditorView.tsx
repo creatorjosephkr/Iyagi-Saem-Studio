@@ -5,6 +5,7 @@ import {
   computeTotalTimelineDuration,
   findAdjacentClipBoundary,
   formatTimecode,
+  getSelectedTimelineItemsBounds,
   getTargetTrackLabel,
   resolveAiDisclosure,
   stepTimelineByFrames,
@@ -188,9 +189,35 @@ export const EditorView: React.FC = () => {
         if (st.isPlaying) setIsPlaying(false);
         const maxDur = computeTotalTimelineDuration(st.project.timeline);
         if (e.key === 'Home') {
-          setCurrentTime(0);
+          if (e.shiftKey) {
+            const bounds = getSelectedTimelineItemsBounds(st.project.timeline, {
+              clipIds: st.selectedClipIds.length > 0 ? st.selectedClipIds : st.selectedClipId ? [st.selectedClipId] : [],
+              videoAudioClipId: st.selectedVideoAudioClipId,
+              pipIds: st.selectedPipIds.length > 0 ? st.selectedPipIds : st.selectedPipId ? [st.selectedPipId] : [],
+              audioIds: st.selectedAudioIds.length > 0 ? st.selectedAudioIds : st.selectedAudioId ? [st.selectedAudioId] : [],
+              subtitleIds: st.selectedSubtitleIds.length > 0 ? st.selectedSubtitleIds : st.selectedSubtitleId ? [st.selectedSubtitleId] : [],
+              textIds: st.selectedTextIds.length > 0 ? st.selectedTextIds : st.selectedTextId ? [st.selectedTextId] : [],
+              aiDisclosure: st.selectedAiDisclosure,
+            });
+            setCurrentTime(bounds ? bounds.startSec : 0);
+          } else {
+            setCurrentTime(0);
+          }
         } else if (e.key === 'End') {
-          setCurrentTime(maxDur);
+          if (e.shiftKey) {
+            const bounds = getSelectedTimelineItemsBounds(st.project.timeline, {
+              clipIds: st.selectedClipIds.length > 0 ? st.selectedClipIds : st.selectedClipId ? [st.selectedClipId] : [],
+              videoAudioClipId: st.selectedVideoAudioClipId,
+              pipIds: st.selectedPipIds.length > 0 ? st.selectedPipIds : st.selectedPipId ? [st.selectedPipId] : [],
+              audioIds: st.selectedAudioIds.length > 0 ? st.selectedAudioIds : st.selectedAudioId ? [st.selectedAudioId] : [],
+              subtitleIds: st.selectedSubtitleIds.length > 0 ? st.selectedSubtitleIds : st.selectedSubtitleId ? [st.selectedSubtitleId] : [],
+              textIds: st.selectedTextIds.length > 0 ? st.selectedTextIds : st.selectedTextId ? [st.selectedTextId] : [],
+              aiDisclosure: st.selectedAiDisclosure,
+            });
+            setCurrentTime(bounds ? bounds.endSec : maxDur);
+          } else {
+            setCurrentTime(maxDur);
+          }
         } else if (e.key === 'ArrowLeft') {
           setCurrentTime(
             stepTimelineByFrames(
@@ -270,6 +297,7 @@ export const EditorView: React.FC = () => {
           st.selectedTextIds.length > 0 ||
           Boolean(
             st.selectedClipId ||
+              st.selectedVideoAudioClipId ||
               st.selectedPipId ||
               st.selectedAudioId ||
               st.selectedSubtitleId ||

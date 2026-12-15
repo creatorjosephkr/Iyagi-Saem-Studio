@@ -1076,7 +1076,7 @@ export const GeneratorView: React.FC = () => {
                   <div className="flex items-center gap-1.5">
                     <label className="text-xs text-zinc-400">영상 모델</label>
                     <select
-                      value={settings?.flowVideoModel ?? 'Omni 1.2 Flash'}
+                      value={settings?.flowVideoModel ?? 'Veo 3.1 - Lite'}
                       onChange={(e) =>
                         void updateSettings({ flowVideoModel: e.target.value as FlowVideoModel })
                       }
@@ -1090,7 +1090,7 @@ export const GeneratorView: React.FC = () => {
                     </select>
                   </div>
 
-                  {(settings?.flowVideoModel ?? 'Omni 1.2 Flash') === 'Omni 1.2 Flash' && (
+                  {(settings?.flowVideoModel ?? 'Veo 3.1 - Lite') === 'Omni 1.2 Flash' && (
                     <div className="flex items-center gap-1.5">
                       <label className="text-xs text-zinc-400">영상 규격</label>
                       <select

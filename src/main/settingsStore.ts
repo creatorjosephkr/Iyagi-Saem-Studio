@@ -211,7 +211,7 @@ export class SettingsStore {
       imageProvider: 'browser-flow',
       videoProvider: 'browser-flow',
       flowImageModel: 'Nano Banana 2.1',
-      flowVideoModel: 'Omni 1.2 Flash',
+      flowVideoModel: 'Veo 3.1 - Lite',
       flowVideoResolution: '360p',
       flowVideoDurationSec: 0,
       flowOutputCount: 1,

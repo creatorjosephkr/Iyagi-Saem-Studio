@@ -2466,7 +2466,7 @@ emitResult({
 
     const resolvedFlowConfig: FlowGenerationConfig = {
       imageModel: flowGenConfig?.imageModel ?? 'Nano Banana 2.1',
-      videoModel: flowGenConfig?.videoModel ?? 'Omni 1.2 Flash',
+      videoModel: flowGenConfig?.videoModel ?? 'Veo 3.1 - Lite',
       videoResolution: flowGenConfig?.videoResolution ?? '360p',
       videoDurationSec: flowGenConfig?.videoDurationSec ?? 0,
       outputCount: flowGenConfig?.outputCount ?? 1,

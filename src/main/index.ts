@@ -1250,6 +1250,7 @@ function registerIpcHandlers(): void {
                 format: params.project.format,
                 presetId: params.project.timeline.defaultSubtitlePreset,
                 clipDurationSec: chunk.durationSec,
+                remapToSpeechEnvelope: false,
               })
             : await transcribeAudioWithGemini(
                 apiKey,
@@ -1257,13 +1258,22 @@ function registerIpcHandlers(): void {
                 params.project.format,
                 params.project.timeline.defaultSubtitlePreset,
                 chunk.durationSec,
+                { remapToSpeechEnvelope: chunk.remapToSpeechEnvelope },
               );
 
           const finalized = finalizeClipSubtitles(res.segments, {
             timelineStartSec: chunk.timelineStartSec,
             clipDurationSec: chunk.durationSec,
             bridgeInternalGaps: chunk.bridgeInternalGaps,
-          });
+          }).map((seg) =>
+            chunk.sourceClipId
+              ? {
+                  ...seg,
+                  sourceClipId: chunk.sourceClipId,
+                  sourceClipKind: chunk.sourceClipKind,
+                }
+              : seg,
+          );
           allSegments.push(...finalized);
 
           for (const w of res.words) {
@@ -1850,6 +1860,7 @@ function registerIpcHandlers(): void {
         durationSec: number;
         format: VideoFormat;
         motionIndex?: number;
+        motion?: 'none' | 'zoom-in' | 'zoom-out' | 'pan-left' | 'pan-right';
         filename: string;
       },
     ) => {
@@ -1865,6 +1876,7 @@ function registerIpcHandlers(): void {
         format: params.format,
         durationSec: params.durationSec,
         motionIndex: params.motionIndex,
+        motion: params.motion,
         customFfmpegPath: settings.customFfmpegPath,
       });
       return { filePath: savedPath, durationSec: params.durationSec };

@@ -283,6 +283,7 @@ export interface FlowCutApi {
     durationSec: number;
     format: VideoFormat;
     motionIndex?: number;
+    motion?: 'none' | 'zoom-in' | 'zoom-out' | 'pan-left' | 'pan-right';
     filename: string;
   }) => Promise<{ filePath: string; durationSec: number }>;
   generateStylePreviewUnified: (params: {

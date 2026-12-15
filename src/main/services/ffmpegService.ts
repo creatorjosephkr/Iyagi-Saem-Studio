@@ -427,11 +427,11 @@ export async function captureVideoFrame(
       ? [
           '-y',
           '-ss',
-          (targetSec - 2).toFixed(3),
+          (targetSec - 2).toFixed(4),
           '-i',
           videoPath,
           '-ss',
-          '2.000',
+          '2.0000',
           '-frames:v',
           '1',
           '-update',
@@ -445,7 +445,7 @@ export async function captureVideoFrame(
           '-i',
           videoPath,
           '-ss',
-          targetSec.toFixed(3),
+          targetSec.toFixed(4),
           '-frames:v',
           '1',
           '-update',
@@ -457,11 +457,28 @@ export async function captureVideoFrame(
   await runAttempt(accurateSeekArgs);
   if (await hasValidFile(outputPngPath)) return outputPngPath;
 
+  const slightStepBackSec = Math.max(0, targetSec - 0.05);
+  await runAttempt([
+    '-y',
+    '-i',
+    videoPath,
+    '-ss',
+    slightStepBackSec.toFixed(4),
+    '-frames:v',
+    '1',
+    '-update',
+    '1',
+    '-q:v',
+    '2',
+    outputPngPath,
+  ]);
+  if (await hasValidFile(outputPngPath)) return outputPngPath;
+
   const steppedBackSec = Math.max(0, targetSec - 0.35);
   await runAttempt([
     '-y',
     '-ss',
-    steppedBackSec.toFixed(3),
+    steppedBackSec.toFixed(4),
     '-i',
     videoPath,
     '-frames:v',
@@ -651,7 +668,7 @@ export function buildExportFilterGraph(
         `[${i}:v]trim=start=${start}:end=${end},setpts=(PTS-STARTPTS)/${speed.toFixed(4)},scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:black,fps=${fps},setsar=1,format=yuv420p,settb=AVTB${vFadeSuffix}[v${i}]`,
       );
 
-      const hasAudio = clipHasAudioMap[clip.id] ?? clip.hasAudio;
+      const hasAudio = clip.hasAudio && (clipHasAudioMap[clip.id] ?? true);
       const clipVol = clip.muted
         ? 0
         : Math.max(0, clip.volume * project.timeline.audioMix.clipMasterVolume);
@@ -751,16 +768,20 @@ export function buildExportFilterGraph(
 
     const trimStart = Math.max(0, ac.trimStartSec);
     const trimEnd = Math.max(trimStart + 0.1, ac.trimEndSec);
-    const clipDur = trimEnd - trimStart;
+    const speed = Math.min(2.0, Math.max(0.5, ac.speed || 1));
+    const clipDur = (trimEnd - trimStart) / speed;
     const delayMs = Math.max(0, Math.round(ac.startSec * 1000));
     const isBgm = ac.track === 'bgm';
     const isSfx = ac.track === 'sfx';
+    const isVideoAudio = ac.track === 'video';
     const isLoopable = isBgm || isSfx;
     const masterVol = isBgm
       ? project.timeline.audioMix.bgmMasterVolume
       : isSfx
         ? (project.timeline.audioMix.sfxMasterVolume ?? 1.0)
-        : project.timeline.audioMix.ttsMasterVolume;
+        : isVideoAudio
+          ? project.timeline.audioMix.clipMasterVolume
+          : project.timeline.audioMix.ttsMasterVolume;
     const effectiveVol = Math.max(0, ac.volume * masterVol);
 
     const hasExplicitLoopDur =
@@ -786,6 +807,9 @@ export function buildExportFilterGraph(
       chain.push(`atrim=duration=${targetLoopDur.toFixed(3)}`);
     } else {
       chain.push(`atrim=start=${trimStart.toFixed(3)}:end=${trimEnd.toFixed(3)}`, 'asetpts=PTS-STARTPTS');
+      if (speed !== 1) {
+        chain.push(buildAtempoChain(speed));
+      }
     }
 
     chain.push('aresample=48000', 'aformat=channel_layouts=stereo');
@@ -1154,6 +1178,9 @@ export interface SttAudioClipChunk {
   timelineStartSec: number;
   durationSec: number;
   bridgeInternalGaps: boolean;
+  remapToSpeechEnvelope: boolean;
+  sourceClipId?: string;
+  sourceClipKind?: 'video' | 'audio';
 }
 
 export async function extractAudioClipsForStt(
@@ -1213,6 +1240,7 @@ export async function extractAudioClipsForStt(
         timelineStartSec: Math.max(0, ac.startSec),
         durationSec: clipDurationSec,
         bridgeInternalGaps: true,
+        remapToSpeechEnvelope: true,
       });
     }
     return chunks;
@@ -1270,6 +1298,54 @@ export async function extractAudioClipsForStt(
       timelineStartSec: Math.max(0, win.timelineStartSec),
       durationSec: win.effectiveDurationSec,
       bridgeInternalGaps: false,
+      remapToSpeechEnvelope: false,
+      sourceClipId: c.id,
+      sourceClipKind: 'video',
+    });
+  }
+
+  // Also include detached A1 video audio clips when generating subtitles from video audio
+  const detachedVideoAudios = project.timeline.audioClips
+    .filter((a) => a.track === 'video' && a.volume > 0)
+    .slice()
+    .sort((a, b) => a.startSec - b.startSec);
+  for (let idx = 0; idx < detachedVideoAudios.length; idx++) {
+    const ac = detachedVideoAudios[idx];
+    const speed = Math.min(2.0, Math.max(0.5, ac.speed || 1));
+    const start = Math.max(0, ac.trimStartSec).toFixed(3);
+    const end = Math.max(ac.trimStartSec + 0.1, ac.trimEndSec).toFixed(3);
+    const effDur = Math.max(0.1, (ac.trimEndSec - ac.trimStartSec) / speed);
+    const wavPath = path.join(outputDir, `stt_va_${stamp}_${idx}.wav`);
+    const filter = `atrim=start=${start}:end=${end},asetpts=PTS-STARTPTS,${buildAtempoChain(speed)},aresample=16000,aformat=channel_layouts=mono`;
+    await execFileAsync(
+      ffmpegPath,
+      [
+        '-y',
+        '-i',
+        ac.filePath,
+        '-vn',
+        '-af',
+        filter,
+        '-t',
+        effDur.toFixed(3),
+        '-ar',
+        '16000',
+        '-ac',
+        '1',
+        '-c:a',
+        'pcm_s16le',
+        wavPath,
+      ],
+      { timeout: 60000 },
+    );
+    chunks.push({
+      wavPath,
+      timelineStartSec: Math.max(0, ac.startSec),
+      durationSec: effDur,
+      bridgeInternalGaps: false,
+      remapToSpeechEnvelope: false,
+      sourceClipId: ac.id,
+      sourceClipKind: 'audio',
     });
   }
 
@@ -1403,6 +1479,7 @@ export function buildKenBurnsArgs(options: {
   durationSec: number;
   fps?: number;
   motionIndex?: number;
+  motion?: 'none' | 'zoom-in' | 'zoom-out' | 'pan-left' | 'pan-right';
   videoCodec: string;
 }): string[] {
   const spec = FORMAT_SPECS[options.format];
@@ -1412,23 +1489,38 @@ export function buildKenBurnsArgs(options: {
   const dur = Math.max(2, Math.min(15, options.durationSec || 5));
   const frames = Math.max(1, Math.round(dur * fps));
   const durStr = dur.toFixed(3);
-  const motion = Math.abs(options.motionIndex ?? 0) % 4;
 
-  let zpExpr = '';
-  if (motion === 0) {
-    zpExpr = `zoompan=z='min(zoom+0.0012,1.18)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frames}:s=${width}x${height}:fps=${fps}`;
-  } else if (motion === 1) {
-    zpExpr = `zoompan=z='if(lte(on,1),1.18,max(1.0,zoom-0.0012))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frames}:s=${width}x${height}:fps=${fps}`;
-  } else if (motion === 2) {
-    zpExpr = `zoompan=z='1.12':x='(iw-iw/zoom)*(on/${frames})':y='ih/2-(ih/zoom/2)':d=${frames}:s=${width}x${height}:fps=${fps}`;
+  const isStatic = options.motion === 'none';
+  let vf = '';
+  if (isStatic) {
+    vf = `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1,fps=${fps},format=yuv420p`;
   } else {
-    zpExpr = `zoompan=z='1.12':x='(iw-iw/zoom)*(1-on/${frames})':y='ih/2-(ih/zoom/2)':d=${frames}:s=${width}x${height}:fps=${fps}`;
+    const motion =
+      options.motion === 'zoom-in'
+        ? 0
+        : options.motion === 'zoom-out'
+          ? 1
+          : options.motion === 'pan-left'
+            ? 2
+            : options.motion === 'pan-right'
+              ? 3
+              : Math.abs(options.motionIndex ?? 0) % 4;
+    let zpExpr = '';
+    if (motion === 0) {
+      zpExpr = `zoompan=z='min(zoom+0.0012,1.18)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frames}:s=${width}x${height}:fps=${fps}`;
+    } else if (motion === 1) {
+      zpExpr = `zoompan=z='if(lte(on,1),1.18,max(1.0,zoom-0.0012))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frames}:s=${width}x${height}:fps=${fps}`;
+    } else if (motion === 2) {
+      zpExpr = `zoompan=z='1.12':x='(iw-iw/zoom)*(on/${frames})':y='ih/2-(ih/zoom/2)':d=${frames}:s=${width}x${height}:fps=${fps}`;
+    } else {
+      zpExpr = `zoompan=z='1.12':x='(iw-iw/zoom)*(1-on/${frames})':y='ih/2-(ih/zoom/2)':d=${frames}:s=${width}x${height}:fps=${fps}`;
+    }
+    vf = `scale=${width * 2}:${height * 2}:force_original_aspect_ratio=increase,crop=${width * 2}:${height * 2},setsar=1,${zpExpr},format=yuv420p`;
   }
-
-  const vf = `scale=${width * 2}:${height * 2}:force_original_aspect_ratio=increase,crop=${width * 2}:${height * 2},setsar=1,${zpExpr},format=yuv420p`;
 
   const args: string[] = [
     '-y',
+    ...(isStatic ? ['-loop', '1', '-t', durStr] : []),
     '-i',
     options.imagePath,
     '-f',
@@ -1465,6 +1557,7 @@ export async function convertImageToKenBurnsClip(options: {
   format: VideoFormat;
   durationSec: number;
   motionIndex?: number;
+  motion?: 'none' | 'zoom-in' | 'zoom-out' | 'pan-left' | 'pan-right';
   customFfmpegPath?: string;
 }): Promise<string> {
   const ffmpegPath = await resolveBinaryPath('ffmpeg', options.customFfmpegPath);
@@ -1484,6 +1577,7 @@ export async function convertImageToKenBurnsClip(options: {
       format: options.format,
       durationSec: options.durationSec,
       motionIndex: options.motionIndex,
+      motion: options.motion,
       videoCodec: codec,
     });
     try {
