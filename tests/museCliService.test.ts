@@ -129,4 +129,13 @@ describe('MuseCliService helpers and provider mapping', () => {
       await fs.rm(tmpFile, { force: true }).catch(() => {});
     }
   });
+
+  it('snapshots VM baseline after uploading reference files and excludes uploaded refs from output', () => {
+    const script = buildMuseCliRunnerScript();
+    const uploadIdx = script.indexOf('upload_file_chunked(gw, vm_path, data)');
+    const baselineIdx = script.indexOf('baseline_vm_files = list_vm_media_paths(gw, mode)');
+    expect(uploadIdx).toBeGreaterThan(-1);
+    expect(baselineIdx).toBeGreaterThan(uploadIdx);
+    expect(script).toContain('is_uploaded_ref');
+  });
 });

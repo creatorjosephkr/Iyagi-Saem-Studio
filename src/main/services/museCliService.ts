@@ -841,7 +841,25 @@ def is_target_path(raw_path, mode):
     ext = os.path.splitext(clean)[1]
     return ext in (VIDEO_EXTS if mode == "video" else IMAGE_EXTS)
 
-def collect_assistant_resources(events, baseline):
+def normalize_vm_path(raw_path):
+    s = str(raw_path or "").split("?", 1)[0].strip()
+    if s.startswith("sandbox://"):
+        s = s[len("sandbox://"):]
+    return s.lstrip("/")
+
+def is_uploaded_ref(raw_path, uploaded_paths, uploaded_basenames):
+    if not uploaded_paths and not uploaded_basenames:
+        return False
+    norm = normalize_vm_path(raw_path)
+    if not norm:
+        return False
+    if uploaded_paths and norm in uploaded_paths:
+        return True
+    if uploaded_basenames and os.path.basename(norm) in uploaded_basenames:
+        return True
+    return False
+
+def collect_assistant_resources(events, baseline, uploaded_paths=None, uploaded_basenames=None):
     res = []
     seen_paths = set()
     for ev in events:
@@ -853,12 +871,14 @@ def collect_assistant_resources(events, baseline):
             continue
         for r in event_resources(ev):
             rpath = r.get("path")
-            if rpath and rpath not in seen_paths:
+            if not rpath or is_uploaded_ref(rpath, uploaded_paths, uploaded_basenames):
+                continue
+            if rpath not in seen_paths:
                 seen_paths.add(rpath)
                 res.append(r)
     return res
 
-def extract_paths_from_text(text, mode):
+def extract_paths_from_text(text, mode, uploaded_paths=None, uploaded_basenames=None):
     if not text:
         return []
     exts = "mp4|webm|mov|mkv" if mode == "video" else "png|jpg|jpeg|webp|gif|avif"
@@ -866,8 +886,8 @@ def extract_paths_from_text(text, mode):
     found = []
     seen = set()
     for m in re.finditer(pattern, text, flags=re.IGNORECASE):
-        p = m.group(1).strip()
-        if p and p not in seen:
+        p = normalize_vm_path(m.group(1).strip())
+        if p and p not in seen and not is_uploaded_ref(p, uploaded_paths, uploaded_basenames):
             seen.add(p)
             found.append(p)
     return found
@@ -899,6 +919,7 @@ def list_vm_media_paths(gw, mode):
                 p = ent.get("path") or (f"{d}/{ent.get('name')}" if ent.get("name") else "")
             else:
                 continue
+            p = normalize_vm_path(p)
             if p and is_target_path(p, mode):
                 found.add(p)
     return found
@@ -985,9 +1006,9 @@ def main():
     gw = connect(cli_cfg)
 
     try:
-        baseline_vm_files = list_vm_media_paths(gw, mode)
-
         uploaded_items = []
+        uploaded_paths = set()
+        uploaded_basenames = set()
         ts = int(time.time() * 1000)
         for idx, fpath in enumerate(ref_files):
             p = Path(fpath)
@@ -1001,6 +1022,9 @@ def main():
             sys.stderr.flush()
 
             upload_file_chunked(gw, vm_path, data)
+            norm_vm_path = normalize_vm_path(vm_path)
+            uploaded_paths.add(norm_vm_path)
+            uploaded_basenames.add(os.path.basename(norm_vm_path))
 
             uploaded_items.append({
                 "type": "file_ref",
@@ -1010,6 +1034,9 @@ def main():
                 "bytes_len": len(data),
                 "sha256": hashlib.sha256(data).hexdigest(),
             })
+
+        # Capture VM media baseline AFTER uploading reference files so uploaded refs are never mistaken for generated output
+        baseline_vm_files = list_vm_media_paths(gw, mode) | uploaded_paths
 
         scope = {"session_id": thread_id} if thread_id else {}
         h = gw.call_json("chat.history", body={"limit": 1, **scope}, timeout=30)
@@ -1074,7 +1101,9 @@ def main():
                     sys.stderr.write(f"응답 수신: {snippet}\\n")
                     sys.stderr.flush()
 
-            resources = collect_assistant_resources(evs, baseline)
+            resources = collect_assistant_resources(
+                evs, baseline, uploaded_paths, uploaded_basenames
+            )
             has_target = any(is_target_resource(r, mode) for r in resources)
             if has_target:
                 if media_detected_at is None:
@@ -1089,8 +1118,13 @@ def main():
                 now = time.time()
                 # If assistant already replied and stayed quiet for 12s, check VM filesystem fallback
                 if reply_received_at is not None and now - quiet_since >= 12:
-                    vm_new = sorted(list_vm_media_paths(gw, mode) - baseline_vm_files)
-                    text_paths = extract_paths_from_text(str(reply.get("text") or ""), mode)
+                    vm_new = sorted(
+                        p for p in (list_vm_media_paths(gw, mode) - baseline_vm_files)
+                        if not is_uploaded_ref(p, uploaded_paths, uploaded_basenames)
+                    )
+                    text_paths = extract_paths_from_text(
+                        str(reply.get("text") or ""), mode, uploaded_paths, uploaded_basenames
+                    )
                     if vm_new or text_paths:
                         sys.stderr.write("워크스페이스에서 생성된 파일 발견! 다운로드 시도 중...\\n")
                         sys.stderr.flush()
@@ -1111,12 +1145,21 @@ def main():
         except (AuthError, GatewayError, TimeoutError, OSError):
             pass
 
-        res_list = collect_assistant_resources(latest_events, baseline)
+        res_list = collect_assistant_resources(
+            latest_events, baseline, uploaded_paths, uploaded_basenames
+        )
         if not any(is_target_resource(r, mode) for r in res_list):
             fallback_paths = []
             if reply:
-                fallback_paths.extend(extract_paths_from_text(str(reply.get("text") or ""), mode))
-            vm_new = sorted(list_vm_media_paths(gw, mode) - baseline_vm_files)
+                fallback_paths.extend(
+                    extract_paths_from_text(
+                        str(reply.get("text") or ""), mode, uploaded_paths, uploaded_basenames
+                    )
+                )
+            vm_new = sorted(
+                p for p in (list_vm_media_paths(gw, mode) - baseline_vm_files)
+                if not is_uploaded_ref(p, uploaded_paths, uploaded_basenames)
+            )
             for p in vm_new:
                 if p not in fallback_paths:
                     fallback_paths.append(p)
