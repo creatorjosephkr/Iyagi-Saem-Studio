@@ -16,6 +16,16 @@ export function getMuseCliCookiesPath(): string {
   return path.join(os.homedir(), '.config', 'muse-cli', 'cookies.txt');
 }
 
+export async function resolveMuseCliTempBaseDir(customTempDir?: string): Promise<string> {
+  const trimmed = customTempDir?.trim();
+  if (trimmed) {
+    const resolved = path.resolve(trimmed);
+    await fs.mkdir(resolved, { recursive: true });
+    return resolved;
+  }
+  return os.tmpdir();
+}
+
 export async function resolveMuseCliPath(customPath?: string): Promise<string | null> {
   if (customPath && fsSync.existsSync(customPath)) {
     return customPath;
@@ -1208,12 +1218,12 @@ export class MuseCliService {
   private runCli(
     binPath: string,
     args: string[],
-    options: { timeoutMs?: number; onLog?: (line: string) => void } = {},
+    options: { timeoutMs?: number; onLog?: (line: string) => void; envOverrides?: NodeJS.ProcessEnv } = {},
   ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
     return new Promise((resolve, reject) => {
       const child = spawn(binPath, args, {
         stdio: ['ignore', 'pipe', 'pipe'],
-        env: buildEnrichedEnv(),
+        env: { ...buildEnrichedEnv(), ...options.envOverrides },
         windowsHide: true,
       });
       this.activeChild = child;
@@ -1338,6 +1348,7 @@ export class MuseCliService {
     threadId?: string;
     projectName: string;
     customPath?: string;
+    tempDir?: string;
     referenceFiles?: string[];
     allowText?: boolean;
     onLog?: (line: string) => void;
@@ -1374,7 +1385,13 @@ export class MuseCliService {
       options.allowText,
     );
 
-    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'flowcut-muse-cli-'));
+    const tempBaseDir = await resolveMuseCliTempBaseDir(options.tempDir);
+    const tmpDir = await fs.mkdtemp(path.join(tempBaseDir, 'flowcut-muse-cli-'));
+    const childTempEnv: NodeJS.ProcessEnv = {
+      TMPDIR: tmpDir,
+      TEMP: tmpDir,
+      TMP: tmpDir,
+    };
     try {
       const waitSec = options.mode === 'video' ? 360 : 240;
       const shortPrompt =
@@ -1424,7 +1441,7 @@ export class MuseCliService {
         res = await this.runCli(
           pythonPath,
           [scriptPath, configPath],
-          { timeoutMs: (waitSec + 60) * 1000, onLog: options.onLog },
+          { timeoutMs: (waitSec + 60) * 1000, onLog: options.onLog, envOverrides: childTempEnv },
         );
       } else {
         options.onLog?.(
@@ -1445,7 +1462,7 @@ export class MuseCliService {
             '--download',
             tmpDir,
           ],
-          { timeoutMs: (waitSec + 30) * 1000, onLog: options.onLog },
+          { timeoutMs: (waitSec + 30) * 1000, onLog: options.onLog, envOverrides: childTempEnv },
         );
       }
 

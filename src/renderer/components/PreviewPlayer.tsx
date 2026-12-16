@@ -16,6 +16,7 @@ import {
   computeClipWindows,
   computeFadeAlpha,
   computeTotalTimelineDuration,
+  findActiveAiDisclosureSpan,
   formatSmpteTimecode,
   formatTimecode,
   getActiveAudioVolumeFactor,
@@ -875,10 +876,8 @@ export const PreviewPlayer: React.FC = () => {
       (t) => currentTimeSec >= t.startSec && currentTimeSec <= t.endSec,
     );
     const aiCfg = resolveAiDisclosure(project.timeline);
-    const aiActive =
-      aiCfg.enabled &&
-      currentTimeSec >= aiCfg.startSec &&
-      currentTimeSec < aiCfg.startSec + aiCfg.durationSec;
+    const activeAiSpan = findActiveAiDisclosureSpan(aiCfg, currentTimeSec);
+    const aiActive = Boolean(activeAiSpan);
     const activeAiText = aiActive ? aiCfg.text : '';
 
     const hasTimeVaryingOverlay =
@@ -1148,11 +1147,9 @@ export const PreviewPlayer: React.FC = () => {
 
     // 1) Hit-test active AI disclosure badge (drawn on top layer)
     const ai = resolveAiDisclosure(project.timeline);
-    const aiVisible =
-      ai.enabled &&
-      ai.text.trim().length > 0 &&
-      currentTimeSec >= ai.startSec &&
-      currentTimeSec < ai.startSec + ai.durationSec;
+    const aiVisible = Boolean(
+      ai.text.trim().length > 0 && findActiveAiDisclosureSpan(ai, currentTimeSec),
+    );
     if (aiVisible && Math.abs(ai.xPercent - xPct) < 25 && Math.abs(ai.yPercent - yPct) < 10) {
       selectAiDisclosure(true);
       dragStateRef.current = {

@@ -2,6 +2,7 @@ import { SUBTITLE_PRESETS } from './presets';
 import type {
   AiDisclosureAnimation,
   AiDisclosureConfig,
+  AiDisclosureExtraSpan,
   AudioClip,
   ContentPlan,
   MediaSourceKind,
@@ -137,7 +138,43 @@ export function resolveAiDisclosure(timeline?: Pick<TimelineState, 'aiDisclosure
     bold: raw.bold !== undefined ? raw.bold : DEFAULT_AI_DISCLOSURE.bold,
     animation: anim,
     animationDurationSec: animDur,
+    extraSpans: Array.isArray(raw.extraSpans)
+      ? (() => {
+          const valid = raw.extraSpans
+            .filter(
+              (s): s is AiDisclosureExtraSpan =>
+                Boolean(s) &&
+                typeof s.id === 'string' &&
+                s.id.trim().length > 0 &&
+                Number.isFinite(s.startSec) &&
+                Number.isFinite(s.durationSec),
+            )
+            .map((s) => ({
+              id: s.id,
+              startSec: Math.max(0, s.startSec),
+              durationSec: Math.max(0.5, s.durationSec),
+            }));
+          return valid.length > 0 ? valid : undefined;
+        })()
+      : undefined,
   };
+}
+
+export function getAiDisclosureSpans(ai: AiDisclosureConfig): AiDisclosureExtraSpan[] {
+  return [{ id: 'primary', startSec: ai.startSec, durationSec: ai.durationSec }, ...(ai.extraSpans ?? [])];
+}
+
+export function findActiveAiDisclosureSpan(
+  ai: AiDisclosureConfig,
+  timeSec: number,
+): AiDisclosureExtraSpan | null {
+  if (!ai.enabled) return null;
+  for (const span of getAiDisclosureSpans(ai)) {
+    if (timeSec >= span.startSec && timeSec < span.startSec + span.durationSec) {
+      return span;
+    }
+  }
+  return null;
 }
 
 export interface AiDisclosureAnimTransform {
@@ -398,7 +435,9 @@ export function computeTotalTimelineDuration(timeline: TimelineState): number {
     0,
   );
   const ai = resolveAiDisclosure(timeline);
-  const aiEnd = ai.enabled ? ai.startSec + ai.durationSec : 0;
+  const aiEnd = ai.enabled
+    ? getAiDisclosureSpans(ai).reduce((max, s) => Math.max(max, s.startSec + s.durationSec), 0)
+    : 0;
   return Math.max(videoEnd, audioEnd, subEnd, textEnd, pipEnd, aiEnd);
 }
 
@@ -418,7 +457,9 @@ export function computeExportDurationSec(timeline: TimelineState): number {
     0,
   );
   const ai = resolveAiDisclosure(timeline);
-  const aiEnd = ai.enabled ? ai.startSec + ai.durationSec : 0;
+  const aiEnd = ai.enabled
+    ? getAiDisclosureSpans(ai).reduce((max, s) => Math.max(max, s.startSec + s.durationSec), 0)
+    : 0;
   const contentEnd = Math.max(videoEnd, nonLoopBgmAudioEnd, subEnd, textEnd, pipEnd, aiEnd);
   if (contentEnd > 0) return contentEnd;
   return timeline.audioClips.reduce((max, a) => {
@@ -2058,8 +2099,11 @@ export function getTimelineAllTrackBoundaries(
 
   // AI disclosure track
   const ai = resolveAiDisclosure(timeline);
-  if (ai.enabled && single?.kind !== 'ai-disclosure' && !multi?.aiDisclosure) {
-    raw.push(ai.startSec, ai.startSec + ai.durationSec);
+  if (ai.enabled && !multi?.aiDisclosure) {
+    for (const span of getAiDisclosureSpans(ai)) {
+      if (single?.kind === 'ai-disclosure' && (!single.id || single.id === span.id)) continue;
+      raw.push(span.startSec, span.startSec + span.durationSec);
+    }
   }
 
   // T2 text overlays
@@ -2224,14 +2268,16 @@ export function computeOverlayFrameKey(
   }
 
   const ai = resolveAiDisclosure(timeline);
-  if (ai.enabled && timeSec >= ai.startSec && timeSec < ai.startSec + ai.durationSec) {
-    const elapsed = timeSec - ai.startSec;
-    const remaining = ai.startSec + ai.durationSec - timeSec;
-    const effDur = Math.min(ai.animationDurationSec ?? 0.45, ai.durationSec * 0.45);
+  const activeAi = findActiveAiDisclosureSpan(ai, timeSec);
+  if (activeAi) {
+    const elapsed = timeSec - activeAi.startSec;
+    const remaining = activeAi.startSec + activeAi.durationSec - timeSec;
+    const effDur = Math.min(ai.animationDurationSec ?? 0.45, activeAi.durationSec * 0.45);
+    const aiPrefix = activeAi.id === 'primary' ? 'ai' : `ai:${activeAi.id}`;
     if (ai.animation && ai.animation !== 'none' && (elapsed < effDur || remaining < effDur)) {
-      parts.push(`ai:f${frameIndex}`);
+      parts.push(`${aiPrefix}:f${frameIndex}`);
     } else {
-      parts.push('ai:static');
+      parts.push(`${aiPrefix}:static`);
     }
   }
 
@@ -3900,4 +3946,48 @@ export function relinkSubtitlesAfterVideoSplit(
     return sub;
   });
   return changed ? next : subtitles;
+}
+
+/**
+ * Place (move/reorder) a video clip so its timeline start aligns near `targetStartSec`,
+ * preserving gaps when placed past the previous clip's end.
+ */
+export function placeVideoClipAtTime(
+  clips: VideoClip[],
+  transitions: Record<string, TransitionItem>,
+  clipId: string,
+  targetStartSec: number,
+): VideoClip[] {
+  const targetClip = clips.find((c) => c.id === clipId);
+  if (!targetClip) return clips;
+
+  const others = clips.filter((c) => c.id !== clipId);
+  const otherWindows = computeClipWindows(others, transitions);
+
+  let insertIdx = otherWindows.length;
+  for (let i = 0; i < otherWindows.length; i++) {
+    const mid = (otherWindows[i].timelineStartSec + otherWindows[i].timelineEndSec) / 2;
+    if (targetStartSec < mid) {
+      insertIdx = i;
+      break;
+    }
+  }
+
+  const prevEnd = insertIdx > 0 ? otherWindows[insertIdx - 1].timelineEndSec : 0;
+  const clampedTarget = Math.max(0, Number(targetStartSec.toFixed(2)));
+  const nextStartSec =
+    insertIdx === 0
+      ? clampedTarget > 0.02
+        ? clampedTarget
+        : undefined
+      : clampedTarget > prevEnd + 0.02
+        ? clampedTarget
+        : undefined;
+
+  const nextClips = [...others];
+  nextClips.splice(insertIdx, 0, {
+    ...targetClip,
+    startSec: nextStartSec,
+  });
+  return nextClips;
 }

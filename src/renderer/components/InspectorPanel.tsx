@@ -42,6 +42,7 @@ import { useAppStore } from '../store/useAppStore';
 import { toMediaUrl } from '../utils/mediaUrl';
 import { FontSelector } from './FontSelector';
 import { SourcePanel } from './SourcePanel';
+import { SttMutedClipsModal } from './SttMutedClipsModal';
 import {
   DEFAULT_PIP_ANIMATION_DURATION_SEC,
   DEFAULT_PIP_WAVE_DISTANCE_PX,
@@ -278,6 +279,7 @@ export const InspectorPanel: React.FC = () => {
   const [tab, setTab] = useState<InspectorTab>('sources');
   const [sttSource, setSttSource] = useState<'clips' | 'tts'>('clips');
   const [sttLoading, setSttLoading] = useState(false);
+  const [sttMutedPromptCount, setSttMutedPromptCount] = useState<number | null>(null);
   const [subtitleStyleTab, setSubtitleStyleTab] = useState<'builtin' | 'custom'>('builtin');
   const [newCustomStyleName, setNewCustomStyleName] = useState('');
   const [activeCustomStyleId, setActiveCustomStyleId] = useState<string | null>(null);
@@ -778,16 +780,31 @@ export const InspectorPanel: React.FC = () => {
     setToast(`API 키 없이 대본으로 자막 ${segs.length}개를 바로 만들었습니다!`);
   };
 
-  const handleRunStt = async () => {
-    if (!settings?.hasGeminiApiKey && settings?.sttProvider === 'gemini') {
-      setToast('Gemini STT를 위해 설정에서 API 키를 입력해주세요.');
-      setSettingsOpen(true);
-      return;
+  const executeStt = async (unmuteVideoClips: boolean) => {
+    let targetProject = useAppStore.getState().project;
+    if (!targetProject) return;
+    if (sttSource === 'clips' && unmuteVideoClips) {
+      useAppStore.getState().updateProject(
+        (cur) => ({
+          ...cur,
+          timeline: {
+            ...cur.timeline,
+            videoClips: cur.timeline.videoClips.map((c) =>
+              c.hasAudio && c.muted
+                ? { ...c, muted: false, volume: c.volume > 0 ? c.volume : 1 }
+                : c,
+            ),
+          },
+        }),
+        true,
+      );
+      targetProject = useAppStore.getState().project;
+      if (!targetProject) return;
     }
     setSttLoading(true);
     try {
       const res = await window.flowcut.generateSubtitlesStt({
-        project,
+        project: targetProject,
         source: sttSource,
       });
       if (res.segments.length === 0) {
@@ -801,6 +818,22 @@ export const InspectorPanel: React.FC = () => {
     } finally {
       setSttLoading(false);
     }
+  };
+
+  const handleRunStt = async () => {
+    if (!settings?.hasGeminiApiKey && settings?.sttProvider === 'gemini') {
+      setToast('Gemini STT를 위해 설정에서 API 키를 입력해주세요.');
+      setSettingsOpen(true);
+      return;
+    }
+    if (sttSource === 'clips') {
+      const mutedCount = project.timeline.videoClips.filter((c) => c.hasAudio && c.muted).length;
+      if (mutedCount > 0) {
+        setSttMutedPromptCount(mutedCount);
+        return;
+      }
+    }
+    await executeStt(false);
   };
 
   const handleGenerateCustomTts = async () => {
@@ -4208,6 +4241,19 @@ export const InspectorPanel: React.FC = () => {
         )}
       </div>
       )}
+      <SttMutedClipsModal
+        open={sttMutedPromptCount !== null}
+        mutedCount={sttMutedPromptCount ?? 0}
+        onUnmuteAndRun={() => {
+          setSttMutedPromptCount(null);
+          void executeStt(true);
+        }}
+        onRunAsIs={() => {
+          setSttMutedPromptCount(null);
+          void executeStt(false);
+        }}
+        onCancel={() => setSttMutedPromptCount(null)}
+      />
     </div>
   );
 };

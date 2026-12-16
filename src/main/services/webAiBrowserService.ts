@@ -5040,6 +5040,7 @@ emitResult({
     customEgoPath?: string;
     customFfmpegPath?: string;
     customMuseCliPath?: string;
+    museCliTempDir?: string;
     resumeFromUser?: boolean;
     revisionPrompt?: string;
     useCurrentImageAsRef?: boolean;
@@ -5071,6 +5072,7 @@ emitResult({
       customEgoPath,
       customFfmpegPath,
       customMuseCliPath,
+      museCliTempDir,
       onEvent,
     } = options;
 
@@ -5150,6 +5152,7 @@ emitResult({
                   threadId: currentMuseCliThreadId,
                   projectName: project.name,
                   customPath: customMuseCliPath,
+                  tempDir: museCliTempDir,
                   referenceFiles: charRefFiles,
                   onLog: (line) =>
                     onEvent({
@@ -5393,6 +5396,7 @@ emitResult({
                 threadId: currentMuseCliThreadId,
                 projectName: project.name,
                 customPath: customMuseCliPath,
+                tempDir: museCliTempDir,
                 referenceFiles: refPaths,
                 onLog: (line) =>
                   onEvent({
@@ -5643,6 +5647,7 @@ emitResult({
               threadId: currentMuseCliThreadId,
               projectName: project.name,
               customPath: customMuseCliPath,
+              tempDir: museCliTempDir,
               referenceFiles: videoRefPaths,
               onLog: (line) =>
                 onEvent({

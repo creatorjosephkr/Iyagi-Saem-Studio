@@ -7,6 +7,7 @@ import {
 import {
   computeAiDisclosureAnimTransform,
   computeFadeAlpha,
+  findActiveAiDisclosureSpan,
   formatRgbaColor,
   parseRgbaColor,
   resolveAiDisclosure,
@@ -608,7 +609,15 @@ export function renderOverlayFrame(
   }
 
   const ai = resolveAiDisclosure(timeline);
-  if (ai.enabled && timeSec >= ai.startSec && timeSec < ai.startSec + ai.durationSec) {
-    drawAiDisclosureBadge(ctx, width, height, ai, timeSec, Boolean(options.selectedAiDisclosure));
+  const activeAiSpan = findActiveAiDisclosureSpan(ai, timeSec);
+  if (activeAiSpan) {
+    drawAiDisclosureBadge(
+      ctx,
+      width,
+      height,
+      { ...ai, startSec: activeAiSpan.startSec, durationSec: activeAiSpan.durationSec },
+      timeSec,
+      Boolean(options.selectedAiDisclosure),
+    );
   }
 }

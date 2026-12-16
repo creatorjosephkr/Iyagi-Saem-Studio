@@ -505,15 +505,16 @@ export const SourcePanel: React.FC = () => {
     (ids: string[]) => {
       if (ids.length === 0) return;
       const targets = allSources.filter((s) => ids.includes(s.id));
-      const hasAi = targets.some((s) => s.origin === 'ai');
-      const userIds = targets.filter((s) => s.origin !== 'ai').map((s) => s.id);
-      if (hasAi) {
+      const isDeletable = (s: MediaSourceItem) => s.origin !== 'ai' || s.kind === 'voice';
+      const hasBlockedAi = targets.some((s) => !isDeletable(s));
+      const deletableIds = targets.filter(isDeletable).map((s) => s.id);
+      if (hasBlockedAi) {
         setToast(
-          'AI 소스는 삭제할 수 없습니다. 장면 이미지와 영상을 변경하려면 2단계에서 다시 생성하시고, 음성과 음악은 타임라인에서 삭제 후 다시 생성하세요.',
+          'AI 이미지·영상·음악 소스는 삭제할 수 없습니다. 장면 이미지와 영상을 변경하려면 2단계에서 다시 생성하세요.',
         );
       }
-      if (userIds.length > 0) {
-        setDeleteConfirmIds(userIds);
+      if (deletableIds.length > 0) {
+        setDeleteConfirmIds(deletableIds);
       }
     },
     [allSources, setToast],

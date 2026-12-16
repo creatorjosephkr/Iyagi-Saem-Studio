@@ -25,10 +25,12 @@ import {
   deleteVideoTimelineGap,
   detectSpeechIntervalsFromPcm,
   finalizeClipSubtitles,
+  findActiveAiDisclosureSpan,
   findAdjacentClipBoundary,
   fitVideoClipToNarrationDuration,
   formatRgbaColor,
   getActiveAudioVolumeFactor,
+  getAiDisclosureSpans,
   getAudioClipTimelineDuration,
   getSelectedTimelineItemsBounds,
   getTimelineAllTrackBoundaries,
@@ -36,6 +38,7 @@ import {
   mergeSubtitleWithPrevious,
   normalizeMarqueeRect,
   parseRgbaColor,
+  placeVideoClipAtTime,
   rectsIntersect,
   relinkSubtitlesAfterVideoSplit,
   reorderVideoClip,
@@ -2542,5 +2545,51 @@ describe('linked video speech subtitles sync', () => {
     );
     expect(relinked[0].sourceClipId).toBe('v2');
     expect(relinked[1].sourceClipId).toBe('v2-part2');
+  });
+
+  it('places a duplicated video clip at target time across gaps, between clips, or at start', () => {
+    const c1 = makeClip('c1', 3);
+    const c2 = makeClip('c2', 4);
+    const c1Copy = makeClip('c1-copy', 3);
+    const initial = [c1, c1Copy, c2];
+
+    const afterLastWithGap = placeVideoClipAtTime(initial, {}, 'c1-copy', 10.5);
+    expect(afterLastWithGap.map((c) => c.id)).toEqual(['c1', 'c2', 'c1-copy']);
+    expect(afterLastWithGap[2].startSec).toBe(10.5);
+
+    const between = placeVideoClipAtTime(afterLastWithGap, {}, 'c1-copy', 4.0);
+    expect(between.map((c) => c.id)).toEqual(['c1', 'c1-copy', 'c2']);
+    expect(between[1].startSec).toBe(4.0);
+
+    const atStart = placeVideoClipAtTime(between, {}, 'c1-copy', 0);
+    expect(atStart.map((c) => c.id)).toEqual(['c1-copy', 'c1', 'c2']);
+    expect(atStart[0].startSec).toBeUndefined();
+  });
+
+  it('resolves, activates, and computes duration/keys for copied AI disclosure extraSpans', () => {
+    const project = createEmptyProject('ai-copy', 'shorts');
+    project.timeline.aiDisclosure = {
+      ...resolveAiDisclosure(project.timeline),
+      enabled: true,
+      startSec: 0,
+      durationSec: 3,
+      animation: 'none',
+      extraSpans: [
+        { id: 'copy-1', startSec: 12, durationSec: 2.5 },
+        { id: '', startSec: 5, durationSec: 1 },
+      ],
+    };
+
+    const resolved = resolveAiDisclosure(project.timeline);
+    expect(resolved.extraSpans).toEqual([{ id: 'copy-1', startSec: 12, durationSec: 2.5 }]);
+    expect(getAiDisclosureSpans(resolved)).toEqual([
+      { id: 'primary', startSec: 0, durationSec: 3 },
+      { id: 'copy-1', startSec: 12, durationSec: 2.5 },
+    ]);
+    expect(findActiveAiDisclosureSpan(resolved, 1.0)?.id).toBe('primary');
+    expect(findActiveAiDisclosureSpan(resolved, 5.0)).toBeNull();
+    expect(findActiveAiDisclosureSpan(resolved, 13.0)?.id).toBe('copy-1');
+    expect(computeTotalTimelineDuration(project.timeline)).toBe(14.5);
+    expect(computeOverlayFrameKey(project.timeline, 13.0, 390)).toContain('ai:copy-1:static');
   });
 });

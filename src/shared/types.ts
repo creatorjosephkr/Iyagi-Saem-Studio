@@ -311,11 +311,18 @@ export type AiDisclosureAnimation =
   | 'zoom'
   | 'slide-horizontal';
 
+export interface AiDisclosureExtraSpan {
+  id: string;
+  startSec: number;
+  durationSec: number;
+}
+
 export interface AiDisclosureConfig {
   enabled: boolean;
   text: string;
   startSec: number;
   durationSec: number;
+  extraSpans?: AiDisclosureExtraSpan[];
   xPercent: number; // 0 ~ 100 (center anchor)
   yPercent: number; // 0 ~ 100 (center anchor)
   fontSize: number; // base px (default 35)
@@ -518,6 +525,7 @@ export interface AppSettings {
   egoBrowserProfileId?: string;
   customWhisperPath: string;
   customMuseCliPath: string;
+  museCliTempDir: string;
   projectsRootDir: string;
   managedToolsRootDir: string;
   hasYoutubeClientConfig: boolean;
@@ -536,12 +544,28 @@ export interface AppSettings {
 export interface EnvironmentDiagnostics {
   platform: string;
   arch: string;
-  ffmpeg: { found: boolean; path?: string; hwEncoder: string; encoders: string[] };
+  ffmpeg: { found: boolean; path?: string; hwEncoder: string; encoders: string[]; sizeBytes?: number };
   ffprobe: { found: boolean; path?: string };
-  egoBrowser: { found: boolean; path?: string; version?: string };
-  whisperCli: { found: boolean; path?: string; hasModel?: boolean };
-  sa3Cli: { found: boolean; path?: string; installedModels?: Sa3ModelVariant[] };
-  museCli: { found: boolean; path?: string; version?: string; hasCookies?: boolean };
+  egoBrowser: { found: boolean; path?: string; version?: string; sizeBytes?: number };
+  whisperCli: {
+    found: boolean;
+    path?: string;
+    hasModel?: boolean;
+    modelPath?: string;
+    sizeBytes?: number;
+    modelSizeBytes?: number;
+  };
+  sa3Cli: {
+    found: boolean;
+    path?: string;
+    installedModels?: Sa3ModelVariant[];
+    modelsDir?: string;
+    sizeBytes?: number;
+    bgmModelsSizeBytes?: number;
+    sfxModelSizeBytes?: number;
+    totalModelsSizeBytes?: number;
+  };
+  museCli: { found: boolean; path?: string; version?: string; hasCookies?: boolean; sizeBytes?: number };
 }
 
 export interface Sa3InstallProgressEvent {

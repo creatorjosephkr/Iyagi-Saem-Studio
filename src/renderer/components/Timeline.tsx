@@ -35,6 +35,7 @@ import { NARRATION_LANGUAGE_OPTIONS } from '../../shared/presets';
 import { resolveSceneNarrationStyle } from '../../shared/projectUtils';
 import {
   buildSmoothConnectionPatch,
+  buildSubtitlesFromPlan,
   computeClipWindows,
   computeFitToViewZoom,
   computeSpanTrackGaps,
@@ -42,6 +43,7 @@ import {
   computeTotalTimelineDuration,
   computeVideoTimelineGaps,
   formatTimecode,
+  getAiDisclosureSpans,
   getAudioClipTimelineDuration,
   getTargetTrackForSourceKind,
   getTimelineAllTrackBoundaries,
@@ -68,6 +70,7 @@ import { AudioWaveform } from './AudioWaveform';
 import { AudioLevelMeter } from './AudioLevelMeter';
 import { BgmGeneratorModal } from './BgmGeneratorModal';
 import { SfxGeneratorModal } from './SfxGeneratorModal';
+import { SttMutedClipsModal } from './SttMutedClipsModal';
 import { TimelineItemDurationModal } from './TimelineItemDurationModal';
 import { ClipThumbnail } from './ClipThumbnail';
 import { toMediaUrl } from '../utils/mediaUrl';
@@ -95,6 +98,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
     selectedTextId,
     selectedTextIds,
     selectedAiDisclosure,
+    selectedAiDisclosureSpanId,
     selectedGap,
     bridgeFocusRequest,
     pastTimelines,
@@ -127,6 +131,8 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
     deleteSelectedTimelineItems,
     moveSelectedTimelineItems,
     duplicateSelectedClip,
+    duplicateTimelineItemForDrag,
+    moveVideoClipToTime,
     reorderClips,
     reorderSelectedClips,
     updateClip,
@@ -136,11 +142,15 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
     addAudioClip,
     updateAudioClip,
     deleteAudioClip,
+    setSubtitles,
     updateSubtitle,
     deleteSubtitle,
     updateTextOverlay,
     deleteTextOverlay,
     updateAiDisclosure,
+    duplicateAiDisclosureSpan,
+    updateAiDisclosureSpan,
+    deleteAiDisclosureSpan,
     updateProject,
     undoTimeline,
     redoTimeline,
@@ -170,6 +180,8 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
   const didMarqueeDragRef = useRef(false);
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
   const sceneClipPickerRef = useRef<HTMLDivElement | null>(null);
+  const ttsSourcePickerRef = useRef<HTMLDivElement | null>(null);
+  const sttSourcePickerRef = useRef<HTMLDivElement | null>(null);
   const [draggedClipIndex, setDraggedClipIndex] = useState<number | null>(null);
   const [sourceDropHover, setSourceDropHover] = useState<{
     track: SourceTargetTrack;
@@ -178,6 +190,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
   } | null>(null);
   const [smoothConnecting, setSmoothConnecting] = useState(false);
   const [ttsGenerating, setTtsGenerating] = useState(false);
+  const [sttGenerating, setSttGenerating] = useState(false);
   const [bgmModalOpen, setBgmModalOpen] = useState(false);
   const [sfxModalOpen, setSfxModalOpen] = useState(false);
   const [snapEnabled, setSnapEnabled] = useState(true);
@@ -231,6 +244,13 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
   const [sceneClipPickerPos, setSceneClipPickerPos] = useState<{ x: number; y: number } | null>(
     null,
   );
+  const [ttsSourcePickerPos, setTtsSourcePickerPos] = useState<{ x: number; y: number } | null>(
+    null,
+  );
+  const [sttSourcePickerPos, setSttSourcePickerPos] = useState<{ x: number; y: number } | null>(
+    null,
+  );
+  const [sttMutedPromptCount, setSttMutedPromptCount] = useState<number | null>(null);
 
   useEffect(() => {
     return () => {
@@ -280,6 +300,48 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
       el?.removeEventListener('scroll', onScroll);
     };
   }, [sceneClipPickerPos]);
+
+  useEffect(() => {
+    if (!ttsSourcePickerPos) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (ttsSourcePickerRef.current?.contains(e.target as Node)) return;
+      setTtsSourcePickerPos(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setTtsSourcePickerPos(null);
+    };
+    const onScroll = () => setTtsSourcePickerPos(null);
+    const el = tracksRef.current;
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    el?.addEventListener('scroll', onScroll);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+      el?.removeEventListener('scroll', onScroll);
+    };
+  }, [ttsSourcePickerPos]);
+
+  useEffect(() => {
+    if (!sttSourcePickerPos) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (sttSourcePickerRef.current?.contains(e.target as Node)) return;
+      setSttSourcePickerPos(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSttSourcePickerPos(null);
+    };
+    const onScroll = () => setSttSourcePickerPos(null);
+    const el = tracksRef.current;
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    el?.addEventListener('scroll', onScroll);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+      el?.removeEventListener('scroll', onScroll);
+    };
+  }, [sttSourcePickerPos]);
 
   const openItemContextMenu = (
     e: React.MouseEvent,
@@ -477,6 +539,268 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
       setTtsGenerating(false);
     }
   }, [settings, setSettingsOpen, setToast, syncGeneratedClipsToTimeline, ttsGenerating, updateProject]);
+
+  const handleGenerateTtsFromTrack = useCallback(
+    async (source: 'subtitles' | 'text' | 'video-audio' | 'plan-all') => {
+      const p = useAppStore.getState().project;
+      if (!p || ttsGenerating) return;
+      setTtsSourcePickerPos(null);
+
+      if (!settings?.hasGeminiApiKey) {
+        setToast('Gemini TTS 사용을 위해 설정에서 API 키를 입력해주세요.');
+        setSettingsOpen(true, 'gemini');
+        return;
+      }
+
+      const defaultVoice = settings.ttsVoice || 'Kore';
+      const narrationLangMeta =
+        NARRATION_LANGUAGE_OPTIONS.find((opt) => opt.id === (p.plan.narrationLanguage ?? 'ko')) ??
+        NARRATION_LANGUAGE_OPTIONS[0];
+
+      if (source === 'plan-all') {
+        const allNarratedScenes = p.plan.scenes.filter((sc) => sc.narration.trim().length > 0);
+        const missingScenes = allNarratedScenes.filter((sc) => !sc.ttsAudioPath);
+        if (missingScenes.length === 0) {
+          if (allNarratedScenes.some((sc) => Boolean(sc.ttsAudioPath))) {
+            syncGeneratedClipsToTimeline();
+            setToast('기획 단계에서 생성된 TTS를 타임라인에 반영했습니다.');
+          } else {
+            setToast('기획 대본에 TTS로 생성할 텍스트가 없습니다.');
+          }
+          return;
+        }
+        setTtsGenerating(true);
+        let generatedCount = 0;
+        try {
+          for (const sc of missingScenes) {
+            const voice = sc.ttsVoice?.trim() || defaultVoice;
+            const res = await window.flowcut.generateTts({
+              projectId: p.id,
+              text: sc.narration.trim(),
+              voice,
+              style: narrationLangMeta.ttsStyleHint,
+              filename: `scene_${sc.index}_${Date.now()}.wav`,
+            });
+            updateProject((cur) => ({
+              ...cur,
+              plan: {
+                ...cur.plan,
+                scenes: cur.plan.scenes.map((item) =>
+                  item.id === sc.id
+                    ? {
+                        ...item,
+                        ttsAudioPath: res.audioPath,
+                        ttsDurationSec: res.durationSec,
+                        durationSec:
+                          !item.clipPath && res.durationSec > 0
+                            ? Math.max(2, Number(res.durationSec.toFixed(1)))
+                            : item.durationSec,
+                      }
+                    : item,
+                ),
+              },
+            }));
+            syncGeneratedClipsToTimeline();
+            generatedCount++;
+          }
+          setToast(`기획 대본 전체에서 TTS ${generatedCount}개를 생성해 A2 트랙에 배치했습니다.`);
+        } catch (err) {
+          setToast(`TTS 생성 실패: ${err instanceof Error ? err.message : String(err)}`);
+        } finally {
+          setTtsGenerating(false);
+        }
+        return;
+      }
+
+      let entries: Array<{ label: string; text: string; startSec: number }> = [];
+      let trackLabel = source === 'subtitles' ? 'T1 자막 트랙' : 'T2 자유 텍스트 트랙';
+
+      setTtsGenerating(true);
+      let generatedCount = 0;
+      try {
+        if (source === 'video-audio') {
+          trackLabel = 'V1 영상 오디오';
+          setToast('V1 영상 오디오에서 음성을 인식하는 중...');
+          const sttRes = await window.flowcut.generateSubtitlesStt({ project: p, source: 'clips' });
+          entries = [...sttRes.segments]
+            .filter((s) => s.text.trim().length > 0)
+            .sort((a, b) => a.startSec - b.startSec)
+            .map((s) => ({
+              label: s.text.trim().slice(0, 24),
+              text: s.text.trim(),
+              startSec: s.startSec,
+            }));
+          if (entries.length === 0) {
+            setToast('V1 영상 오디오에서 인식된 음성이 없습니다.');
+            return;
+          }
+        } else {
+          entries =
+            source === 'subtitles'
+              ? [...p.timeline.subtitles]
+                  .filter((s) => s.text.trim().length > 0)
+                  .sort((a, b) => a.startSec - b.startSec)
+                  .map((s) => ({
+                    label: s.text.trim().slice(0, 24),
+                    text: s.text.trim(),
+                    startSec: s.startSec,
+                  }))
+              : [...p.timeline.textOverlays]
+                  .filter((t) => t.text.trim().length > 0)
+                  .sort((a, b) => a.startSec - b.startSec)
+                  .map((t) => ({
+                    label: t.text.trim().slice(0, 24),
+                    text: t.text.trim(),
+                    startSec: t.startSec,
+                  }));
+
+          if (entries.length === 0) {
+            setToast('선택한 트랙에 TTS로 변환할 텍스트가 없습니다.');
+            return;
+          }
+        }
+
+        for (let i = 0; i < entries.length; i++) {
+          const entry = entries[i];
+          const res = await window.flowcut.generateTts({
+            projectId: p.id,
+            text: entry.text,
+            voice: defaultVoice,
+            style: narrationLangMeta.ttsStyleHint,
+            filename: `tts_${source}_${i + 1}_${Date.now()}.wav`,
+          });
+          addAudioClip({
+            id: uuidv4(),
+            track: 'tts',
+            name: `TTS · ${entry.label}`,
+            filePath: res.audioPath,
+            startSec: entry.startSec,
+            sourceDurationSec: res.durationSec,
+            trimStartSec: 0,
+            trimEndSec: res.durationSec,
+            volume: 1,
+            fadeInSec: 0,
+            fadeOutSec: 0,
+            loop: false,
+          });
+          generatedCount++;
+        }
+        setToast(`${trackLabel}에서 TTS ${generatedCount}개를 생성해 A2 트랙에 배치했습니다.`);
+      } catch (err) {
+        setToast(`TTS 생성 실패: ${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        setTtsGenerating(false);
+      }
+    },
+    [
+      addAudioClip,
+      settings,
+      setSettingsOpen,
+      setToast,
+      syncGeneratedClipsToTimeline,
+      ttsGenerating,
+      updateProject,
+    ],
+  );
+
+  const runSttForSource = useCallback(
+    async (source: 'clips' | 'tts' | 'plan', options?: { unmuteVideoClips?: boolean }) => {
+      let p = useAppStore.getState().project;
+      if (!p || sttGenerating) return;
+      setSttSourcePickerPos(null);
+
+      if (source === 'plan') {
+        const segs = buildSubtitlesFromPlan(
+          p.plan,
+          p.timeline.videoClips,
+          p.timeline.transitions,
+          p.format,
+          p.timeline.defaultSubtitlePreset,
+          uuidv4,
+        );
+        if (segs.length === 0) {
+          setToast('기획안 장면에 내레이션 대본이 없습니다.');
+          return;
+        }
+        setSubtitles(segs);
+        setToast(`기획 대본으로 자막 ${segs.length}개를 생성했습니다.`);
+        return;
+      }
+
+      if (!settings?.hasGeminiApiKey && settings?.sttProvider === 'gemini') {
+        setToast('Gemini STT를 위해 설정에서 API 키를 입력해주세요.');
+        setSettingsOpen(true, 'gemini');
+        return;
+      }
+
+      if (source === 'clips' && options?.unmuteVideoClips) {
+        updateProject(
+          (cur) => ({
+            ...cur,
+            timeline: {
+              ...cur.timeline,
+              videoClips: cur.timeline.videoClips.map((c) =>
+                c.hasAudio && c.muted
+                  ? { ...c, muted: false, volume: c.volume > 0 ? c.volume : 1 }
+                  : c,
+              ),
+            },
+          }),
+          true,
+        );
+        p = useAppStore.getState().project;
+        if (!p) return;
+      }
+
+      setSttGenerating(true);
+      setToast(
+        source === 'clips'
+          ? 'V1 영상 오디오에서 음성을 인식하는 중...'
+          : 'A2 TTS 오디오에서 음성을 인식하는 중...',
+      );
+      try {
+        const res = await window.flowcut.generateSubtitlesStt({
+          project: p,
+          source,
+        });
+        if (res.segments.length === 0) {
+          setToast('음성이 인식되지 않았습니다. 오디오 소스를 확인하세요.');
+        } else {
+          setSubtitles(res.segments);
+          setToast(`음성 인식으로 자막 ${res.segments.length}개를 생성했습니다.`);
+        }
+      } catch (err) {
+        setToast(`자동 자막 생성 실패: ${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        setSttGenerating(false);
+      }
+    },
+    [setSettingsOpen, setSubtitles, setToast, settings, sttGenerating, updateProject],
+  );
+
+  const handleGenerateSttFromSource = useCallback(
+    async (source: 'clips' | 'tts' | 'plan') => {
+      const p = useAppStore.getState().project;
+      if (!p || sttGenerating) return;
+      setSttSourcePickerPos(null);
+
+      if (source === 'clips') {
+        if (!settings?.hasGeminiApiKey && settings?.sttProvider === 'gemini') {
+          setToast('Gemini STT를 위해 설정에서 API 키를 입력해주세요.');
+          setSettingsOpen(true, 'gemini');
+          return;
+        }
+        const mutedCount = p.timeline.videoClips.filter((c) => c.hasAudio && c.muted).length;
+        if (mutedCount > 0) {
+          setSttMutedPromptCount(mutedCount);
+          return;
+        }
+      }
+
+      await runSttForSource(source);
+    },
+    [runSttForSource, setSettingsOpen, setToast, settings, sttGenerating],
+  );
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1672,11 +1996,14 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
       excludeTarget: SnapExcludeTarget;
       onSelect: () => void;
       onUpdate: (nextStart: number, nextEnd: number, recordUndo: boolean) => void;
+      onAltDragDuplicate?: () => ((nextStart: number, nextEnd: number, recordUndo: boolean) => void) | null;
       onClickWithoutDrag?: () => void;
     },
   ) => {
     if (e.button !== 0) return;
+    const isAltCopy = opts.mode === 'move' && e.altKey && Boolean(opts.onAltDragDuplicate);
     if (
+      !isAltCopy &&
       opts.mode === 'move' &&
       opts.excludeTarget.kind !== 'video' &&
       opts.excludeTarget.kind !== 'pip' &&
@@ -1697,18 +2024,28 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
       return;
     }
     e.stopPropagation();
-    opts.onSelect();
+    if (!isAltCopy) {
+      opts.onSelect();
+    }
     const startX = e.clientX;
     let moved = false;
     let recordedUndo = false;
+    let activeUpdater = opts.onUpdate;
     const origDur = Math.max(opts.minDurationSec, opts.origEnd - opts.origStart);
     const playhead = useAppStore.getState().currentTimeSec;
     const threshold = getSnapThresholdSec();
-    const targets = getAllTrackSnapTargets(opts.excludeTarget);
+    const targets = getAllTrackSnapTargets(isAltCopy ? undefined : opts.excludeTarget);
 
     const onMove = (mv: MouseEvent) => {
       const pxDelta = mv.clientX - startX;
       if (!moved && Math.abs(pxDelta) < 3) return;
+      if (!moved && isAltCopy && opts.onAltDragDuplicate) {
+        const dupUpdater = opts.onAltDragDuplicate();
+        if (!dupUpdater) return;
+        activeUpdater = dupUpdater;
+        recordedUndo = true;
+        document.body.style.cursor = 'copy';
+      }
       moved = true;
       const dxSec = pxDelta / timelineZoom;
       const shouldRecord = !recordedUndo;
@@ -1717,28 +2054,36 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
       if (opts.mode === 'move') {
         const snap = snapTimelineSpanMove(opts.origStart + dxSec, origDur, playhead, targets, threshold);
         setActiveSnapSec(snap.snappedToSec);
-        opts.onUpdate(snap.startSec, Number((snap.startSec + origDur).toFixed(2)), shouldRecord);
+        activeUpdater(snap.startSec, Number((snap.startSec + origDur).toFixed(2)), shouldRecord);
       } else if (opts.mode === 'left') {
         const rawStart = Math.max(0, Math.min(opts.origEnd - opts.minDurationSec, opts.origStart + dxSec));
         const snap = snapTimelinePoint(rawStart, playhead, targets, threshold);
         const clampedStart = Math.max(0, Math.min(opts.origEnd - opts.minDurationSec, snap.valueSec));
         setActiveSnapSec(snap.snappedToSec);
-        opts.onUpdate(Number(clampedStart.toFixed(2)), opts.origEnd, shouldRecord);
+        activeUpdater(Number(clampedStart.toFixed(2)), opts.origEnd, shouldRecord);
       } else {
         const rawEnd = Math.max(opts.origStart + opts.minDurationSec, opts.origEnd + dxSec);
         const snap = snapTimelinePoint(rawEnd, playhead, targets, threshold);
         const clampedEnd = Math.max(opts.origStart + opts.minDurationSec, snap.valueSec);
         setActiveSnapSec(snap.snappedToSec);
-        opts.onUpdate(opts.origStart, Number(clampedEnd.toFixed(2)), shouldRecord);
+        activeUpdater(opts.origStart, Number(clampedEnd.toFixed(2)), shouldRecord);
       }
     };
 
     const onUp = () => {
+      if (isAltCopy) {
+        document.body.style.cursor = '';
+      }
       setActiveSnapSec(null);
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
-      if (!moved && opts.onClickWithoutDrag) {
-        opts.onClickWithoutDrag();
+      if (!moved) {
+        if (isAltCopy) {
+          opts.onSelect();
+        }
+        if (opts.onClickWithoutDrag) {
+          opts.onClickWithoutDrag();
+        }
       }
     };
     window.addEventListener('mousemove', onMove);
@@ -1753,22 +2098,33 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
     initialRecordedUndo = false,
   ) => {
     if (e.button !== 0) return;
-    if (isMovableMultiSelected('audio', clipId)) {
+    const isAltCopy = e.altKey && !initialRecordedUndo;
+    if (!isAltCopy && isMovableMultiSelected('audio', clipId)) {
       startMultiItemMoveDrag(e, origStart, visDur, () => selectAudio(clipId));
       return;
     }
     e.stopPropagation();
-    selectAudio(clipId);
+    if (!isAltCopy) {
+      selectAudio(clipId);
+    }
     const startX = e.clientX;
     let moved = false;
     let recordedUndo = initialRecordedUndo;
+    let activeClipId = clipId;
     const playhead = useAppStore.getState().currentTimeSec;
     const threshold = getSnapThresholdSec();
-    const targets = getAllTrackSnapTargets({ kind: 'audio', id: clipId });
+    const targets = getAllTrackSnapTargets(isAltCopy ? undefined : { kind: 'audio', id: clipId });
 
     const onMove = (mv: MouseEvent) => {
       const pxDelta = mv.clientX - startX;
       if (!moved && Math.abs(pxDelta) < 3) return;
+      if (!moved && isAltCopy) {
+        const dupId = duplicateTimelineItemForDrag('audio', clipId);
+        if (!dupId) return;
+        activeClipId = dupId;
+        recordedUndo = true;
+        document.body.style.cursor = 'copy';
+      }
       moved = true;
       const dxSec = pxDelta / timelineZoom;
       const shouldRecord = !recordedUndo;
@@ -1776,13 +2132,64 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
 
       const snap = snapTimelineSpanMove(origStart + dxSec, visDur, playhead, targets, threshold);
       setActiveSnapSec(snap.snappedToSec);
-      updateAudioClip(clipId, { startSec: snap.startSec }, shouldRecord);
+      updateAudioClip(activeClipId, { startSec: snap.startSec }, shouldRecord);
     };
 
     const onUp = () => {
+      if (isAltCopy) {
+        document.body.style.cursor = '';
+      }
       setActiveSnapSec(null);
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      if (!moved && isAltCopy) {
+        selectAudio(clipId);
+      }
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const startVideoAltCopyDrag = (
+    e: React.MouseEvent,
+    clipId: string,
+    origStart: number,
+    origDur: number,
+    onClickWithoutDrag: () => void,
+  ) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    const startX = e.clientX;
+    let moved = false;
+    let dupClipId: string | null = null;
+    const playhead = useAppStore.getState().currentTimeSec;
+    const threshold = getSnapThresholdSec();
+    const targets = getAllTrackSnapTargets();
+
+    const onMove = (mv: MouseEvent) => {
+      const pxDelta = mv.clientX - startX;
+      if (!moved && Math.abs(pxDelta) < 3) return;
+      if (!moved) {
+        dupClipId = duplicateTimelineItemForDrag('video', clipId);
+        if (!dupClipId) return;
+        document.body.style.cursor = 'copy';
+      }
+      moved = true;
+      if (!dupClipId) return;
+      const dxSec = pxDelta / timelineZoom;
+      const snap = snapTimelineSpanMove(origStart + dxSec, origDur, playhead, targets, threshold);
+      setActiveSnapSec(snap.snappedToSec);
+      moveVideoClipToTime(dupClipId, snap.startSec, false);
+    };
+
+    const onUp = () => {
+      document.body.style.cursor = '';
+      setActiveSnapSec(null);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      if (!moved) {
+        onClickWithoutDrag();
+      }
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
@@ -1903,6 +2310,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
   const startAiDisclosureDrag = (
     e: React.MouseEvent,
     mode: 'move' | 'left' | 'right',
+    spanId: string,
     origStart: number,
     origDur: number,
   ) => {
@@ -1912,10 +2320,11 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
       origStart,
       origEnd,
       minDurationSec: 0.5,
-      excludeTarget: { kind: 'ai-disclosure' },
-      onSelect: () => selectAiDisclosure(true),
+      excludeTarget: { kind: 'ai-disclosure', id: spanId },
+      onSelect: () => selectAiDisclosure(true, spanId),
       onUpdate: (nextStart, nextEnd, recordUndo) => {
-        updateAiDisclosure(
+        updateAiDisclosureSpan(
+          spanId,
           {
             startSec: nextStart,
             durationSec: Number(Math.max(0.5, nextEnd - nextStart).toFixed(2)),
@@ -1923,6 +2332,22 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
           recordUndo,
         );
       },
+      onAltDragDuplicate:
+        mode === 'move'
+          ? () => {
+              const dupId = duplicateAiDisclosureSpan(spanId);
+              if (!dupId) return null;
+              return (nextStart, nextEnd, recordUndo) =>
+                updateAiDisclosureSpan(
+                  dupId,
+                  {
+                    startSec: nextStart,
+                    durationSec: Number(Math.max(0.5, nextEnd - nextStart).toFixed(2)),
+                  },
+                  recordUndo,
+                );
+            }
+          : undefined,
     });
   };
 
@@ -2288,8 +2713,8 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
               <button
                 type="button"
                 onClick={clearSelection}
-                title="클릭하여 선택 해제"
                 className="px-0.5 py-0 text-[11.5px] font-semibold text-sky-300 hover:text-sky-200 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+                {...getToolTipHandlers('선택 해제', '다중 선택된 모든 타임라인 항목의 선택을 해제합니다.', 'Esc')}
               >
                 {totalSelectedCount}개 선택됨
               </button>
@@ -2297,34 +2722,48 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
           )}
 
           <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
-          <button
-            onClick={() => void handleSmoothConnectSelected()}
-            disabled={selectedClipIds.length !== 2 || smoothConnecting}
-            className={`flex items-center gap-1 px-0.5 py-0 text-[11.5px] font-medium cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
-              selectedClipIds.length === 2
-                ? 'text-indigo-300 hover:text-indigo-200 font-semibold'
-                : 'text-zinc-400 opacity-50'
-            }`}
-            title="Shift 또는 Cmd/Ctrl+클릭으로 클립 2개를 선택한 뒤 누르면 정지/중복 프레임을 정리하고 부드럽게 연결합니다"
+          <span
+            className="inline-flex shrink-0"
+            {...getToolTipHandlers(
+              '자연스럽게 연결하기',
+              'Shift 또는 Cmd/Ctrl+클릭으로 클립 2개를 선택한 뒤 누르면 정지·중복 프레임을 정리하고 부드럽게 연결합니다.',
+            )}
           >
-            <Wand2 className={`w-3.5 h-3.5 ${smoothConnecting ? 'animate-spin' : ''}`} />
-            {smoothConnecting
-              ? '연결 정리 중...'
-              : selectedClipIds.length === 2
-                ? '자연스럽게 연결하기 (2개)'
-                : '자연스럽게 연결하기'}
-          </button>
+            <button
+              onClick={() => void handleSmoothConnectSelected()}
+              disabled={selectedClipIds.length !== 2 || smoothConnecting}
+              className={`flex items-center gap-1 px-0.5 py-0 text-[11.5px] font-medium cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                selectedClipIds.length === 2
+                  ? 'text-indigo-300 hover:text-indigo-200 font-semibold'
+                  : 'text-zinc-400 opacity-50'
+              }`}
+            >
+              <Wand2 className={`w-3.5 h-3.5 ${smoothConnecting ? 'animate-spin' : ''}`} />
+              {smoothConnecting
+                ? '연결 정리 중...'
+                : selectedClipIds.length === 2
+                  ? '자연스럽게 연결하기 (2개)'
+                  : '자연스럽게 연결하기'}
+            </button>
+          </span>
 
           <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
-          <button
-            onClick={matchVideoClipsToTtsDurations}
-            disabled={!canMatchNarrationDuration}
-            className="flex items-center gap-1 px-0.5 py-0 disabled:opacity-40 text-[11.5px] text-zinc-200 hover:text-violet-200 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
-            title="각 장면 영상 클립의 길이·배속을 해당 장면 내레이션(TTS) 길이에 자동으로 맞춥니다"
+          <span
+            className="inline-flex shrink-0"
+            {...getToolTipHandlers(
+              '내레이션 길이 맞춤',
+              '각 장면 영상 클립의 길이와 배속을 해당 장면 내레이션(TTS) 길이에 자동으로 맞춥니다.',
+            )}
           >
-            <Timer className="w-3.5 h-3.5 text-violet-300" />
-            내레이션 길이 맞춤
-          </button>
+            <button
+              onClick={matchVideoClipsToTtsDurations}
+              disabled={!canMatchNarrationDuration}
+              className="flex items-center gap-1 px-0.5 py-0 disabled:opacity-40 text-[11.5px] text-zinc-200 hover:text-violet-200 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+            >
+              <Timer className="w-3.5 h-3.5 text-violet-300" />
+              내레이션 길이 맞춤
+            </button>
+          </span>
           <span aria-hidden="true" className="h-3 w-px bg-zinc-700/80 shrink-0" />
           <button
             type="button"
@@ -2334,7 +2773,12 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                 ? 'text-violet-300 hover:text-violet-200 font-semibold'
                 : 'text-zinc-400 hover:text-zinc-200'
             }`}
-            title="생성된 TTS 길이에 맞춰 영상 클립 길이를 자동으로 조절합니다 (기본: 꺼짐)"
+            {...getToolTipHandlers(
+              '자동 맞춤',
+              autoFitVideoToTts
+                ? '켜짐: 생성된 TTS 길이에 맞춰 영상 클립 길이를 자동으로 조절합니다.'
+                : '꺼짐: 생성된 TTS 길이에 맞춰 영상 클립 길이를 자동으로 조절하도록 켤 수 있습니다.',
+            )}
           >
             자동 맞춤 {autoFitVideoToTts ? 'ON' : 'OFF'}
           </button>
@@ -2344,6 +2788,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
           <button
             onClick={() => void handleImportClip()}
             className="flex items-center gap-1 px-0.5 py-0 text-[11.5px] text-zinc-200 hover:text-zinc-100 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+            {...getToolTipHandlers('클립 추가', '컴퓨터에서 영상 또는 이미지 파일을 가져와 V1 타임라인에 추가합니다.')}
           >
             <Plus className="w-3.5 h-3.5 text-sky-400" />
             클립 추가
@@ -2352,6 +2797,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
           <button
             onClick={() => void handleImportBgm()}
             className="flex items-center gap-1 px-0.5 py-0 text-[11.5px] text-zinc-200 hover:text-zinc-100 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+            {...getToolTipHandlers('BGM 추가', '컴퓨터에서 배경음악 오디오 파일을 가져와 A3 트랙에 추가합니다.')}
           >
             <Music className="w-3.5 h-3.5 text-emerald-400" />
             BGM 추가
@@ -2360,6 +2806,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
           <button
             onClick={() => void handleImportSfx()}
             className="flex items-center gap-1 px-0.5 py-0 text-[11.5px] text-zinc-200 hover:text-zinc-100 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+            {...getToolTipHandlers('효과음 추가', '컴퓨터에서 효과음 오디오 파일을 가져와 A4 트랙에 추가합니다.')}
           >
             <Volume2 className="w-3.5 h-3.5 text-amber-400" />
             효과음 추가
@@ -2368,7 +2815,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
           <button
             onClick={() => setSfxModalOpen(true)}
             className="flex items-center gap-1 px-0.5 py-0 text-[11.5px] font-medium text-amber-300 hover:text-amber-200 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
-            title="로컬 AI(SA3 Small SFX)로 효과음을 생성해 A4 트랙에 추가합니다"
+            {...getToolTipHandlers('AI 효과음 생성', '로컬 AI(SA3 Small SFX)로 원하는 효과음을 생성해 A4 트랙에 추가합니다.')}
           >
             <Sparkles className="w-3.5 h-3.5 text-amber-300" />
             AI 효과음
@@ -2377,7 +2824,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
           <button
             onClick={() => setBgmModalOpen(true)}
             className="flex items-center gap-1 px-0.5 py-0 text-[11.5px] font-medium text-emerald-300 hover:text-emerald-200 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
-            title="SA3 또는 Gemini Lyria 3.5로 영상에 맞는 배경음악을 AI로 생성합니다"
+            {...getToolTipHandlers('AI BGM 생성', 'SA3 또는 Gemini Lyria 3.5로 영상 분위기에 맞는 배경음악을 AI로 생성합니다.')}
           >
             <Sparkles className="w-3.5 h-3.5 text-emerald-300" />
             AI BGM 생성
@@ -2391,7 +2838,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                 ? 'text-sky-300 hover:text-sky-200 font-semibold'
                 : 'text-zinc-400 hover:text-zinc-200'
             }`}
-            title="재생헤드 드래그 시 오디오 미리듣기 켜기/끄기"
+            {...getToolTipHandlers('오디오 스크럽', '재생헤드를 드래그할 때 해당 위치의 오디오를 미리 들을지 켜거나 끕니다.')}
           >
             {audioScrubEnabled ? (
               <Volume2 className="w-3.5 h-3.5" />
@@ -2605,54 +3052,66 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                   playRange(aiDisclosure.startSec, aiDisclosure.startSec + aiDisclosure.durationSec);
                 }}
                 className="p-1 rounded bg-emerald-600/25 hover:bg-emerald-500/40 border border-emerald-500/40 text-emerald-200 cursor-pointer shrink-0"
-                title="AI 표시제 구간 애니메이션만 미리보기 재생"
+                {...getToolTipHandlers('AI 표시 문구 미리보기', 'AI 표시 문구 구간 애니메이션만 바로 재생해 확인합니다.')}
               >
                 <Play className="w-3 h-3" />
               </button>
             </div>
             <div className="relative flex-1 bg-zinc-950/35">
               {aiDisclosure.enabled ? (
-                <div
-                  data-timeline-item-kind="ai-disclosure"
-                  data-timeline-item-id="ai-disclosure"
-                  onMouseDown={(e) =>
-                    startAiDisclosureDrag(e, 'move', aiDisclosure.startSec, aiDisclosure.durationSec)
-                  }
-                  onContextMenu={(e) =>
-                    openItemContextMenu(e, 'ai-disclosure', 'ai-disclosure', aiDisclosure.text || 'AI 활용 제작')
-                  }
-                  style={{
-                    left: `${aiDisclosure.startSec * timelineZoom}px`,
-                    width: `${Math.max(28, aiDisclosure.durationSec * timelineZoom)}px`,
-                  }}
-                  title="드래그하여 시작 위치 이동 / 좌우 끝을 드래그하여 길이 조절"
-                  className={`absolute top-1 bottom-1 rounded px-2.5 text-[11px] font-medium flex items-center justify-between cursor-grab active:cursor-grabbing border group ${
-                    selectedAiDisclosure
-                      ? 'bg-emerald-600/50 border-emerald-300 ring-1 ring-emerald-400/60 text-white'
-                      : 'bg-emerald-600/25 border-emerald-500/45 text-emerald-100 hover:border-emerald-300'
-                  }`}
-                >
-                  <div
-                    onMouseDown={(e) =>
-                      startAiDisclosureDrag(e, 'left', aiDisclosure.startSec, aiDisclosure.durationSec)
-                    }
-                    className="z-10 absolute left-0 top-0 bottom-0 w-2 bg-emerald-300/0 hover:bg-emerald-300/80 cursor-ew-resize rounded-l"
-                    title="드래그하여 시작 시간 조절"
-                  />
-                  <span className="truncate pointer-events-none">
-                    {aiDisclosure.text || 'AI 활용 제작'}
-                  </span>
-                  <span className="text-[10px] text-emerald-200 opacity-80 ml-1.5 shrink-0 pointer-events-none">
-                    {aiDisclosure.durationSec.toFixed(1)}s
-                  </span>
-                  <div
-                    onMouseDown={(e) =>
-                      startAiDisclosureDrag(e, 'right', aiDisclosure.startSec, aiDisclosure.durationSec)
-                    }
-                    className="z-10 absolute right-0 top-0 bottom-0 w-2 bg-emerald-300/0 hover:bg-emerald-300/80 cursor-ew-resize rounded-r"
-                    title="드래그하여 표시 길이 조절"
-                  />
-                </div>
+                getAiDisclosureSpans(aiDisclosure).map((span) => {
+                  const isSpanSelected =
+                    selectedAiDisclosure && (selectedAiDisclosureSpanId ?? 'primary') === span.id;
+                  return (
+                    <div
+                      key={span.id}
+                      data-timeline-item-kind="ai-disclosure"
+                      data-timeline-item-id={span.id}
+                      onMouseDown={(e) =>
+                        startAiDisclosureDrag(e, 'move', span.id, span.startSec, span.durationSec)
+                      }
+                      onContextMenu={(e) =>
+                        openItemContextMenu(
+                          e,
+                          'ai-disclosure',
+                          span.id,
+                          aiDisclosure.text || 'AI 활용 제작',
+                        )
+                      }
+                      style={{
+                        left: `${span.startSec * timelineZoom}px`,
+                        width: `${Math.max(28, span.durationSec * timelineZoom)}px`,
+                      }}
+                      title="드래그하여 시작 위치 이동 / Option(Alt)+드래그: 복사 / 좌우 끝을 드래그하여 길이 조절"
+                      className={`absolute top-1 bottom-1 rounded px-2.5 text-[11px] font-medium flex items-center justify-between cursor-grab active:cursor-grabbing border group ${
+                        isSpanSelected
+                          ? 'bg-emerald-600/50 border-emerald-300 ring-1 ring-emerald-400/60 text-white'
+                          : 'bg-emerald-600/25 border-emerald-500/45 text-emerald-100 hover:border-emerald-300'
+                      }`}
+                    >
+                      <div
+                        onMouseDown={(e) =>
+                          startAiDisclosureDrag(e, 'left', span.id, span.startSec, span.durationSec)
+                        }
+                        className="z-10 absolute left-0 top-0 bottom-0 w-2 bg-emerald-300/0 hover:bg-emerald-300/80 cursor-ew-resize rounded-l"
+                        title="드래그하여 시작 시간 조절"
+                      />
+                      <span className="truncate pointer-events-none">
+                        {aiDisclosure.text || 'AI 활용 제작'}
+                      </span>
+                      <span className="text-[10px] text-emerald-200 opacity-80 ml-1.5 shrink-0 pointer-events-none">
+                        {span.durationSec.toFixed(1)}s
+                      </span>
+                      <div
+                        onMouseDown={(e) =>
+                          startAiDisclosureDrag(e, 'right', span.id, span.startSec, span.durationSec)
+                        }
+                        className="z-10 absolute right-0 top-0 bottom-0 w-2 bg-emerald-300/0 hover:bg-emerald-300/80 cursor-ew-resize rounded-r"
+                        title="드래그하여 표시 길이 조절"
+                      />
+                    </div>
+                  );
+                })
               ) : (
                 <button
                   onMouseDown={(e) => e.stopPropagation()}
@@ -2712,6 +3171,12 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                       onSelect: () => selectText(txt.id),
                       onUpdate: (nextStart, nextEnd, recordUndo) =>
                         updateTextOverlay(txt.id, { startSec: nextStart, endSec: nextEnd }, recordUndo),
+                      onAltDragDuplicate: () => {
+                        const dupId = duplicateTimelineItemForDrag('text', txt.id);
+                        if (!dupId) return null;
+                        return (nextStart, nextEnd, recordUndo) =>
+                          updateTextOverlay(dupId, { startSec: nextStart, endSec: nextEnd }, recordUndo);
+                      },
                     })
                   }
                   onContextMenu={(e) => openItemContextMenu(e, 'text', txt.id, txt.text || '자유 텍스트')}
@@ -2799,9 +3264,37 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
           <div className="h-7 flex border-b border-zinc-800/70">
             <div
               onMouseDown={(e) => e.stopPropagation()}
-              className="w-[204px] shrink-0 border-r border-zinc-800 px-2.5 flex items-center text-[11.5px] font-medium text-amber-300 bg-zinc-900 sticky left-0 z-40"
+              className="w-[204px] shrink-0 border-r border-zinc-800 px-2 flex items-center justify-between gap-1 text-[11.5px] font-medium text-amber-300 bg-zinc-900 sticky left-0 z-40"
             >
-              T1 자동 자막
+              <span className="truncate">T1 자동 자막</span>
+              <button
+                type="button"
+                disabled={sttGenerating}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (sttSourcePickerPos) {
+                    setSttSourcePickerPos(null);
+                    return;
+                  }
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const menuW = 290;
+                  const menuH = 210;
+                  const x = Math.max(8, Math.min(rect.left, window.innerWidth - menuW - 8));
+                  const y =
+                    rect.bottom + 6 + menuH > window.innerHeight - 8
+                      ? Math.max(8, rect.top - menuH - 6)
+                      : rect.bottom + 6;
+                  setSttSourcePickerPos({ x, y });
+                }}
+                className="px-1.5 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/30 disabled:opacity-40 border border-amber-500/30 text-[11px] text-amber-200 flex items-center gap-1 cursor-pointer shrink-0"
+                {...getToolTipHandlers(
+                  'STT 자동 자막 생성',
+                  'V1 영상 오디오, A2 TTS 오디오 또는 기획 대본을 선택해 T1 자막을 생성합니다.',
+                )}
+              >
+                {sttGenerating ? <Loader2 className="w-3 h-3 animate-spin" /> : null}
+                STT
+              </button>
             </div>
             <div className="relative flex-1 bg-zinc-950/30">
               {renderTrackGaps(subtitleGaps, 'top-1 bottom-1')}
@@ -2838,6 +3331,12 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                       onSelect: () => selectSubtitle(sub.id),
                       onUpdate: (nextStart, nextEnd, recordUndo) =>
                         updateSubtitle(sub.id, { startSec: nextStart, endSec: nextEnd }, recordUndo),
+                      onAltDragDuplicate: () => {
+                        const dupId = duplicateTimelineItemForDrag('subtitle', sub.id);
+                        if (!dupId) return null;
+                        return (nextStart, nextEnd, recordUndo) =>
+                          updateSubtitle(dupId, { startSec: nextStart, endSec: nextEnd }, recordUndo);
+                      },
                     });
                   }}
                   onDoubleClick={(e) => {
@@ -2940,7 +3439,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                 type="button"
                 onClick={() => void handleImportPipClip()}
                 className="px-1.5 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 border border-cyan-500/30 text-[11px] text-cyan-200 cursor-pointer shrink-0 transition"
-                title="V2 PIP 트랙에 이미지 또는 영상 추가 (소스 패널에서 드래그도 가능)"
+                {...getToolTipHandlers('V2 PIP 추가', 'V2 PIP 트랙에 오버레이할 이미지나 영상 파일을 추가합니다.')}
               >
                 + 추가
               </button>
@@ -2973,6 +3472,12 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                         onSelect: () => selectPip(pip.id),
                         onUpdate: (nextStart, _nextEnd, recordUndo) =>
                           updatePipClip(pip.id, { startSec: nextStart }, recordUndo),
+                        onAltDragDuplicate: () => {
+                          const dupId = duplicateTimelineItemForDrag('pip', pip.id);
+                          if (!dupId) return null;
+                          return (nextStart, _nextEnd, recordUndo) =>
+                            updatePipClip(dupId, { startSec: nextStart }, recordUndo);
+                        },
                       });
                     }}
                     onClick={(e) => {
@@ -3104,7 +3609,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                     ? 'bg-sky-500/25 border-sky-400/50 text-sky-100'
                     : 'bg-zinc-800 border-zinc-700 text-zinc-300 hover:text-sky-200'
                 }`}
-                title="영상 클립에 포함된 오디오 파형 트랙 펼치기/접기"
+                {...getToolTipHandlers('영상 오디오 트랙', 'V1 영상 클립에 포함된 A1 오디오 파형 트랙을 펼치거나 접습니다.')}
               >
                 <Volume2 className="w-3 h-3" />
                 <span>오디오</span>
@@ -3140,21 +3645,28 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                       data-timeline-item-id={win.clip.id}
                       onMouseDown={(e) => {
                         if (e.button === 0 && e.altKey) {
-                          e.stopPropagation();
-                          setVideoAudioExpanded(true);
-                          if (win.clip.hasAudio) {
-                            selectVideoAudioClip(win.clip.id);
-                          } else {
-                            const detached = timeline.audioClips.find(
-                              (ac) =>
-                                ac.track === 'video' &&
-                                ac.startSec < win.timelineEndSec &&
-                                ac.startSec + getAudioClipTimelineDuration(ac) > win.timelineStartSec,
-                            );
-                            if (detached) {
-                              selectAudio(detached.id);
-                            }
-                          }
+                          startVideoAltCopyDrag(
+                            e,
+                            win.clip.id,
+                            win.timelineStartSec,
+                            win.effectiveDurationSec,
+                            () => {
+                              setVideoAudioExpanded(true);
+                              if (win.clip.hasAudio) {
+                                selectVideoAudioClip(win.clip.id);
+                              } else {
+                                const detached = timeline.audioClips.find(
+                                  (ac) =>
+                                    ac.track === 'video' &&
+                                    ac.startSec < win.timelineEndSec &&
+                                    ac.startSec + getAudioClipTimelineDuration(ac) > win.timelineStartSec,
+                                );
+                                if (detached) {
+                                  selectAudio(detached.id);
+                                }
+                              }
+                            },
+                          );
                           return;
                         }
                         if (e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
@@ -3397,7 +3909,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                   type="button"
                   onClick={() => toggleAudioTrackExpand('a1')}
                   className="px-1.5 py-0.5 rounded bg-sky-500/15 hover:bg-sky-500/30 border border-sky-500/30 text-[11px] text-sky-200 cursor-pointer shrink-0"
-                  title="오디오 트랙 높이 확장/축소 (아래 경계선 드래그로도 조절 가능)"
+                  {...getToolTipHandlers('A1 트랙 높이 조절', '영상 오디오 트랙 높이를 확장하거나 축소합니다.')}
                 >
                   {audioTrackHeights.a1 > 64 ? '축소' : '확장'}
                 </button>
@@ -3576,16 +4088,34 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                   type="button"
                   onClick={() => toggleAudioTrackExpand('a2')}
                   className="px-1 py-0.5 rounded bg-violet-500/15 hover:bg-violet-500/30 border border-violet-500/30 text-[11px] text-violet-200 cursor-pointer"
-                  title="TTS 트랙 높이 확장/축소 (아래 경계선 드래그로도 조절 가능)"
+                  {...getToolTipHandlers('A2 트랙 높이 조절', 'TTS 트랙 높이를 확장하거나 축소합니다.')}
                 >
                   {audioTrackHeights.a2 > 64 ? '축소' : '확장'}
                 </button>
                 <button
                   type="button"
                   disabled={ttsGenerating}
-                  onClick={() => void handleGenerateMissingTts()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (ttsSourcePickerPos) {
+                      setTtsSourcePickerPos(null);
+                      return;
+                    }
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const menuW = 290;
+                    const menuH = 270;
+                    const x = Math.max(8, Math.min(rect.left, window.innerWidth - menuW - 8));
+                    const y =
+                      rect.bottom + 6 + menuH > window.innerHeight - 8
+                        ? Math.max(8, rect.top - menuH - 6)
+                        : rect.bottom + 6;
+                    setTtsSourcePickerPos({ x, y });
+                  }}
                   className="px-1.5 py-0.5 rounded bg-violet-500/15 hover:bg-violet-500/30 disabled:opacity-40 border border-violet-500/30 text-[11px] text-violet-200 flex items-center gap-1 cursor-pointer shrink-0"
-                  title="미생성 장면 내레이션 TTS를 생성해 타임라인에 배치"
+                  {...getToolTipHandlers(
+                    'TTS 생성',
+                    '추출할 소스 트랙(V1 영상 오디오·T1 자막·T2 텍스트·기획 대본)을 선택해 A2 TTS를 생성합니다.',
+                  )}
                 >
                   {ttsGenerating ? <Loader2 className="w-3 h-3 animate-spin" /> : null}
                   + TTS
@@ -3667,7 +4197,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                   type="button"
                   onClick={() => toggleAudioTrackExpand('a3')}
                   className="px-1 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/30 border border-emerald-500/30 text-[11px] text-emerald-200 cursor-pointer"
-                  title="배경음악 트랙 높이 확장/축소 (아래 경계선 드래그로도 조절 가능)"
+                  {...getToolTipHandlers('A3 트랙 높이 조절', '배경음악 트랙 높이를 확장하거나 축소합니다.')}
                 >
                   {audioTrackHeights.a3 > 64 ? '축소' : '확장'}
                 </button>
@@ -3675,7 +4205,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                   type="button"
                   onClick={() => setBgmModalOpen(true)}
                   className="px-1.5 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/30 border border-emerald-500/30 text-[11px] text-emerald-200 cursor-pointer shrink-0"
-                  title="AI로 배경음악 생성"
+                  {...getToolTipHandlers('AI BGM 생성', 'AI로 영상에 맞는 배경음악을 생성해 A3 트랙에 추가합니다.')}
                 >
                   + AI
                 </button>
@@ -3766,7 +4296,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                   type="button"
                   onClick={() => toggleAudioTrackExpand('a4')}
                   className="px-1 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/30 border border-amber-500/30 text-[11px] text-amber-200 cursor-pointer"
-                  title="효과음 트랙 높이 확장/축소 (아래 경계선 드래그로도 조절 가능)"
+                  {...getToolTipHandlers('A4 트랙 높이 조절', '효과음 트랙 높이를 확장하거나 축소합니다.')}
                 >
                   {audioTrackHeights.a4 > 64 ? '축소' : '확장'}
                 </button>
@@ -3774,7 +4304,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                   type="button"
                   onClick={() => void handleImportSfx()}
                   className="px-1.5 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/30 border border-amber-500/30 text-[11px] text-amber-200 cursor-pointer shrink-0"
-                  title="효과음 파일 가져오기"
+                  {...getToolTipHandlers('효과음 파일 추가', '컴퓨터에서 효과음 오디오 파일을 가져와 A4 트랙에 추가합니다.')}
                 >
                   + 파일
                 </button>
@@ -3782,7 +4312,7 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
                   type="button"
                   onClick={() => setSfxModalOpen(true)}
                   className="px-1.5 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/30 border border-amber-500/30 text-[11px] text-amber-200 cursor-pointer shrink-0"
-                  title="로컬 AI(SA3 Small SFX)로 효과음 생성"
+                  {...getToolTipHandlers('AI 효과음 생성', '로컬 AI(SA3 Small SFX)로 효과음을 생성해 A4 트랙에 추가합니다.')}
                 >
                   + AI
                 </button>
@@ -3967,14 +4497,18 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
           {contextMenu.kind === 'ai-disclosure' ? (
             <button
               onClick={() => {
-                updateAiDisclosure({ enabled: false });
+                deleteAiDisclosureSpan(contextMenu.id);
                 setContextMenu(null);
               }}
               className="w-full px-3 py-1.5 text-left flex items-center justify-between gap-2 text-amber-300 hover:bg-amber-500/20 cursor-pointer"
             >
               <span className="flex items-center gap-2">
                 <ShieldAlert className="w-3.5 h-3.5" />
-                <span>AI 표시 문구 끄기</span>
+                <span>
+                  {contextMenu.id === 'primary' && !(aiDisclosure.extraSpans?.length)
+                    ? 'AI 표시 문구 끄기'
+                    : '이 AI 표시 문구 삭제'}
+                </span>
               </span>
             </button>
           ) : (
@@ -4017,6 +4551,19 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
 
       <BgmGeneratorModal open={bgmModalOpen} onClose={() => setBgmModalOpen(false)} />
       <SfxGeneratorModal open={sfxModalOpen} onClose={() => setSfxModalOpen(false)} />
+      <SttMutedClipsModal
+        open={sttMutedPromptCount !== null}
+        mutedCount={sttMutedPromptCount ?? 0}
+        onUnmuteAndRun={() => {
+          setSttMutedPromptCount(null);
+          void runSttForSource('clips', { unmuteVideoClips: true });
+        }}
+        onRunAsIs={() => {
+          setSttMutedPromptCount(null);
+          void runSttForSource('clips');
+        }}
+        onCancel={() => setSttMutedPromptCount(null)}
+      />
       <TimelineItemDurationModal
         open={Boolean(durationModalTarget)}
         timeline={timeline}
@@ -4040,6 +4587,177 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
           }
         }}
       />
+
+      {sttSourcePickerPos && (
+        <div
+          ref={sttSourcePickerRef}
+          style={{ left: `${sttSourcePickerPos.x}px`, top: `${sttSourcePickerPos.y}px` }}
+          onMouseDown={(e) => e.stopPropagation()}
+          className="fixed z-50 w-[290px] rounded-xl bg-zinc-900 border border-zinc-700 shadow-2xl py-1.5 text-xs text-zinc-200"
+        >
+          <div className="px-3 py-1.5 text-xs font-semibold text-amber-300 border-b border-zinc-800">
+            STT 자막 추출 소스 선택
+          </div>
+          {(() => {
+            const videoAudioCount =
+              timeline.videoClips.filter((c) => c.hasAudio).length +
+              timeline.audioClips.filter((a) => a.track === 'video').length;
+            const ttsCount = timeline.audioClips.filter((a) => a.track === 'tts').length;
+            const planCount = project.plan.scenes.filter(
+              (sc) => sc.narration.trim().length > 0,
+            ).length;
+
+            const items: Array<{
+              key: string;
+              label: string;
+              desc: string;
+              count: number;
+              onClick: () => void;
+            }> = [
+              {
+                key: 'clips',
+                label: 'V1 영상 오디오',
+                desc: '영상 속 음성을 인식해 자막 생성',
+                count: videoAudioCount,
+                onClick: () => void handleGenerateSttFromSource('clips'),
+              },
+              {
+                key: 'tts',
+                label: 'A2 TTS 오디오',
+                desc: '타임라인 A2 TTS 음성을 인식해 자막 생성',
+                count: ttsCount,
+                onClick: () => void handleGenerateSttFromSource('tts'),
+              },
+              {
+                key: 'plan',
+                label: '기획 대본 (API 불필요)',
+                desc: '대본 내레이션 텍스트로 바로 자막 생성',
+                count: planCount,
+                onClick: () => void handleGenerateSttFromSource('plan'),
+              },
+            ];
+
+            return (
+              <div className="py-1">
+                {items.map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    disabled={item.count === 0}
+                    onClick={item.onClick}
+                    className="w-full px-3 py-1.5 text-left flex items-center justify-between gap-2 hover:bg-amber-500/20 disabled:opacity-40 disabled:hover:bg-transparent cursor-pointer disabled:cursor-not-allowed transition"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-medium text-zinc-100 truncate">{item.label}</div>
+                      <div className="text-[11px] text-zinc-400 truncate">{item.desc}</div>
+                    </div>
+                    <span className="text-[11px] font-mono text-amber-300 shrink-0">
+                      {item.count}개
+                    </span>
+                  </button>
+                ))}
+              </div>
+            );
+          })()}
+        </div>
+      )}
+
+      {ttsSourcePickerPos && (
+        <div
+          ref={ttsSourcePickerRef}
+          style={{ left: `${ttsSourcePickerPos.x}px`, top: `${ttsSourcePickerPos.y}px` }}
+          onMouseDown={(e) => e.stopPropagation()}
+          className="fixed z-50 w-[290px] rounded-xl bg-zinc-900 border border-zinc-700 shadow-2xl py-1.5 text-xs text-zinc-200"
+        >
+          <div className="px-3 py-1.5 text-xs font-semibold text-violet-300 border-b border-zinc-800">
+            TTS 추출 소스 트랙 선택
+          </div>
+          {(() => {
+            const subCount = timeline.subtitles.filter((s) => s.text.trim().length > 0).length;
+            const textCount = timeline.textOverlays.filter((t) => t.text.trim().length > 0).length;
+            const videoAudioCount =
+              timeline.videoClips.filter((c) => c.hasAudio).length +
+              timeline.audioClips.filter((a) => a.track === 'video').length;
+            const planNarrationCount = project.plan.scenes.filter(
+              (sc) =>
+                sc.narration.trim().length > 0 &&
+                resolveSceneNarrationStyle(sc, project.plan) !== 'dialogue',
+            ).length;
+            const planAllCount = project.plan.scenes.filter(
+              (sc) => sc.narration.trim().length > 0,
+            ).length;
+
+            const items: Array<{
+              key: string;
+              label: string;
+              desc: string;
+              count: number;
+              onClick: () => void;
+            }> = [
+              {
+                key: 'video-audio',
+                label: 'V1 영상 오디오 (STT → TTS)',
+                desc: '영상 속 음성을 텍스트로 추출해 TTS 생성',
+                count: videoAudioCount,
+                onClick: () => void handleGenerateTtsFromTrack('video-audio'),
+              },
+              {
+                key: 'subtitles',
+                label: 'T1 자막 트랙',
+                desc: '자막 구간 시작 시간에 맞춰 TTS 배치',
+                count: subCount,
+                onClick: () => void handleGenerateTtsFromTrack('subtitles'),
+              },
+              {
+                key: 'text',
+                label: 'T2 자유 텍스트 트랙',
+                desc: '텍스트 시작 시간에 맞춰 TTS 배치',
+                count: textCount,
+                onClick: () => void handleGenerateTtsFromTrack('text'),
+              },
+              {
+                key: 'plan',
+                label: '기획 대본 (설명용 내레이션)',
+                desc: '인물 대사 제외 · 장면 내레이션 생성',
+                count: planNarrationCount,
+                onClick: () => {
+                  setTtsSourcePickerPos(null);
+                  void handleGenerateMissingTts();
+                },
+              },
+              {
+                key: 'plan-all',
+                label: '기획 대본 전체 (인물 대사 포함)',
+                desc: '모든 장면의 대본 텍스트로 TTS 생성',
+                count: planAllCount,
+                onClick: () => void handleGenerateTtsFromTrack('plan-all'),
+              },
+            ];
+
+            return (
+              <div className="py-1">
+                {items.map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    disabled={item.count === 0}
+                    onClick={item.onClick}
+                    className="w-full px-3 py-1.5 text-left flex items-center justify-between gap-2 hover:bg-violet-500/20 disabled:opacity-40 disabled:hover:bg-transparent cursor-pointer disabled:cursor-not-allowed transition"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-medium text-zinc-100 truncate">{item.label}</div>
+                      <div className="text-[11px] text-zinc-400 truncate">{item.desc}</div>
+                    </div>
+                    <span className="text-[11px] font-mono text-violet-300 shrink-0">
+                      {item.count}개
+                    </span>
+                  </button>
+                ))}
+              </div>
+            );
+          })()}
+        </div>
+      )}
 
       {sceneClipPickerPos && (
         <div

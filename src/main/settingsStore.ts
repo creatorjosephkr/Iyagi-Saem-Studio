@@ -42,6 +42,7 @@ interface StoredSettings {
   egoBrowserProfileId?: string;
   customWhisperPath: string;
   customMuseCliPath: string;
+  museCliTempDir: string;
   projectsRootDir: string;
   managedToolsRootDir: string;
   youtubeClientId: string;
@@ -229,6 +230,7 @@ export class SettingsStore {
       egoBrowserProfileId: '',
       customWhisperPath: '',
       customMuseCliPath: '',
+      museCliTempDir: '',
       projectsRootDir: path.join(app.getPath('documents'), 'IyagiSaemStudioProjects'),
       managedToolsRootDir: app.getPath('userData'),
       youtubeClientId: '',
@@ -298,6 +300,7 @@ export class SettingsStore {
       egoBrowserProfileId: raw.egoBrowserProfileId ?? '',
       customWhisperPath: raw.customWhisperPath,
       customMuseCliPath: raw.customMuseCliPath ?? '',
+      museCliTempDir: raw.museCliTempDir ?? '',
       projectsRootDir: raw.projectsRootDir,
       managedToolsRootDir: raw.managedToolsRootDir?.trim() || app.getPath('userData'),
       hasYoutubeClientConfig: Boolean(raw.youtubeClientId && ytSecret),
@@ -391,6 +394,7 @@ export class SettingsStore {
     if (typeof patch.egoBrowserProfileId === 'string') next.egoBrowserProfileId = patch.egoBrowserProfileId.trim();
     if (typeof patch.customWhisperPath === 'string') next.customWhisperPath = patch.customWhisperPath.trim();
     if (typeof patch.customMuseCliPath === 'string') next.customMuseCliPath = patch.customMuseCliPath.trim();
+    if (typeof patch.museCliTempDir === 'string') next.museCliTempDir = patch.museCliTempDir.trim();
     if (typeof patch.projectsRootDir === 'string' && patch.projectsRootDir.trim()) {
       next.projectsRootDir = patch.projectsRootDir.trim();
     }

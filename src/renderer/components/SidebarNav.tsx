@@ -189,7 +189,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ onOpenPrivacy }) => {
         )}
       </div>
 
-      <div className="px-3 pb-1 text-xs font-semibold text-zinc-500 uppercase tracking-wider">
+      <div className="px-3 pb-1 text-[12px] font-semibold text-zinc-500 uppercase tracking-wider">
         프로젝트 목록 ({projects.length})
       </div>
 
@@ -232,7 +232,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ onOpenPrivacy }) => {
                     disabled={renaming}
                     autoFocus
                     aria-label="새 프로젝트 이름"
-                    className="flex-1 min-w-0 px-2 py-1 rounded bg-zinc-950 border border-zinc-700 text-sm text-white focus:outline-none focus:border-indigo-500"
+                    className="flex-1 min-w-0 px-2 py-1 rounded bg-zinc-950 border border-zinc-700 text-[13px] text-white focus:outline-none focus:border-indigo-500"
                   />
                   <button
                     type="submit"
@@ -264,7 +264,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ onOpenPrivacy }) => {
                   onClick={(e) => e.stopPropagation()}
                   className="px-2.5 py-2 rounded-lg bg-red-500/10 border border-red-500/40 space-y-2"
                 >
-                  <p className="text-xs text-red-200 truncate">
+                  <p className="text-[12px] text-red-200 truncate">
                     &ldquo;{item.name}&rdquo; 삭제할까요?
                   </p>
                   <div className="flex items-center gap-1.5">
@@ -300,7 +300,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ onOpenPrivacy }) => {
                   setConfirmDeleteId(null);
                   void openProject(item.id);
                 }}
-                className={`group flex items-center justify-between gap-1 px-2.5 py-2 rounded-lg cursor-pointer transition ${
+                className={`group flex items-center justify-between gap-1 px-2.5 py-1.5 rounded-lg cursor-pointer transition ${
                   active
                     ? 'bg-zinc-800 text-white border border-zinc-700'
                     : 'text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200 border border-transparent'
@@ -319,12 +319,12 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ onOpenPrivacy }) => {
                         startEditing(item);
                       }}
                       title={`${item.name} (더블 클릭으로 이름 변경)`}
-                      className="text-sm font-medium truncate"
+                      className="text-[13px] font-medium truncate"
                     >
                       {item.name}
                     </span>
                   </div>
-                  <div className="flex items-center gap-2 mt-0.5 text-xs text-zinc-500">
+                  <div className="flex items-center gap-2 mt-0.5 pl-5 text-[11px] text-zinc-500">
                     <span>{item.format === 'shorts' ? '쇼츠' : '롱폼'}</span>
                     <span>• 씬 {item.sceneCount}개</span>
                     {item.hasExportedVideo && (

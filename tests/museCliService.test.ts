@@ -11,6 +11,7 @@ import {
   hasMuseHatchSessCookie,
   parseMuseCliJsonOutput,
   resolveMuseCliPythonPath,
+  resolveMuseCliTempBaseDir,
   selectBestDownloadedMedia,
 } from '../src/main/services/museCliService';
 import {
@@ -137,5 +138,25 @@ describe('MuseCliService helpers and provider mapping', () => {
     expect(uploadIdx).toBeGreaterThan(-1);
     expect(baselineIdx).toBeGreaterThan(uploadIdx);
     expect(script).toContain('is_uploaded_ref');
+  });
+
+  it('resolves Muse CLI temp base dir to OS tmpdir by default and creates custom dir when set', async () => {
+    const fs = await import('node:fs/promises');
+    const os = await import('node:os');
+    const path = await import('node:path');
+
+    expect(await resolveMuseCliTempBaseDir()).toBe(os.tmpdir());
+    expect(await resolveMuseCliTempBaseDir('   ')).toBe(os.tmpdir());
+
+    const customRoot = path.join(os.tmpdir(), `muse-cli-temp-test-${Date.now()}`);
+    const nested = path.join(customRoot, 'nested');
+    try {
+      const resolved = await resolveMuseCliTempBaseDir(nested);
+      expect(resolved).toBe(path.resolve(nested));
+      const st = await fs.stat(resolved);
+      expect(st.isDirectory()).toBe(true);
+    } finally {
+      await fs.rm(customRoot, { recursive: true, force: true }).catch(() => {});
+    }
   });
 });

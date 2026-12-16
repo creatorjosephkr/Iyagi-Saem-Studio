@@ -44,6 +44,9 @@ win:
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
+  createDesktopShortcut: false
+  createStartMenuShortcut: false
+  include: build/installer.nsh
   shortcutName: 이야기샘 스튜디오
   uninstallDisplayName: 이야기샘 스튜디오 (Iyagi Saem Studio)
   installerIcon: build/icon.ico

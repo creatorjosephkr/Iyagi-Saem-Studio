@@ -13,9 +13,11 @@ import {
   findOverlappingTrackItems,
   fitVideoClipToNarrationDuration,
   formatTimecode,
+  getAiDisclosureSpans,
   getTargetTrackForSourceKind,
   getTargetTrackLabel,
   insertVideoClipAtTime,
+  placeVideoClipAtTime,
   rippleMakeRoomAtTime,
   reorderVideoClip,
   reorderVideoClipsGroup,
@@ -113,6 +115,7 @@ interface AppState {
   selectedTextId: string | null;
   selectedTextIds: string[];
   selectedAiDisclosure: boolean;
+  selectedAiDisclosureSpanId: string | null;
   selectedGap: { track: TimelineGapTrack; anchorId: string } | null;
   draggingMediaSource: MediaSourceItem | null;
   previewFrameDrag: {
@@ -227,7 +230,7 @@ interface AppState {
   toggleSubtitleSelection: (id: string) => void;
   selectSubtitleRange: (targetId: string) => void;
   selectText: (id: string | null) => void;
-  selectAiDisclosure: (selected: boolean) => void;
+  selectAiDisclosure: (selected: boolean, spanId?: string) => void;
   selectTimelineGap: (gap: { track: TimelineGapTrack; anchorId: string } | null) => void;
   setMarqueeSelection: (selection: {
     clipIds: string[];
@@ -294,6 +297,11 @@ interface AppState {
     recordUndo?: boolean,
   ) => void;
   duplicateSelectedClip: () => void;
+  duplicateTimelineItemForDrag: (
+    kind: 'video' | 'pip' | 'audio' | 'subtitle' | 'text',
+    id: string,
+  ) => string | null;
+  moveVideoClipToTime: (clipId: string, targetStartSec: number, recordUndo?: boolean) => void;
   reorderClips: (fromIndex: number, toIndex: number) => void;
   reorderSelectedClips: (targetIndex: number) => void;
   updateClip: (
@@ -322,6 +330,13 @@ interface AppState {
   updateTextOverlay: (id: string, patch: Partial<TextOverlay>, recordUndo?: boolean) => void;
   deleteTextOverlay: (id: string) => void;
   updateAiDisclosure: (patch: Partial<AiDisclosureConfig>, recordUndo?: boolean) => void;
+  duplicateAiDisclosureSpan: (sourceSpanId: string) => string | null;
+  updateAiDisclosureSpan: (
+    spanId: string,
+    patch: { startSec?: number; durationSec?: number },
+    recordUndo?: boolean,
+  ) => void;
+  deleteAiDisclosureSpan: (spanId: string) => void;
   undoTimeline: () => void;
   redoTimeline: () => void;
 
@@ -418,6 +433,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   selectedTextId: null,
   selectedTextIds: [],
   selectedAiDisclosure: false,
+  selectedAiDisclosureSpanId: null,
   selectedGap: null,
   draggingMediaSource: null,
   previewFrameDrag: null,
@@ -1004,6 +1020,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectedTextId: null,
       selectedTextIds: [],
       selectedAiDisclosure: false,
+      selectedAiDisclosureSpanId: null,
       selectedGap: null,
       selectionNonce: id ? state.selectionNonce + 1 : state.selectionNonce,
     })),
@@ -1029,6 +1046,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectedTextId: null,
       selectedTextIds: [],
       selectedAiDisclosure: false,
+      selectedAiDisclosureSpanId: null,
       selectedGap: null,
     });
   },
@@ -1050,6 +1068,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectedTextId: null,
       selectedTextIds: [],
       selectedAiDisclosure: false,
+      selectedAiDisclosureSpanId: null,
       selectedGap: null,
     });
   },
@@ -1065,6 +1084,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectedTextId: null,
       selectedTextIds: [],
       selectedAiDisclosure: false,
+      selectedAiDisclosureSpanId: null,
       selectedGap: null,
       bridgeFocusRequest: { leftClipId, nonce: Date.now() },
     }),
@@ -1150,6 +1170,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectedTextId: null,
       selectedTextIds: [],
       selectedAiDisclosure: false,
+      selectedAiDisclosureSpanId: null,
       selectedGap: null,
       selectionNonce: id ? state.selectionNonce + 1 : state.selectionNonce,
     })),
@@ -1167,6 +1188,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectedTextId: null,
       selectedTextIds: [],
       selectedAiDisclosure: false,
+      selectedAiDisclosureSpanId: null,
       selectedGap: null,
       selectionNonce: id ? state.selectionNonce + 1 : state.selectionNonce,
     })),
@@ -1184,6 +1206,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectedTextId: null,
       selectedTextIds: [],
       selectedAiDisclosure: false,
+      selectedAiDisclosureSpanId: null,
       selectedGap: null,
       selectionNonce: clipId ? state.selectionNonce + 1 : state.selectionNonce,
     })),
@@ -1243,6 +1266,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectedTextId: null,
       selectedTextIds: [],
       selectedAiDisclosure: false,
+      selectedAiDisclosureSpanId: null,
       selectedGap: null,
       selectionNonce: id ? state.selectionNonce + 1 : state.selectionNonce,
       subtitleFocusRequest:
@@ -1269,6 +1293,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectedTextId: null,
       selectedTextIds: [],
       selectedAiDisclosure: false,
+      selectedAiDisclosureSpanId: null,
       selectedGap: null,
       selectionNonce: state.selectionNonce + 1,
     }));
@@ -1304,6 +1329,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectedTextId: null,
       selectedTextIds: [],
       selectedAiDisclosure: false,
+      selectedAiDisclosureSpanId: null,
       selectedGap: null,
       selectionNonce: state.selectionNonce + 1,
     }));
@@ -1325,11 +1351,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectedGap: null,
       selectionNonce: id ? state.selectionNonce + 1 : state.selectionNonce,
     })),
-  selectAiDisclosure: (selected) =>
+  selectAiDisclosure: (selected, spanId) =>
     set((state) =>
       selected
         ? {
             selectedAiDisclosure: true,
+            selectedAiDisclosureSpanId: spanId ?? 'primary',
             selectedClipId: null,
             selectedClipIds: [],
             selectedVideoAudioClipId: null,
@@ -1344,7 +1371,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             selectedGap: null,
             selectionNonce: state.selectionNonce + 1,
           }
-        : { selectedAiDisclosure: false },
+        : { selectedAiDisclosure: false, selectedAiDisclosureSpanId: null },
     ),
   selectTimelineGap: (gap) =>
     set({
@@ -1397,6 +1424,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       selectedTextId: null,
       selectedTextIds: [],
       selectedAiDisclosure: false,
+      selectedAiDisclosureSpanId: null,
       selectedGap: null,
       bridgeFocusRequest: null,
       fadeFocusRequest: null,
@@ -2162,6 +2190,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       if (st.selectedGap) {
         st.deleteTimelineGap(st.selectedGap.track, st.selectedGap.anchorId);
+        return;
+      }
+      if (st.selectedAiDisclosure && st.selectedAiDisclosureSpanId) {
+        st.deleteAiDisclosureSpan(st.selectedAiDisclosureSpanId);
       }
       return;
     }
@@ -2251,6 +2283,123 @@ export const useAppStore = create<AppState>((set, get) => ({
       return { ...p, timeline: { ...p.timeline, videoClips: nextClips } };
     }, true);
     set({ selectedClipId: copy.id, selectedClipIds: [copy.id] });
+  },
+
+  duplicateTimelineItemForDrag: (kind, id) => {
+    const project = get().project;
+    if (!project) return null;
+    const tl = project.timeline;
+    const newId = uuidv4();
+
+    if (kind === 'video') {
+      const idx = tl.videoClips.findIndex((c) => c.id === id);
+      if (idx === -1) return null;
+      const copy: VideoClip = {
+        ...tl.videoClips[idx],
+        id: newId,
+      };
+      get().updateProject((p) => {
+        const nextClips = [...p.timeline.videoClips];
+        nextClips.splice(idx + 1, 0, copy);
+        return { ...p, timeline: { ...p.timeline, videoClips: nextClips } };
+      }, true);
+      set({
+        selectedClipId: copy.id,
+        selectedClipIds: [copy.id],
+        selectedAudioId: null,
+        selectedAudioIds: [],
+        selectedSubtitleId: null,
+        selectedSubtitleIds: [],
+        selectedTextId: null,
+        selectedTextIds: [],
+        selectedPipId: null,
+        selectedPipIds: [],
+        selectedVideoAudioClipId: null,
+        selectedAiDisclosure: false,
+      });
+      return copy.id;
+    }
+
+    if (kind === 'pip') {
+      const orig = (tl.pipClips ?? []).find((c) => c.id === id);
+      if (!orig) return null;
+      const copy: PipClip = { ...orig, id: newId };
+      get().updateProject(
+        (p) => ({
+          ...p,
+          timeline: { ...p.timeline, pipClips: [...(p.timeline.pipClips ?? []), copy] },
+        }),
+        true,
+      );
+      get().selectPip(copy.id);
+      return copy.id;
+    }
+
+    if (kind === 'audio') {
+      const orig = tl.audioClips.find((c) => c.id === id);
+      if (!orig) return null;
+      const copy: AudioClip = { ...orig, id: newId };
+      get().updateProject(
+        (p) => ({
+          ...p,
+          timeline: { ...p.timeline, audioClips: [...p.timeline.audioClips, copy] },
+        }),
+        true,
+      );
+      get().selectAudio(copy.id);
+      return copy.id;
+    }
+
+    if (kind === 'subtitle') {
+      const orig = tl.subtitles.find((s) => s.id === id);
+      if (!orig) return null;
+      const copy: SubtitleSegment = {
+        ...orig,
+        id: newId,
+        sourceClipId: undefined,
+        words: (orig.words ?? []).map((w) => ({ ...w })),
+      };
+      get().updateProject(
+        (p) => ({
+          ...p,
+          timeline: { ...p.timeline, subtitles: [...p.timeline.subtitles, copy] },
+        }),
+        true,
+      );
+      get().selectSubtitle(copy.id);
+      return copy.id;
+    }
+
+    const orig = tl.textOverlays.find((t) => t.id === id);
+    if (!orig) return null;
+    const copy: TextOverlay = { ...orig, id: newId };
+    get().updateProject(
+      (p) => ({
+        ...p,
+        timeline: { ...p.timeline, textOverlays: [...p.timeline.textOverlays, copy] },
+      }),
+      true,
+    );
+    get().selectText(copy.id);
+    return copy.id;
+  },
+
+  moveVideoClipToTime: (clipId, targetStartSec, recordUndo = true) => {
+    get().updateProject(
+      (p) => ({
+        ...p,
+        timeline: {
+          ...p.timeline,
+          videoClips: placeVideoClipAtTime(
+            p.timeline.videoClips,
+            p.timeline.transitions,
+            clipId,
+            targetStartSec,
+          ),
+        },
+      }),
+      recordUndo,
+    );
   },
 
   reorderClips: (fromIndex, toIndex) => {
@@ -2726,6 +2875,117 @@ export const useAppStore = create<AppState>((set, get) => ({
         },
       };
     }, recordUndo);
+  },
+
+  duplicateAiDisclosureSpan: (sourceSpanId) => {
+    const project = get().project;
+    if (!project) return null;
+    const current = resolveAiDisclosure(project.timeline);
+    const spans = getAiDisclosureSpans(current);
+    const src = spans.find((s) => s.id === sourceSpanId) ?? spans[0];
+    if (!src) return null;
+    const newId = uuidv4();
+    const newSpan = {
+      id: newId,
+      startSec: src.startSec,
+      durationSec: src.durationSec,
+    };
+    get().updateProject((p) => {
+      const cur = resolveAiDisclosure(p.timeline);
+      const nextExtra = [...(cur.extraSpans ?? []), newSpan];
+      return {
+        ...p,
+        timeline: {
+          ...p.timeline,
+          aiDisclosure: {
+            ...cur,
+            enabled: true,
+            extraSpans: nextExtra,
+          },
+        },
+      };
+    }, true);
+    get().selectAiDisclosure(true, newId);
+    return newId;
+  },
+
+  updateAiDisclosureSpan: (spanId, patch, recordUndo = true) => {
+    if (spanId === 'primary') {
+      get().updateAiDisclosure(patch, recordUndo);
+      return;
+    }
+    get().updateProject((p) => {
+      const current = resolveAiDisclosure(p.timeline);
+      const nextExtra = (current.extraSpans ?? []).map((s) => {
+        if (s.id !== spanId) return s;
+        const nextStart =
+          patch.startSec !== undefined
+            ? Math.max(0, Number(patch.startSec.toFixed(2)))
+            : s.startSec;
+        const nextDur =
+          patch.durationSec !== undefined
+            ? Math.max(0.5, Number(patch.durationSec.toFixed(2)))
+            : s.durationSec;
+        return { ...s, startSec: nextStart, durationSec: nextDur };
+      });
+      return {
+        ...p,
+        timeline: {
+          ...p.timeline,
+          aiDisclosure: {
+            ...current,
+            extraSpans: nextExtra,
+          },
+        },
+      };
+    }, recordUndo);
+  },
+
+  deleteAiDisclosureSpan: (spanId) => {
+    const project = get().project;
+    if (!project) return;
+    const current = resolveAiDisclosure(project.timeline);
+    const extra = current.extraSpans ?? [];
+    if (spanId !== 'primary') {
+      get().updateProject((p) => {
+        const cur = resolveAiDisclosure(p.timeline);
+        const filtered = (cur.extraSpans ?? []).filter((s) => s.id !== spanId);
+        return {
+          ...p,
+          timeline: {
+            ...p.timeline,
+            aiDisclosure: {
+              ...cur,
+              extraSpans: filtered.length > 0 ? filtered : undefined,
+            },
+          },
+        };
+      }, true);
+      set({ selectedAiDisclosure: false, selectedAiDisclosureSpanId: null });
+      return;
+    }
+    if (extra.length > 0) {
+      const [promoted, ...rest] = extra;
+      get().updateProject((p) => {
+        const cur = resolveAiDisclosure(p.timeline);
+        return {
+          ...p,
+          timeline: {
+            ...p.timeline,
+            aiDisclosure: {
+              ...cur,
+              startSec: promoted.startSec,
+              durationSec: promoted.durationSec,
+              extraSpans: rest.length > 0 ? rest : undefined,
+            },
+          },
+        };
+      }, true);
+      set({ selectedAiDisclosure: false, selectedAiDisclosureSpanId: null });
+      return;
+    }
+    get().updateAiDisclosure({ enabled: false }, true);
+    set({ selectedAiDisclosure: false, selectedAiDisclosureSpanId: null });
   },
 
   undoTimeline: () => {
@@ -3251,8 +3511,8 @@ export const useAppStore = create<AppState>((set, get) => ({
           deletedLinkedAssetPaths.delete(`${project.id}:${item.linkedKey}`);
         }
         if (seenKeys.has(item.linkedKey)) return;
-        // Never suppress AI linked assets via dismissedSourceKeys
-        if (item.origin !== 'ai' && dismissed.has(item.linkedKey)) return;
+        // Never suppress non-voice AI linked assets via dismissedSourceKeys
+        if ((item.origin !== 'ai' || item.kind === 'voice') && dismissed.has(item.linkedKey)) return;
       }
       if (seenPaths.has(item.filePath)) return;
       if (item.linkedKey) seenKeys.add(item.linkedKey);
@@ -3426,9 +3686,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     get().updateProject(
       (p) => {
         const current = p.mediaSources ?? [];
-        // Never allow deleting AI sources from Source Panel
+        // Allow deleting user sources and AI voice/TTS sources from Source Panel
         const removable = new Set(
-          current.filter((s) => idSet.has(s.id) && s.origin !== 'ai').map((s) => s.id),
+          current
+            .filter((s) => idSet.has(s.id) && (s.origin !== 'ai' || s.kind === 'voice'))
+            .map((s) => s.id),
         );
         if (removable.size === 0) return p;
         const removedKeys = current

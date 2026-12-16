@@ -84,6 +84,7 @@ export const SettingsModal: React.FC = () => {
   const [whisperPath, setWhisperPath] = useState('');
   const [sa3Path, setSa3Path] = useState('');
   const [museCliPath, setMuseCliPath] = useState('');
+  const [museCliTempDir, setMuseCliTempDir] = useState('');
   const [museCookieDraft, setMuseCookieDraft] = useState('');
   const [syncingMuseCookies, setSyncingMuseCookies] = useState(false);
   const [museSyncNotice, setMuseSyncNotice] = useState<{ ok: boolean; message: string } | null>(null);
@@ -101,15 +102,25 @@ export const SettingsModal: React.FC = () => {
   const [playingTts, setPlayingTts] = useState(false);
   const [uninstallingTools, setUninstallingTools] = useState(false);
   const [confirmUninstallTools, setConfirmUninstallTools] = useState(false);
+  const [checkingDiagIdx, setCheckingDiagIdx] = useState<number | null>(null);
+  const [diagRecheckDone, setDiagRecheckDone] = useState(false);
+  const diagCheckRunIdRef = useRef(0);
   const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
   const { dragProps, isDragging } = useDraggableModal(settingsOpen);
 
   useEffect(() => {
     if (settingsOpen) {
       setActiveTab(settingsInitialTab);
+      setDiagRecheckDone(false);
     } else {
       setConfirmUninstallTools(false);
+      diagCheckRunIdRef.current += 1;
+      setCheckingDiagIdx(null);
+      setDiagRecheckDone(false);
     }
+    return () => {
+      diagCheckRunIdRef.current += 1;
+    };
   }, [settingsOpen, settingsInitialTab]);
 
   useEffect(() => {
@@ -142,6 +153,7 @@ export const SettingsModal: React.FC = () => {
       setWhisperPath(settings.customWhisperPath);
       setSa3Path(settings.customSa3Path || '');
       setMuseCliPath(settings.customMuseCliPath || '');
+      setMuseCliTempDir(settings.museCliTempDir || '');
       setMuseSyncNotice(null);
       setProjectsDir(settings.projectsRootDir);
       setManagedToolsDir(settings.managedToolsRootDir || '');
@@ -267,6 +279,7 @@ export const SettingsModal: React.FC = () => {
       customWhisperPath: whisperPath,
       customSa3Path: sa3Path,
       customMuseCliPath: museCliPath,
+      museCliTempDir,
       projectsRootDir: projectsDir,
       youtubeClientId: ytClientId,
       flowSelectors: { ...settings.flowSelectors, url: flowUrl },
@@ -274,8 +287,9 @@ export const SettingsModal: React.FC = () => {
     if (geminiKey.trim()) patch.geminiApiKey = geminiKey.trim();
     if (ytClientSecret.trim()) patch.youtubeClientSecret = ytClientSecret.trim();
     await updateSettings(patch);
+    if (geminiKey.trim()) setGeminiKey('');
+    if (ytClientSecret.trim()) setYtClientSecret('');
     setToast('설정이 저장되었습니다.');
-    setSettingsOpen(false);
   };
 
   const handleTestKey = async () => {
@@ -358,15 +372,87 @@ export const SettingsModal: React.FC = () => {
     }
   };
 
+  const installedSa3BgmModels = (diagnostics?.sa3Cli?.installedModels ?? []).filter(
+    (m) => m !== 'small-sfx',
+  );
+  const hasSa3SfxModel = (diagnostics?.sa3Cli?.installedModels ?? []).includes('small-sfx');
+
+  const formatBytes = (bytes?: number): string | null => {
+    if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return null;
+    if (bytes >= 1024 * 1024 * 1024) {
+      const gb = bytes / (1024 * 1024 * 1024);
+      return `${gb >= 10 ? gb.toFixed(1) : gb.toFixed(2)} GB`;
+    }
+    if (bytes >= 1024 * 1024) {
+      return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    }
+    if (bytes >= 1024) {
+      return `${Math.round(bytes / 1024)} KB`;
+    }
+    return `${bytes} B`;
+  };
+
+  const renderDiagnosticPath = (label: string, targetPath?: string, sizeBytes?: number) => {
+    if (!targetPath) return null;
+    const sizeText = formatBytes(sizeBytes);
+    return (
+      <button
+        type="button"
+        onClick={() => void window.flowcut.showItemInFolder(targetPath)}
+        title={`${targetPath} (클릭하여 폴더에서 보기)`}
+        className="mt-1 w-full text-left flex items-start gap-1 text-[11px] leading-snug text-zinc-400 hover:text-indigo-400 transition-colors cursor-pointer group"
+      >
+        <span className="shrink-0 text-zinc-500">
+          {label}
+          {sizeText ? ` (${sizeText})` : ''}:
+        </span>
+        <span className="font-mono break-all line-clamp-2 group-hover:underline">{targetPath}</span>
+      </button>
+    );
+  };
+
+  const renderSizeBadge = (bytes?: number) => {
+    const sizeText = formatBytes(bytes);
+    if (!sizeText) return null;
+    return <span className="text-[11px] font-mono text-zinc-400 shrink-0">{sizeText}</span>;
+  };
+
+  const handleRecheckDiagnostics = async () => {
+    if (checkingDiagIdx !== null) return;
+    const runId = ++diagCheckRunIdRef.current;
+    setDiagRecheckDone(false);
+    const refreshPromise = refreshDiagnostics();
+    for (let i = 0; i < 6; i++) {
+      if (diagCheckRunIdRef.current !== runId) return;
+      setCheckingDiagIdx(i);
+      await new Promise((r) => setTimeout(r, 130));
+    }
+    await refreshPromise;
+    if (diagCheckRunIdRef.current !== runId) return;
+    setCheckingDiagIdx(null);
+    setDiagRecheckDone(true);
+  };
+
+  const getDiagCardClass = (idx: number) => {
+    const base = 'p-2.5 rounded-lg flex flex-col justify-between gap-2 transition-all duration-150';
+    if (checkingDiagIdx === idx) {
+      return `${base} bg-indigo-500/5 border border-indigo-500 ring-1 ring-indigo-500/40`;
+    }
+    if (checkingDiagIdx !== null && idx > checkingDiagIdx) {
+      return `${base} bg-zinc-900 border border-zinc-800 opacity-60`;
+    }
+    return `${base} bg-zinc-900 border border-zinc-800`;
+  };
+
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-2.5">
       <div
         {...dragProps}
-        className={`w-[96vw] max-w-7xl h-[88vh] max-h-[92vh] bg-zinc-900 border border-zinc-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden ${
+        className={`settings-modal-compact w-[97vw] max-w-[1440px] max-h-[95vh] bg-zinc-900 border border-zinc-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden ${
           isDragging ? 'select-none cursor-grabbing' : ''
         }`}
       >
-        <div className="px-6 py-4 border-b border-zinc-800 flex items-center justify-between">
+        <div className="px-5 py-2.5 border-b border-zinc-800 flex items-center justify-between">
           <h2 className="text-lg font-bold text-white">환경 설정 & API / 도구 연동</h2>
           <button
             onClick={() => setSettingsOpen(false)}
@@ -376,7 +462,7 @@ export const SettingsModal: React.FC = () => {
           </button>
         </div>
 
-        <div className="px-6 py-2.5 border-b border-zinc-800 bg-zinc-950/60 flex items-center gap-1.5 overflow-x-auto shrink-0">
+        <div className="px-5 py-2 border-b border-zinc-800 bg-zinc-950/60 flex items-center gap-1.5 overflow-x-auto shrink-0">
           {SETTINGS_TABS.map((tab) => (
             <button
               key={tab.id}
@@ -393,11 +479,11 @@ export const SettingsModal: React.FC = () => {
           ))}
         </div>
 
-        <div className="flex-1 overflow-y-auto p-6 space-y-6">
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3.5">
           {activeTab === 'general' && (
             <>
               {/* Theme */}
-              <section className="p-4 rounded-xl bg-zinc-950 border border-zinc-800 flex flex-wrap items-center justify-between gap-3">
+              <section className="p-3 rounded-xl bg-zinc-950 border border-zinc-800 flex flex-wrap items-center justify-between gap-3">
             <div className="text-sm font-semibold text-zinc-200">앱 실행 기본 색상 테마</div>
             <div className="inline-flex rounded-lg bg-zinc-900 border border-zinc-800 p-1 gap-1">
               <button
@@ -428,7 +514,7 @@ export const SettingsModal: React.FC = () => {
           </section>
 
           {/* Diagnostics */}
-          <section className="p-4 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2.5">
+          <section className="p-3 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-semibold text-zinc-200">
                 <Wrench className="w-4 h-4 text-indigo-400" />
@@ -454,34 +540,55 @@ export const SettingsModal: React.FC = () => {
                       미설치 항목 자동 설치
                     </button>
                   )}
-                <button
-                  onClick={() => void refreshDiagnostics()}
-                  className="text-xs text-indigo-400 hover:underline cursor-pointer"
-                >
-                  다시 검사
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={checkingDiagIdx !== null}
+                    onClick={() => void handleRecheckDiagnostics()}
+                    className="inline-flex items-center gap-1 text-xs text-indigo-400 hover:underline disabled:opacity-60 cursor-pointer"
+                  >
+                    {checkingDiagIdx !== null && <Loader2 className="w-3 h-3 animate-spin" />}
+                    {checkingDiagIdx !== null ? '검사 중...' : '다시 검사'}
+                  </button>
+                  {diagRecheckDone && checkingDiagIdx === null && (
+                    <span className="text-xs font-semibold text-red-400">(검사 완료)</span>
+                  )}
+                </div>
               </div>
             </div>
             <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5 text-sm">
-              <div className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800 flex flex-col justify-between gap-2">
+              <div className={getDiagCardClass(0)}>
                 <div>
-                  <div className="text-zinc-400 text-xs">FFmpeg & HW 인코더</div>
-                  <div className="mt-1 font-medium flex items-center gap-1.5">
-                    {diagnostics?.ffmpeg.found && diagnostics?.ffprobe.found ? (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                    ) : ffmpegInstalling ? (
-                      <Loader2 className="w-4 h-4 text-emerald-400 shrink-0 animate-spin" />
-                    ) : (
-                      <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
-                    )}
-                    <span className="truncate">
-                      {diagnostics?.ffmpeg.found && diagnostics?.ffprobe.found
-                        ? diagnostics.ffmpeg.hwEncoder
-                        : ffmpegInstalling
-                          ? `설치 중 (${ffmpegInstallProgress?.percent ?? 0}%)`
-                          : '미설치'}
-                    </span>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-zinc-400 text-xs">FFmpeg & HW 인코더</div>
+                    {renderSizeBadge(diagnostics?.ffmpeg.sizeBytes)}
                   </div>
+                  <div className="mt-1 font-medium flex items-center gap-1.5">
+                    {checkingDiagIdx === 0 ? (
+                      <>
+                        <Loader2 className="w-4 h-4 text-indigo-400 shrink-0 animate-spin" />
+                        <span className="truncate text-indigo-300">검사 중...</span>
+                      </>
+                    ) : (
+                      <>
+                        {diagnostics?.ffmpeg.found && diagnostics?.ffprobe.found ? (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                        ) : ffmpegInstalling ? (
+                          <Loader2 className="w-4 h-4 text-emerald-400 shrink-0 animate-spin" />
+                        ) : (
+                          <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+                        )}
+                        <span className="truncate">
+                          {diagnostics?.ffmpeg.found && diagnostics?.ffprobe.found
+                            ? diagnostics.ffmpeg.hwEncoder
+                            : ffmpegInstalling
+                              ? `설치 중 (${ffmpegInstallProgress?.percent ?? 0}%)`
+                              : '미설치'}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  {renderDiagnosticPath('경로', diagnostics?.ffmpeg.path)}
                 </div>
                 {ffmpegInstalling ? (
                   <button
@@ -503,19 +610,32 @@ export const SettingsModal: React.FC = () => {
                 ) : null}
               </div>
 
-              <div className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800 flex flex-col justify-between gap-2">
+              <div className={getDiagCardClass(1)}>
                 <div>
-                  <div className="text-zinc-400 text-xs">ego-browser</div>
-                  <div className="mt-1 font-medium flex items-center gap-1.5">
-                    {diagnostics?.egoBrowser.found ? (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                    ) : (
-                      <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
-                    )}
-                    <span className="truncate">
-                      {diagnostics?.egoBrowser.found ? diagnostics.egoBrowser.version || '설치됨' : '미설치'}
-                    </span>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-zinc-400 text-xs">ego-browser</div>
+                    {renderSizeBadge(diagnostics?.egoBrowser.sizeBytes)}
                   </div>
+                  <div className="mt-1 font-medium flex items-center gap-1.5">
+                    {checkingDiagIdx === 1 ? (
+                      <>
+                        <Loader2 className="w-4 h-4 text-indigo-400 shrink-0 animate-spin" />
+                        <span className="truncate text-indigo-300">검사 중...</span>
+                      </>
+                    ) : (
+                      <>
+                        {diagnostics?.egoBrowser.found ? (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                        ) : (
+                          <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+                        )}
+                        <span className="truncate">
+                          {diagnostics?.egoBrowser.found ? diagnostics.egoBrowser.version || '설치됨' : '미설치'}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  {renderDiagnosticPath('경로', diagnostics?.egoBrowser.path)}
                 </div>
                 {!diagnostics?.egoBrowser.found && (
                   <button
@@ -529,29 +649,53 @@ export const SettingsModal: React.FC = () => {
                 )}
               </div>
 
-              <div className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800 flex flex-col justify-between gap-2">
+              <div className={getDiagCardClass(2)}>
                 <div>
-                  <div className="text-zinc-400 text-xs">whisper-cli (옵션)</div>
-                  <div className="mt-1 font-medium flex items-center gap-1.5">
-                    {diagnostics?.whisperCli.found && diagnostics?.whisperCli.hasModel ? (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                    ) : whisperInstalling ? (
-                      <Loader2 className="w-4 h-4 text-emerald-400 shrink-0 animate-spin" />
-                    ) : (
-                      <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-zinc-400 text-xs">whisper-cli (옵션)</div>
+                    {renderSizeBadge(
+                      diagnostics?.whisperCli.modelSizeBytes ?? diagnostics?.whisperCli.sizeBytes,
                     )}
-                    <span className="truncate">
-                      {diagnostics?.whisperCli.found
-                        ? diagnostics.whisperCli.hasModel
-                          ? '설치됨 (모델 준비됨)'
-                          : whisperInstalling
-                            ? `설치 중 (${whisperInstallProgress?.percent ?? 0}%)`
-                            : '설치됨 (모델 필요)'
-                        : whisperInstalling
-                          ? `설치 중 (${whisperInstallProgress?.percent ?? 0}%)`
-                          : '미설치'}
-                    </span>
                   </div>
+                  <div className="mt-1 font-medium flex items-center gap-1.5">
+                    {checkingDiagIdx === 2 ? (
+                      <>
+                        <Loader2 className="w-4 h-4 text-indigo-400 shrink-0 animate-spin" />
+                        <span className="truncate text-indigo-300">검사 중...</span>
+                      </>
+                    ) : (
+                      <>
+                        {diagnostics?.whisperCli.found && diagnostics?.whisperCli.hasModel ? (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                        ) : whisperInstalling ? (
+                          <Loader2 className="w-4 h-4 text-emerald-400 shrink-0 animate-spin" />
+                        ) : (
+                          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                        )}
+                        <span className="truncate">
+                          {diagnostics?.whisperCli.found
+                            ? diagnostics.whisperCli.hasModel
+                              ? '설치됨 (모델 준비됨)'
+                              : whisperInstalling
+                                ? `설치 중 (${whisperInstallProgress?.percent ?? 0}%)`
+                                : '설치됨 (모델 필요)'
+                            : whisperInstalling
+                              ? `설치 중 (${whisperInstallProgress?.percent ?? 0}%)`
+                              : '미설치'}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  {renderDiagnosticPath(
+                    'CLI',
+                    diagnostics?.whisperCli.path,
+                    diagnostics?.whisperCli.sizeBytes,
+                  )}
+                  {renderDiagnosticPath(
+                    '모델',
+                    diagnostics?.whisperCli.modelPath,
+                    diagnostics?.whisperCli.modelSizeBytes,
+                  )}
                 </div>
                 {whisperInstalling ? (
                   <button
@@ -573,27 +717,40 @@ export const SettingsModal: React.FC = () => {
                 ) : null}
               </div>
 
-              <div className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800 flex flex-col justify-between gap-2">
+              <div className={getDiagCardClass(3)}>
                 <div>
-                  <div className="text-zinc-400 text-xs">Muse CLI (옵션)</div>
-                  <div className="mt-1 font-medium flex items-center gap-1.5">
-                    {diagnostics?.museCli?.found ? (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                    ) : museCliInstalling ? (
-                      <Loader2 className="w-4 h-4 text-emerald-400 shrink-0 animate-spin" />
-                    ) : (
-                      <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
-                    )}
-                    <span className="truncate">
-                      {diagnostics?.museCli?.found
-                        ? diagnostics.museCli.hasCookies
-                          ? '설치됨 · 쿠키 연동'
-                          : '설치됨 · 쿠키 필요'
-                        : museCliInstalling
-                          ? `설치 중 (${museCliInstallProgress?.percent ?? 0}%)`
-                          : '미설치'}
-                    </span>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-zinc-400 text-xs">Muse CLI (옵션)</div>
+                    {renderSizeBadge(diagnostics?.museCli?.sizeBytes)}
                   </div>
+                  <div className="mt-1 font-medium flex items-center gap-1.5">
+                    {checkingDiagIdx === 3 ? (
+                      <>
+                        <Loader2 className="w-4 h-4 text-indigo-400 shrink-0 animate-spin" />
+                        <span className="truncate text-indigo-300">검사 중...</span>
+                      </>
+                    ) : (
+                      <>
+                        {diagnostics?.museCli?.found ? (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                        ) : museCliInstalling ? (
+                          <Loader2 className="w-4 h-4 text-emerald-400 shrink-0 animate-spin" />
+                        ) : (
+                          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                        )}
+                        <span className="truncate">
+                          {diagnostics?.museCli?.found
+                            ? diagnostics.museCli.hasCookies
+                              ? '설치됨 · 쿠키 연동'
+                              : '설치됨 · 쿠키 필요'
+                            : museCliInstalling
+                              ? `설치 중 (${museCliInstallProgress?.percent ?? 0}%)`
+                              : '미설치'}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  {renderDiagnosticPath('경로', diagnostics?.museCli?.path)}
                 </div>
                 {museCliInstalling ? (
                   <button
@@ -615,27 +772,49 @@ export const SettingsModal: React.FC = () => {
                 ) : null}
               </div>
 
-              <div className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800 flex flex-col justify-between gap-2">
+              <div className={getDiagCardClass(4)}>
                 <div>
-                  <div className="text-zinc-400 text-xs">SA3 CLI (로컬 BGM)</div>
-                  <div className="mt-1 font-medium flex items-center gap-1.5">
-                    {diagnostics?.sa3Cli?.found &&
-                    (diagnostics.sa3Cli.installedModels ?? []).some((m) => m !== 'small-sfx') ? (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                    ) : sa3Installing && sa3InstallProgress?.variant !== 'small-sfx' ? (
-                      <Loader2 className="w-4 h-4 text-emerald-400 shrink-0 animate-spin" />
-                    ) : (
-                      <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
-                    )}
-                    <span className="truncate">
-                      {diagnostics?.sa3Cli?.found &&
-                      (diagnostics.sa3Cli.installedModels ?? []).some((m) => m !== 'small-sfx')
-                        ? '설치됨 (모델 준비됨)'
-                        : sa3Installing && sa3InstallProgress?.variant !== 'small-sfx'
-                          ? `설치 중 (${sa3InstallProgress?.percent ?? 0}%)`
-                          : '미설치'}
-                    </span>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-zinc-400 text-xs">SA3 CLI (로컬 BGM)</div>
+                    {renderSizeBadge(diagnostics?.sa3Cli?.bgmModelsSizeBytes)}
                   </div>
+                  <div className="mt-1 font-medium flex items-center gap-1.5">
+                    {checkingDiagIdx === 4 ? (
+                      <>
+                        <Loader2 className="w-4 h-4 text-indigo-400 shrink-0 animate-spin" />
+                        <span className="truncate text-indigo-300">검사 중...</span>
+                      </>
+                    ) : (
+                      <>
+                        {diagnostics?.sa3Cli?.found &&
+                        (diagnostics.sa3Cli.installedModels ?? []).some((m) => m !== 'small-sfx') ? (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                        ) : sa3Installing && sa3InstallProgress?.variant !== 'small-sfx' ? (
+                          <Loader2 className="w-4 h-4 text-emerald-400 shrink-0 animate-spin" />
+                        ) : (
+                          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                        )}
+                        <span className="truncate">
+                          {diagnostics?.sa3Cli?.found && installedSa3BgmModels.length > 0
+                            ? `설치됨 (${installedSa3BgmModels.join(', ')})`
+                            : sa3Installing && sa3InstallProgress?.variant !== 'small-sfx'
+                              ? `설치 중 (${sa3InstallProgress?.percent ?? 0}%)`
+                              : '미설치'}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  {renderDiagnosticPath(
+                    'CLI',
+                    diagnostics?.sa3Cli?.path,
+                    diagnostics?.sa3Cli?.sizeBytes,
+                  )}
+                  {installedSa3BgmModels.length > 0 &&
+                    renderDiagnosticPath(
+                      '모델',
+                      diagnostics?.sa3Cli?.modelsDir,
+                      diagnostics?.sa3Cli?.bgmModelsSizeBytes,
+                    )}
                 </div>
                 {sa3Installing && sa3InstallProgress?.variant !== 'small-sfx' ? (
                   <button
@@ -667,27 +846,49 @@ export const SettingsModal: React.FC = () => {
                 ) : null}
               </div>
 
-              <div className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800 flex flex-col justify-between gap-2">
+              <div className={getDiagCardClass(5)}>
                 <div>
-                  <div className="text-zinc-400 text-xs">SA3 CLI (로컬 효과음)</div>
-                  <div className="mt-1 font-medium flex items-center gap-1.5">
-                    {diagnostics?.sa3Cli?.found &&
-                    (diagnostics.sa3Cli.installedModels ?? []).includes('small-sfx') ? (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                    ) : sa3Installing && sa3InstallProgress?.variant === 'small-sfx' ? (
-                      <Loader2 className="w-4 h-4 text-amber-400 shrink-0 animate-spin" />
-                    ) : (
-                      <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
-                    )}
-                    <span className="truncate">
-                      {diagnostics?.sa3Cli?.found &&
-                      (diagnostics.sa3Cli.installedModels ?? []).includes('small-sfx')
-                        ? '설치됨 (모델 준비됨)'
-                        : sa3Installing && sa3InstallProgress?.variant === 'small-sfx'
-                          ? `설치 중 (${sa3InstallProgress?.percent ?? 0}%)`
-                          : '미설치'}
-                    </span>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-zinc-400 text-xs">SA3 CLI (로컬 효과음)</div>
+                    {renderSizeBadge(diagnostics?.sa3Cli?.sfxModelSizeBytes)}
                   </div>
+                  <div className="mt-1 font-medium flex items-center gap-1.5">
+                    {checkingDiagIdx === 5 ? (
+                      <>
+                        <Loader2 className="w-4 h-4 text-indigo-400 shrink-0 animate-spin" />
+                        <span className="truncate text-indigo-300">검사 중...</span>
+                      </>
+                    ) : (
+                      <>
+                        {diagnostics?.sa3Cli?.found &&
+                        (diagnostics.sa3Cli.installedModels ?? []).includes('small-sfx') ? (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                        ) : sa3Installing && sa3InstallProgress?.variant === 'small-sfx' ? (
+                          <Loader2 className="w-4 h-4 text-amber-400 shrink-0 animate-spin" />
+                        ) : (
+                          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                        )}
+                        <span className="truncate">
+                          {diagnostics?.sa3Cli?.found && hasSa3SfxModel
+                            ? '설치됨 (small-sfx)'
+                            : sa3Installing && sa3InstallProgress?.variant === 'small-sfx'
+                              ? `설치 중 (${sa3InstallProgress?.percent ?? 0}%)`
+                              : '미설치'}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  {renderDiagnosticPath(
+                    'CLI',
+                    diagnostics?.sa3Cli?.path,
+                    diagnostics?.sa3Cli?.sizeBytes,
+                  )}
+                  {hasSa3SfxModel &&
+                    renderDiagnosticPath(
+                      '모델',
+                      diagnostics?.sa3Cli?.modelsDir,
+                      diagnostics?.sa3Cli?.sfxModelSizeBytes,
+                    )}
                 </div>
                 {sa3Installing && sa3InstallProgress?.variant === 'small-sfx' ? (
                   <button
@@ -716,7 +917,7 @@ export const SettingsModal: React.FC = () => {
           </section>
 
           {/* Managed local AI models & tools storage path */}
-          <section className="p-4 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2.5">
+          <section className="p-3 rounded-xl bg-zinc-950 border border-zinc-800 space-y-2">
             <div className="space-y-0.5">
               <div className="flex items-center gap-2 text-sm font-semibold text-zinc-200">
                 <FolderOpen className="w-4 h-4 text-indigo-400 shrink-0" />
@@ -817,7 +1018,7 @@ export const SettingsModal: React.FC = () => {
           </section>
 
           {/* Uninstall all app-managed optional dependencies */}
-          <section className="p-4 rounded-xl bg-red-500/5 border border-red-500/25 space-y-2.5">
+          <section className="p-3 rounded-xl bg-red-500/5 border border-red-500/25 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="space-y-0.5">
                 <div className="flex items-center gap-2 text-sm font-semibold text-red-200">
@@ -878,7 +1079,7 @@ export const SettingsModal: React.FC = () => {
           {activeTab === 'ai' && (
             <>
           {/* AI Service Provider Modes (Free Web Account Default vs Optional Paid API) */}
-          <section className="p-4 rounded-xl bg-indigo-500/5 border border-indigo-500/25 space-y-3">
+          <section className="p-3 rounded-xl bg-indigo-500/5 border border-indigo-500/25 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-base font-semibold text-white">
                 <Globe className="w-4 h-4 text-sky-400" />
@@ -945,7 +1146,7 @@ export const SettingsModal: React.FC = () => {
             </div>
           </section>
 
-          <section className="p-4 rounded-xl bg-zinc-950/70 border border-zinc-800 space-y-3">
+          <section className="p-3 rounded-xl bg-zinc-950/70 border border-zinc-800 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-sm text-zinc-200">
                 <span className="font-semibold text-white">Muse CLI:</span>{' '}
@@ -1111,6 +1312,52 @@ export const SettingsModal: React.FC = () => {
               placeholder="Muse CLI 경로 (옵션, 예: ~/.local/bin/muse-cli)"
               className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-sm text-white"
             />
+            <div className="space-y-1.5 pt-1">
+              <label className="block text-xs font-medium text-zinc-300">
+                Muse CLI 임시 작업 폴더 (이미지·영상 생성용)
+              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={museCliTempDir}
+                  onChange={(e) => setMuseCliTempDir(e.target.value)}
+                  placeholder="비워두면 시스템 기본 임시 폴더 사용 (예: /Volumes/work/tmp)"
+                  className="flex-1 min-w-[240px] px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-sm text-white"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const picked = await window.flowcut.pickDirectory('Muse CLI 임시 작업 폴더 선택');
+                    if (picked) setMuseCliTempDir(picked);
+                  }}
+                  className="px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 flex items-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  폴더 선택
+                </button>
+                {museCliTempDir.trim() && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void window.flowcut.showItemInFolder(museCliTempDir.trim())}
+                      className="px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-300 cursor-pointer shrink-0"
+                    >
+                      열기
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMuseCliTempDir('')}
+                      className="px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-400 cursor-pointer shrink-0"
+                    >
+                      기본값
+                    </button>
+                  </>
+                )}
+              </div>
+              <p className="text-[11px] text-zinc-400">
+                이미지·영상 생성 중 내려받는 임시 파일을 지정한 볼륨에 저장하고 생성 완료 후 자동 삭제합니다.
+              </p>
+            </div>
           </section>
             </>
           )}
@@ -1388,7 +1635,7 @@ export const SettingsModal: React.FC = () => {
                 </>
               )}
             </div>
-            <div className="p-4 rounded-xl bg-zinc-950/70 border border-zinc-800 space-y-3 text-sm leading-relaxed text-zinc-300">
+            <div className="p-3 rounded-xl bg-zinc-950/70 border border-zinc-800 space-y-2.5 text-sm leading-relaxed text-zinc-300">
               <div className="font-semibold text-white">
                 유튜브 OAuth 2.0 설정 방법 안내 (개인 Google 계정 기준)
               </div>
@@ -1623,16 +1870,16 @@ export const SettingsModal: React.FC = () => {
           )}
         </div>
 
-        <div className="px-6 py-3.5 border-t border-zinc-800 flex justify-end gap-2 bg-zinc-950/60">
+        <div className="px-5 py-2.5 border-t border-zinc-800 flex justify-end gap-2 bg-zinc-950/60">
           <button
             onClick={() => setSettingsOpen(false)}
-            className="px-4 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-sm font-medium text-zinc-200 cursor-pointer"
+            className="px-4 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-sm font-medium text-zinc-200 cursor-pointer"
           >
             닫기
           </button>
           <button
             onClick={() => void handleSave()}
-            className="px-5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-sm font-semibold text-white cursor-pointer"
+            className="px-5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-sm font-semibold text-white cursor-pointer"
           >
             설정 저장
           </button>

@@ -61,6 +61,18 @@ html.platform-win body {
   font-size: 12px;
 }
 
+/* Compact typography scale inside SettingsModal so tabs fit on one screen */
+.settings-modal-compact {
+  --text-xs: 0.75rem;       /* 12px (down from 15px on macOS) */
+  --text-xs--line-height: 1.4;
+  --text-sm: 0.8125rem;     /* 13px (down from 17px on macOS) */
+  --text-sm--line-height: 1.42;
+  --text-base: 0.875rem;    /* 14px (down from 19px on macOS) */
+  --text-base--line-height: 1.45;
+  --text-lg: 0.9375rem;     /* 15px (down from 21px on macOS) */
+  --text-lg--line-height: 1.35;
+}
+
 /* Active buttons & primary accents: soft pastel blue tone */
 :root {
   --color-indigo-400: #7bb3f7;

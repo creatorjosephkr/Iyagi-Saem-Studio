@@ -88,6 +88,26 @@ export async function listInstalledSa3Models(modelsDir: string): Promise<Sa3Mode
   return installed;
 }
 
+export async function getSa3ModelsSizeBytes(
+  modelsDir: string,
+  variants: Sa3ModelVariant[],
+): Promise<number> {
+  const uniqueFilenames = new Set<string>();
+  for (const v of variants) {
+    for (const f of getSa3ModelFiles(v)) {
+      uniqueFilenames.add(f.filename);
+    }
+  }
+  let total = 0;
+  for (const filename of uniqueFilenames) {
+    const stat = await fsp.stat(path.join(modelsDir, filename)).catch(() => null);
+    if (stat && stat.isFile() && stat.size > 0) {
+      total += stat.size;
+    }
+  }
+  return total;
+}
+
 async function findExecutableInDir(dir: string, binNames: string[]): Promise<string | null> {
   for (const bin of binNames) {
     const direct = path.join(dir, bin);

@@ -14,6 +14,7 @@ import {
 } from 'electron';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { v4 as uuidv4 } from 'uuid';
@@ -79,6 +80,7 @@ import {
 } from './services/geminiService';
 import {
   generateBgmWithSa3,
+  getSa3ModelsSizeBytes,
   installSa3RuntimeAndModel,
   isSa3ModelInstalled,
   listInstalledSa3Models,
@@ -524,6 +526,33 @@ function setupApplicationMenu(): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+async function safeFileSizeBytes(filePath?: string | null): Promise<number | undefined> {
+  if (!filePath) return undefined;
+  const st = await fsp.stat(filePath).catch(() => null);
+  return st && st.isFile() && st.size > 0 ? st.size : undefined;
+}
+
+async function safeDirSizeBytes(dirPath: string): Promise<number | undefined> {
+  let total = 0;
+  const walk = async (dir: string): Promise<void> => {
+    const entries = await fsp.readdir(dir, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(fullPath);
+      } else if (entry.isFile()) {
+        const st = await fsp.lstat(fullPath).catch(() => null);
+        if (st && st.isFile() && st.size > 0) {
+          total += st.size;
+        }
+      }
+    }
+  };
+  await walk(dirPath);
+  return total > 0 ? total : undefined;
+}
+
 function registerIpcHandlers(): void {
   setManagedFfmpegBinDir(getManagedFfmpegBinDir());
 
@@ -540,11 +569,45 @@ function registerIpcHandlers(): void {
       settings.customWhisperPath,
       path.join(whisperRoot, 'bin'),
     );
-    const whisperHasModel = Boolean(resolveWhisperModelPath(whisperRoot));
+    const whisperModelPath = resolveWhisperModelPath(whisperRoot);
     const managedRoot = getManagedSa3RootDir();
-    const sa3 = await resolveSa3CliPath(settings.customSa3Path, path.join(managedRoot, 'bin'));
-    const sa3Models = await listInstalledSa3Models(path.join(managedRoot, 'models'));
+    const sa3BinDir = path.join(managedRoot, 'bin');
+    const sa3 = await resolveSa3CliPath(settings.customSa3Path, sa3BinDir);
+    const sa3ModelsDir = path.join(managedRoot, 'models');
+    const sa3Models = await listInstalledSa3Models(sa3ModelsDir);
     const museCli = await checkMuseCliStatus(settings.customMuseCliPath);
+
+    const sa3BgmVariants = sa3Models.filter((m) => m !== 'small-sfx');
+    const museUvToolDir = path.join(os.homedir(), '.local', 'share', 'uv', 'tools', 'muse-cli');
+    const isManagedSa3Bin = Boolean(sa3 && path.resolve(sa3).startsWith(path.resolve(sa3BinDir)));
+
+    const [
+      ffmpegFileSize,
+      ffprobeFileSize,
+      egoSizeBytes,
+      whisperBinSizeBytes,
+      whisperModelSizeBytes,
+      museSizeBytes,
+      sa3BinSizeBytes,
+      sa3BgmModelsSizeBytes,
+      sa3SfxModelSizeBytes,
+      sa3TotalModelsSizeBytes,
+    ] = await Promise.all([
+      safeFileSizeBytes(ffmpegPath),
+      safeFileSizeBytes(ffprobePath),
+      safeFileSizeBytes(ego.path),
+      safeFileSizeBytes(whisper),
+      safeFileSizeBytes(whisperModelPath),
+      fs.existsSync(museUvToolDir) ? safeDirSizeBytes(museUvToolDir) : safeFileSizeBytes(museCli.path),
+      isManagedSa3Bin ? safeDirSizeBytes(sa3BinDir) : safeFileSizeBytes(sa3),
+      sa3BgmVariants.length > 0 ? getSa3ModelsSizeBytes(sa3ModelsDir, sa3BgmVariants) : Promise.resolve(undefined),
+      sa3Models.includes('small-sfx')
+        ? getSa3ModelsSizeBytes(sa3ModelsDir, ['small-sfx'])
+        : Promise.resolve(undefined),
+      sa3Models.length > 0 ? getSa3ModelsSizeBytes(sa3ModelsDir, sa3Models) : Promise.resolve(undefined),
+    ]);
+
+    const ffmpegTotalSize = (ffmpegFileSize ?? 0) + (ffprobeFileSize ?? 0);
 
     return {
       platform: process.platform,
@@ -554,23 +617,38 @@ function registerIpcHandlers(): void {
         path: ffmpegPath ?? undefined,
         hwEncoder: hw.hwEncoder,
         encoders: hw.encoders,
+        sizeBytes: ffmpegTotalSize > 0 ? ffmpegTotalSize : undefined,
       },
       ffprobe: {
         found: Boolean(ffprobePath),
         path: ffprobePath ?? undefined,
       },
-      egoBrowser: ego,
+      egoBrowser: {
+        ...ego,
+        sizeBytes: egoSizeBytes,
+      },
       whisperCli: {
         found: Boolean(whisper),
         path: whisper ?? undefined,
-        hasModel: whisperHasModel,
+        hasModel: Boolean(whisperModelPath),
+        modelPath: whisperModelPath ?? undefined,
+        sizeBytes: whisperBinSizeBytes,
+        modelSizeBytes: whisperModelSizeBytes,
       },
       sa3Cli: {
         found: Boolean(sa3),
         path: sa3 ?? undefined,
         installedModels: sa3Models,
+        modelsDir: sa3Models.length > 0 ? sa3ModelsDir : undefined,
+        sizeBytes: sa3BinSizeBytes,
+        bgmModelsSizeBytes: sa3BgmModelsSizeBytes && sa3BgmModelsSizeBytes > 0 ? sa3BgmModelsSizeBytes : undefined,
+        sfxModelSizeBytes: sa3SfxModelSizeBytes && sa3SfxModelSizeBytes > 0 ? sa3SfxModelSizeBytes : undefined,
+        totalModelsSizeBytes: sa3TotalModelsSizeBytes && sa3TotalModelsSizeBytes > 0 ? sa3TotalModelsSizeBytes : undefined,
       },
-      museCli,
+      museCli: {
+        ...museCli,
+        sizeBytes: museSizeBytes,
+      },
     };
   });
 
@@ -1657,6 +1735,8 @@ function registerIpcHandlers(): void {
         },
         customEgoPath: settings.customEgoBrowserPath,
         customFfmpegPath: settings.customFfmpegPath,
+        customMuseCliPath: settings.customMuseCliPath,
+        museCliTempDir: settings.museCliTempDir,
         resumeFromUser: params.resumeFromUser,
         revisionPrompt: params.revisionPrompt,
         useCurrentImageAsRef: params.useCurrentImageAsRef,
@@ -2057,6 +2137,7 @@ function registerIpcHandlers(): void {
             threadId: undefined,
             projectName: `${params.project.name} - Thumbnail ${Date.now()}`,
             customPath: settings.customMuseCliPath,
+            tempDir: settings.museCliTempDir,
             referenceFiles,
             allowText: includeText,
             onLog: (line) =>
