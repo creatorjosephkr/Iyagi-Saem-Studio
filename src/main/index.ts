@@ -26,6 +26,7 @@ import type {
   PlanProvider,
   ProjectData,
   Sa3ModelVariant,
+  SttGenerateResult,
   SubtitleSegment,
   SubtitleWord,
   ThumbnailGenerationProvider,
@@ -74,6 +75,7 @@ import {
   generateContentPlan,
   generateThumbnailBaseImage,
   generateTtsAudio,
+  isGeminiQuotaOrCreditError,
   testGeminiApiKey,
   transcribeAudioWithGemini,
   translatePromptToEnglish,
@@ -1033,16 +1035,15 @@ function registerIpcHandlers(): void {
     activeSa3InstallAbort?.abort();
   });
 
-  ipcMain.handle('whisper:install', async () => {
+  const startWhisperInstall = async (customWhisperPath?: string): Promise<{ binPath: string; modelPath: string }> => {
     if (activeWhisperInstallPromise) {
       return activeWhisperInstallPromise;
     }
-    const settings = await settingsStore.getPublicSettings();
     const controller = new AbortController();
     activeWhisperInstallAbort = controller;
     const promise = installWhisperLocally({
       managedRootDir: getManagedWhisperRootDir(),
-      customWhisperPath: settings.customWhisperPath,
+      customWhisperPath,
       signal: controller.signal,
       onProgress: (ev) => emitToRenderer('whisper:installProgress', ev),
     })
@@ -1068,6 +1069,24 @@ function registerIpcHandlers(): void {
       });
     activeWhisperInstallPromise = promise;
     return promise;
+  };
+
+  const ensureWhisperInstalled = async (customWhisperPath?: string): Promise<void> => {
+    const managedRoot = getManagedWhisperRootDir();
+    const binDir = path.join(managedRoot, 'bin');
+    const [binPath, modelPath] = await Promise.all([
+      resolveWhisperCliPath(customWhisperPath, binDir),
+      Promise.resolve(resolveWhisperModelPath(managedRoot)),
+    ]);
+    if (binPath && modelPath) {
+      return;
+    }
+    await startWhisperInstall(customWhisperPath);
+  };
+
+  ipcMain.handle('whisper:install', async () => {
+    const settings = await settingsStore.getPublicSettings();
+    return startWhisperInstall(settings.customWhisperPath);
   });
 
   ipcMain.handle('whisper:cancelInstall', () => {
@@ -1293,7 +1312,10 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     'stt:generate',
-    async (_e, params: { project: ProjectData; source: 'clips' | 'tts' }) => {
+    async (
+      _e,
+      params: { project: ProjectData; source: 'clips' | 'tts' },
+    ): Promise<SttGenerateResult> => {
       const settings = await settingsStore.getPublicSettings();
       const cacheProbePath = await projectStore.getAssetPath(
         params.project.id,
@@ -1309,28 +1331,46 @@ function registerIpcHandlers(): void {
       );
 
       if (chunks.length === 0) {
-        return { words: [], segments: [] };
+        return {
+          words: [],
+          segments: [],
+          providerUsed: settings.sttProvider,
+          fallbackFromGemini: false,
+        };
       }
 
-      const isWhisper = settings.sttProvider === 'whisper-local';
-      const apiKey = isWhisper ? '' : await settingsStore.getGeminiApiKey();
+      let useWhisper = settings.sttProvider === 'whisper-local';
+      let fellBackToWhisper = false;
+      const sttLanguage = params.project.plan?.narrationLanguage || 'ko';
+      const apiKey = useWhisper ? '' : await settingsStore.getGeminiApiKey();
+
+      if (useWhisper) {
+        await ensureWhisperInstalled(settings.customWhisperPath);
+      }
 
       const allWords: SubtitleWord[] = [];
       const allSegments: SubtitleSegment[] = [];
 
       try {
         for (const chunk of chunks) {
-          const res = isWhisper
-            ? await transcribeWithWhisperLocal({
-                customWhisperPath: settings.customWhisperPath,
-                managedRootDir: getManagedWhisperRootDir(),
-                audioWavPath: chunk.wavPath,
-                format: params.project.format,
-                presetId: params.project.timeline.defaultSubtitlePreset,
-                clipDurationSec: chunk.durationSec,
-                remapToSpeechEnvelope: false,
-              })
-            : await transcribeAudioWithGemini(
+          const runWhisperForChunk = () =>
+            transcribeWithWhisperLocal({
+              customWhisperPath: settings.customWhisperPath,
+              managedRootDir: getManagedWhisperRootDir(),
+              audioWavPath: chunk.wavPath,
+              format: params.project.format,
+              presetId: params.project.timeline.defaultSubtitlePreset,
+              clipDurationSec: chunk.durationSec,
+              remapToSpeechEnvelope: false,
+              language: sttLanguage,
+            });
+
+          let res: { words: SubtitleWord[]; segments: SubtitleSegment[] };
+          if (useWhisper) {
+            res = await runWhisperForChunk();
+          } else {
+            try {
+              res = await transcribeAudioWithGemini(
                 apiKey,
                 chunk.wavPath,
                 params.project.format,
@@ -1338,6 +1378,44 @@ function registerIpcHandlers(): void {
                 chunk.durationSec,
                 { remapToSpeechEnvelope: chunk.remapToSpeechEnvelope },
               );
+            } catch (err) {
+              if (!isGeminiQuotaOrCreditError(err)) {
+                throw err;
+              }
+              useWhisper = true;
+              fellBackToWhisper = true;
+
+              const managedRoot = getManagedWhisperRootDir();
+              const binDir = path.join(managedRoot, 'bin');
+              const [hasBin, hasModel] = await Promise.all([
+                resolveWhisperCliPath(settings.customWhisperPath, binDir),
+                Promise.resolve(resolveWhisperModelPath(managedRoot)),
+              ]);
+              const ready = Boolean(hasBin && hasModel);
+              emitToRenderer('stt:fallbackNotice', {
+                from: 'gemini',
+                to: 'whisper-local',
+                reason: 'credit_or_quota',
+                message: ready
+                  ? 'Google 계정 크레딧(할당량)이 부족하여 로컬 Whisper로 자동 전환해 STT를 진행합니다.'
+                  : 'Google 계정 크레딧(할당량)이 부족하여 로컬 Whisper를 자동 설치한 뒤 STT를 이어서 진행합니다.',
+              });
+
+              if (!ready) {
+                try {
+                  await ensureWhisperInstalled(settings.customWhisperPath);
+                } catch (installErr) {
+                  const msg =
+                    installErr instanceof Error ? installErr.message : String(installErr);
+                  throw new Error(
+                    `Google 계정 크레딧(할당량)이 부족하여 Whisper로 자동 전환하려 했으나 설치에 실패했습니다: ${msg}`,
+                  );
+                }
+              }
+
+              res = await runWhisperForChunk();
+            }
+          }
 
           const finalized = finalizeClipSubtitles(res.segments, {
             timelineStartSec: chunk.timelineStartSec,
@@ -1374,7 +1452,12 @@ function registerIpcHandlers(): void {
       }
       allWords.sort((a, b) => a.startSec - b.startSec);
 
-      return { words: allWords, segments: allSegments };
+      return {
+        words: allWords,
+        segments: allSegments,
+        providerUsed: useWhisper ? 'whisper-local' : 'gemini',
+        fallbackFromGemini: fellBackToWhisper,
+      };
     },
   );
 

@@ -197,7 +197,7 @@ export const BgmGeneratorModal: React.FC<BgmGeneratorModalProps> = ({ open, onCl
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
       <div
         {...dragProps}
-        className={`w-full max-w-4xl bg-zinc-900 border border-zinc-700 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh] ${
+        className={`w-full max-w-5xl bg-zinc-900 border border-zinc-700 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh] ${
           isDragging ? 'select-none cursor-grabbing' : ''
         }`}
       >
@@ -216,7 +216,7 @@ export const BgmGeneratorModal: React.FC<BgmGeneratorModalProps> = ({ open, onCl
           </button>
         </div>
 
-        <div className="p-4 overflow-y-auto space-y-3">
+        <div className="p-5 overflow-y-auto space-y-4">
           {/* 1. Engine Selection */}
           <section className="space-y-1.5">
             <div className="text-xs font-semibold text-zinc-200">1. 생성 엔진 선택</div>
@@ -364,12 +364,12 @@ export const BgmGeneratorModal: React.FC<BgmGeneratorModalProps> = ({ open, onCl
           {/* 3. Custom Prompt & Duration */}
           <section className="space-y-2">
             <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
-              <div className="md:col-span-8">
+              <div className="md:col-span-9">
                 <label className="block text-xs font-semibold text-zinc-200 mb-1">
                   3. 직접 프롬프트 입력 (선택 · 비워 두면 프리셋/영상 맞춤 자동 적용)
                 </label>
-                <input
-                  type="text"
+                <textarea
+                  rows={4}
                   value={customPrompt}
                   onChange={(e) => {
                     const val = e.target.value;
@@ -379,11 +379,11 @@ export const BgmGeneratorModal: React.FC<BgmGeneratorModalProps> = ({ open, onCl
                     }
                   }}
                   placeholder="예: 따뜻한 어쿠스틱 기타와 잔잔한 피아노가 어우러진 브이로그 배경음악, 보컬 없음"
-                  className="w-full px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-700 text-xs text-white focus:outline-none focus:border-emerald-500"
+                  className="w-full min-h-[108px] px-3.5 py-2.5 rounded-lg bg-zinc-950 border border-zinc-700 text-sm text-white leading-relaxed resize-y focus:outline-none focus:border-emerald-500"
                 />
               </div>
 
-              <div className="md:col-span-4">
+              <div className="md:col-span-3">
                 <label className="block text-xs font-semibold text-zinc-200 mb-1 flex items-center gap-1">
                   <Clock className="w-3.5 h-3.5 text-emerald-400" />
                   음악 길이 (기본 {videoDurationSec}초)

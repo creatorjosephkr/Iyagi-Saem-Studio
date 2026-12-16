@@ -16,6 +16,8 @@ import type {
   ProjectSummary,
   Sa3InstallProgressEvent,
   Sa3ModelVariant,
+  SttFallbackNoticeEvent,
+  SttGenerateResult,
   SubtitleSegment,
   SubtitleWord,
   ThumbnailGenerationProvider,
@@ -128,7 +130,7 @@ export interface FlowCutApi {
   generateSubtitlesStt: (params: {
     project: ProjectData;
     source: 'clips' | 'tts';
-  }) => Promise<{ words: SubtitleWord[]; segments: SubtitleSegment[] }>;
+  }) => Promise<SttGenerateResult>;
   generateThumbnailImage: (params: {
     projectId: string;
     prompt: string;
@@ -350,6 +352,7 @@ export interface FlowCutApi {
   onUploadProgress: (cb: (ev: UploadProgressEvent) => void) => () => void;
   onSa3InstallProgress: (cb: (ev: Sa3InstallProgressEvent) => void) => () => void;
   onWhisperInstallProgress: (cb: (ev: WhisperInstallProgressEvent) => void) => () => void;
+  onSttFallbackNotice: (cb: (ev: SttFallbackNoticeEvent) => void) => () => void;
   onFfmpegInstallProgress: (cb: (ev: FfmpegInstallProgressEvent) => void) => () => void;
   onMuseCliInstallProgress: (cb: (ev: MuseCliInstallProgressEvent) => void) => () => void;
   onOpenPrivacyPolicy: (cb: () => void) => () => void;
@@ -470,6 +473,12 @@ const api: FlowCutApi = {
       cb(payload);
     ipcRenderer.on('whisper:installProgress', handler);
     return () => ipcRenderer.removeListener('whisper:installProgress', handler);
+  },
+  onSttFallbackNotice: (cb) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: SttFallbackNoticeEvent) =>
+      cb(payload);
+    ipcRenderer.on('stt:fallbackNotice', handler);
+    return () => ipcRenderer.removeListener('stt:fallbackNotice', handler);
   },
   onFfmpegInstallProgress: (cb) => {
     const handler = (_event: Electron.IpcRendererEvent, payload: FfmpegInstallProgressEvent) =>

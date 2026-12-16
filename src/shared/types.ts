@@ -594,6 +594,20 @@ export interface WhisperInstallProgressEvent {
   message: string;
 }
 
+export interface SttFallbackNoticeEvent {
+  from: 'gemini';
+  to: 'whisper-local';
+  reason: 'credit_or_quota';
+  message: string;
+}
+
+export interface SttGenerateResult {
+  words: SubtitleWord[];
+  segments: SubtitleSegment[];
+  providerUsed: 'gemini' | 'whisper-local';
+  fallbackFromGemini?: boolean;
+}
+
 export interface MuseCliInstallProgressEvent {
   phase: 'checking' | 'installing_uv' | 'installing_cli' | 'completed' | 'failed' | 'cancelled';
   percent: number;

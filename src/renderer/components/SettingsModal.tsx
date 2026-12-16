@@ -97,6 +97,8 @@ export const SettingsModal: React.FC = () => {
   const [flowUrl, setFlowUrl] = useState('');
   const [testingKey, setTestingKey] = useState(false);
   const [keyTestResult, setKeyTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [deletingKey, setDeletingKey] = useState(false);
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState(false);
   const [connectingYt, setConnectingYt] = useState(false);
   const [previewingTts, setPreviewingTts] = useState(false);
   const [playingTts, setPlayingTts] = useState(false);
@@ -163,6 +165,7 @@ export const SettingsModal: React.FC = () => {
       setGeminiKey('');
       setYtClientSecret('');
       setKeyTestResult(null);
+      setConfirmDeleteKey(false);
       void refreshDiagnostics();
       void refreshEgoProfiles();
     }
@@ -299,6 +302,22 @@ export const SettingsModal: React.FC = () => {
       setKeyTestResult(res);
     } finally {
       setTestingKey(false);
+    }
+  };
+
+  const handleDeleteKey = async () => {
+    if (!settings.hasGeminiApiKey || deletingKey) return;
+    setDeletingKey(true);
+    try {
+      await updateSettings({ geminiApiKey: '' });
+      setGeminiKey('');
+      setKeyTestResult(null);
+      setConfirmDeleteKey(false);
+      setToast('저장된 Gemini API 키가 삭제되었습니다.');
+    } catch (err) {
+      setToast(`Gemini API 키 삭제 실패: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setDeletingKey(false);
     }
   };
 
@@ -1397,6 +1416,46 @@ export const SettingsModal: React.FC = () => {
               >
                 {testingKey ? '테스트 중...' : '연결 테스트'}
               </button>
+              {settings.hasGeminiApiKey &&
+                (confirmDeleteKey ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={deletingKey}
+                      onClick={() => setConfirmDeleteKey(false)}
+                      className="px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-sm text-zinc-200 cursor-pointer disabled:opacity-50 shrink-0"
+                    >
+                      취소
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deletingKey}
+                      onClick={() => void handleDeleteKey()}
+                      className="px-3.5 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-sm font-semibold text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+                    >
+                      {deletingKey ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          삭제 중...
+                        </>
+                      ) : (
+                        <>
+                          <Trash2 className="w-3.5 h-3.5" />
+                          삭제 확인
+                        </>
+                      )}
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteKey(true)}
+                    className="px-3.5 py-2 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-sm font-medium text-red-300 flex items-center gap-1.5 cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    키 삭제
+                  </button>
+                ))}
             </div>
             {keyTestResult && (
               <div

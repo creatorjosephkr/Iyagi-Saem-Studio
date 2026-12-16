@@ -311,11 +311,11 @@ interface AppState {
     options?: { ripple?: boolean },
   ) => void;
   setImageClipMotion: (clipId: string, motion: ImageClipMotion) => Promise<boolean>;
-  addPipClip: (clip: PipClip) => void;
+  addPipClip: (clip: PipClip, options?: { select?: boolean }) => void;
   updatePipClip: (id: string, patch: Partial<PipClip>, recordUndo?: boolean) => void;
   deletePipClip: (id: string) => void;
   setTransition: (afterClipId: string, type: TransitionType, durationSec?: number) => void;
-  addAudioClip: (clip: AudioClip) => void;
+  addAudioClip: (clip: AudioClip, options?: { select?: boolean }) => void;
   updateAudioClip: (clipId: string, patch: Partial<AudioClip>, recordUndo?: boolean) => void;
   deleteAudioClip: (clipId: string) => void;
   updateAudioMix: (patch: Partial<AudioMixSettings>) => void;
@@ -2560,7 +2560,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }, true);
   },
 
-  addAudioClip: (clip) => {
+  addAudioClip: (clip, options) => {
     get().updateProject(
       (p) => ({
         ...p,
@@ -2568,17 +2568,19 @@ export const useAppStore = create<AppState>((set, get) => ({
       }),
       true,
     );
-    set({
-      selectedAudioId: clip.id,
-      selectedAudioIds: [clip.id],
-      selectedClipId: null,
-      selectedClipIds: [],
-      selectedSubtitleId: null,
-      selectedSubtitleIds: [],
-      selectedTextId: null,
-      selectedTextIds: [],
-      selectedAiDisclosure: false,
-    });
+    if (options?.select !== false) {
+      set({
+        selectedAudioId: clip.id,
+        selectedAudioIds: [clip.id],
+        selectedClipId: null,
+        selectedClipIds: [],
+        selectedSubtitleId: null,
+        selectedSubtitleIds: [],
+        selectedTextId: null,
+        selectedTextIds: [],
+        selectedAiDisclosure: false,
+      });
+    }
   },
 
   updateAudioClip: (clipId, patch, recordUndo = true) => {
@@ -2753,7 +2755,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     );
   },
 
-  addPipClip: (clip) => {
+  addPipClip: (clip, options) => {
     get().updateProject(
       (p) => ({
         ...p,
@@ -2764,7 +2766,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       }),
       true,
     );
-    get().selectPip(clip.id);
+    if (options?.select !== false) {
+      get().selectPip(clip.id);
+    }
   },
 
   updatePipClip: (id, patch, recordUndo = false) => {
@@ -3800,13 +3804,12 @@ export const useAppStore = create<AppState>((set, get) => ({
             },
             true,
           );
-          get().selectPip(newPip.id);
           get().setToast(
             `'${source.name}'을(를) V2 PIP(${formatTimecode(safeTime)})에 끼워 넣었습니다.`,
           );
           return 'placed';
         }
-        get().addPipClip(newPip);
+        get().addPipClip(newPip, { select: false });
         get().setToast(
           `'${source.name}'을(를) V2 PIP(${formatTimecode(safeTime)})에 배치했습니다.`,
         );
@@ -3881,7 +3884,6 @@ export const useAppStore = create<AppState>((set, get) => ({
           },
           true,
         );
-        get().selectClip(newClipId);
         get().setToast(
           options?.rippleInsert
             ? `'${source.name}'을(를) ${getTargetTrackLabel(targetTrack)}(${formatTimecode(safeTime)})에 끼워 넣었습니다.`
@@ -3934,9 +3936,8 @@ export const useAppStore = create<AppState>((set, get) => ({
           true,
         );
       } else {
-        get().addAudioClip(newAudioClip);
+        get().addAudioClip(newAudioClip, { select: false });
       }
-      get().selectAudio(newAudioId);
       get().setToast(
         options?.rippleInsert
           ? `'${source.name}'을(를) ${getTargetTrackLabel(targetTrack)}(${formatTimecode(safeTime)})에 끼워 넣었습니다.`

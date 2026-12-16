@@ -149,6 +149,9 @@ export const App: React.FC = () => {
     const unsubWhisperInstall = window.flowcut.onWhisperInstallProgress((ev) =>
       setWhisperInstallProgress(ev),
     );
+    const unsubSttFallbackNotice = window.flowcut.onSttFallbackNotice((ev) =>
+      useAppStore.getState().setToast(ev.message),
+    );
     const unsubFfmpegInstall = window.flowcut.onFfmpegInstallProgress((ev) =>
       setFfmpegInstallProgress(ev),
     );
@@ -195,6 +198,7 @@ export const App: React.FC = () => {
       unsubUpload();
       unsubSa3Install();
       unsubWhisperInstall();
+      unsubSttFallbackNotice();
       unsubFfmpegInstall();
       unsubMuseCliInstall();
       unsubPrivacyPolicy();

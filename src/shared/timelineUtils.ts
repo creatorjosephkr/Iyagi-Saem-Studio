@@ -803,6 +803,398 @@ export function reorderVideoClip(
   return next;
 }
 
+const KO_DISCOURSE_STARTERS = new Set([
+  '그리고',
+  '하지만',
+  '그러나',
+  '그런데',
+  '그래서',
+  '왜냐하면',
+  '특히',
+  '먼저',
+  '다음으로',
+  '마지막으로',
+  '또한',
+  '게다가',
+  '결국',
+  '사실',
+  '실제로',
+  '예를',
+  '즉',
+  '또는',
+  '혹은',
+  '만약',
+  '만일',
+  '일단',
+  '이제',
+  '그럼',
+  '그러면',
+  '그렇다면',
+  '근데',
+  '아니면',
+  '대신',
+]);
+
+const EN_DISCOURSE_STARTERS = new Set([
+  'and',
+  'but',
+  'so',
+  'because',
+  'however',
+  'then',
+  'when',
+  'if',
+  'or',
+  'while',
+  'although',
+]);
+
+const KO_TRAILING_DETERMINERS = new Set([
+  '이',
+  '그',
+  '저',
+  '이런',
+  '그런',
+  '저런',
+  '어느',
+  '어떤',
+  '모든',
+  '각',
+  '매',
+  '한',
+  '두',
+  '세',
+  '네',
+  '다섯',
+  '몇',
+  '여러',
+  '다른',
+  '새로운',
+  '큰',
+  '작은',
+  '좋은',
+  '나쁜',
+  '많은',
+  '적은',
+  '첫',
+  '첫째',
+  '우리',
+  '저희',
+  '내',
+  '제',
+  '자기',
+]);
+
+const KO_TRAILING_ADVERBS = new Set([
+  '매우',
+  '정말',
+  '진짜',
+  '아주',
+  '너무',
+  '가장',
+  '제일',
+  '더',
+  '덜',
+  '잘',
+  '못',
+  '안',
+  '다',
+  '모두',
+  '함께',
+  '같이',
+  '이미',
+  '벌써',
+  '아직',
+  '계속',
+  '다시',
+  '바로',
+  '곧',
+  '꼭',
+  '딱',
+  '참',
+  '꽤',
+  '훨씬',
+  '조금',
+  '약간',
+  '거의',
+  '완전히',
+  '절대',
+  '전혀',
+  '아마',
+  '혹시',
+  '과연',
+  '결코',
+  '갑자기',
+  '천천히',
+  '빨리',
+  '직접',
+  '스스로',
+  '서로',
+  '막',
+  '좀',
+  '되게',
+  '엄청',
+  '완전',
+  '그냥',
+  '일단',
+  '먼저',
+  '원래',
+]);
+
+const EN_TRAILING_FUNCTION_WORDS = new Set([
+  'a',
+  'an',
+  'the',
+  'to',
+  'of',
+  'in',
+  'on',
+  'at',
+  'for',
+  'with',
+  'by',
+  'from',
+  'and',
+  'but',
+  'or',
+  'so',
+  'if',
+  'that',
+  'this',
+  'these',
+  'those',
+  'my',
+  'your',
+  'his',
+  'her',
+  'its',
+  'our',
+  'their',
+  'is',
+  'are',
+  'was',
+  'were',
+  'be',
+  'very',
+  'really',
+  'just',
+  'too',
+]);
+
+const KO_ORPHAN_BOUND_OR_AUX = new Set([
+  '것',
+  '것이',
+  '것은',
+  '것을',
+  '것으로',
+  '거',
+  '거야',
+  '거예요',
+  '게',
+  '수',
+  '수가',
+  '수는',
+  '수를',
+  '때',
+  '때문',
+  '때문에',
+  '줄',
+  '뿐',
+  '만큼',
+  '대로',
+  '채',
+  '척',
+  '듯',
+  '듯이',
+  '동안',
+  '사이',
+  '중',
+  '중에',
+  '중인',
+  '분',
+  '명',
+  '개',
+  '번',
+  '가지',
+  '정도',
+  '이상',
+  '이하',
+  '미만',
+  '초과',
+  '있어요',
+  '있습니다',
+  '있다',
+  '있는데',
+  '없어요',
+  '없습니다',
+  '없다',
+  '해요',
+  '합니다',
+  '한다',
+  '돼요',
+  '됩니다',
+  '된다',
+  '같아요',
+  '같습니다',
+  '같다',
+  '보여요',
+  '보세요',
+  '주세요',
+  '주시면',
+  '볼까요',
+  '할까요',
+  '싶어요',
+  '싶습니다',
+  '마세요',
+  '않아요',
+  '않습니다',
+  '못해요',
+  '버렸어요',
+  '났어요',
+]);
+
+const KO_FINAL_ENDING_RE =
+  /(?:요|다|죠|네|까|니다|세요|어요|아요|해요|예요|이에요|군요|네요|래요|대요|거예요|거든요|잖아요)$/;
+const KO_CONNECTIVE_ENDING_RE =
+  /(?:는데|은데|ㄴ데|지만|니까|으니까|면서|으면서|어서|아서|해서|라면|이라면|으면|다면|고서|다가|도록|듯이|때문에|때문인데|고요|하고|이고)$/;
+
+function stripTrailingPunctAndQuotes(word: string): string {
+  return word.replace(/[.,!?;:·—–…"'"”’)\]]+$/g, '').replace(/^["'“‘(\[]+/g, '');
+}
+
+/**
+ * Scores a candidate line/segment break between `prevWord` and `nextWord`.
+ * Negative values encourage breaking here (clause boundary, pause);
+ * positive values discourage breaking here (trailing modifier, orphaned bound noun).
+ */
+function scoreBreakBoundary(prevWord: string, nextWord: string, gapSec: number): number {
+  let score = 0;
+
+  // Strong break bonuses
+  if (/[,;:·—–]["'”’)\]]*$/.test(prevWord)) {
+    score -= 28;
+  }
+  if (gapSec >= 0.25) {
+    score -= 22 * Math.min(2, gapSec / 0.25);
+  } else if (gapSec >= 0.14) {
+    score -= 10;
+  }
+
+  const prevBare = stripTrailingPunctAndQuotes(prevWord);
+  const nextBare = stripTrailingPunctAndQuotes(nextWord);
+  const prevLower = prevBare.toLowerCase();
+  const nextLower = nextBare.toLowerCase();
+
+  if (prevBare.length >= 2) {
+    if (KO_FINAL_ENDING_RE.test(prevBare)) {
+      score -= 20;
+    } else if (KO_CONNECTIVE_ENDING_RE.test(prevBare)) {
+      score -= 14;
+    }
+  }
+
+  if (KO_DISCOURSE_STARTERS.has(nextBare) || EN_DISCOURSE_STARTERS.has(nextLower)) {
+    score -= 22;
+  }
+
+  // Awkward break penalties
+  if (KO_DISCOURSE_STARTERS.has(prevBare)) {
+    score += 55;
+  }
+  if (KO_TRAILING_DETERMINERS.has(prevBare)) {
+    score += 45;
+  }
+  if (KO_TRAILING_ADVERBS.has(prevBare)) {
+    score += 40;
+  }
+  if (EN_TRAILING_FUNCTION_WORDS.has(prevLower)) {
+    score += 45;
+  }
+  if (
+    prevBare.length === 1 &&
+    /[가-힣]/.test(prevBare) &&
+    !/[.,!?;:·—–…]$/.test(prevWord)
+  ) {
+    score += 22;
+  }
+  if (KO_ORPHAN_BOUND_OR_AUX.has(nextBare)) {
+    score += 30;
+  }
+
+  return score;
+}
+
+function segmentChunkWithDp(
+  chunk: SubtitleWord[],
+  opts: {
+    targetChars: number;
+    softMaxChars: number;
+    hardMaxChars: number;
+    maxDurationSec: number;
+  },
+): SubtitleWord[][] {
+  const n = chunk.length;
+  if (n === 0) return [];
+  if (n === 1) return [chunk];
+
+  // Prefix character length (sum of word lengths) for O(1) joined length
+  const prefixChars = new Array<number>(n + 1).fill(0);
+  for (let i = 0; i < n; i++) {
+    prefixChars[i + 1] = prefixChars[i] + chunk[i].word.length;
+  }
+
+  const dp = new Array<number>(n + 1).fill(Number.POSITIVE_INFINITY);
+  const nextIdx = new Array<number>(n + 1).fill(-1);
+  dp[n] = 0;
+
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = i; j < n; j++) {
+      const wordCount = j - i + 1;
+      const len = prefixChars[j + 1] - prefixChars[i] + (wordCount - 1);
+      const dur = chunk[j].endSec - chunk[i].startSec;
+
+      if (wordCount > 1 && (len > opts.hardMaxChars || dur > opts.maxDurationSec)) {
+        break;
+      }
+
+      let segCost = 12;
+      if (len > opts.softMaxChars) {
+        segCost += (len - opts.softMaxChars) * 6;
+      }
+      segCost += Math.pow((len - opts.targetChars) / opts.targetChars, 2) * 10;
+      if (n > 1 && len < 4) {
+        segCost += 18;
+      }
+
+      if (j + 1 < n) {
+        const gapSec = Math.max(0, chunk[j + 1].startSec - chunk[j].endSec);
+        segCost += scoreBreakBoundary(chunk[j].word, chunk[j + 1].word, gapSec);
+      }
+
+      const candidate = segCost + dp[j + 1];
+      if (candidate < dp[i]) {
+        dp[i] = candidate;
+        nextIdx[i] = j + 1;
+      }
+    }
+
+    // Fallback safety if dp[i] remained infinite
+    if (!Number.isFinite(dp[i])) {
+      dp[i] = 1000 + dp[i + 1];
+      nextIdx[i] = i + 1;
+    }
+  }
+
+  const groups: SubtitleWord[][] = [];
+  let cur = 0;
+  while (cur < n) {
+    const end = nextIdx[cur] > cur ? nextIdx[cur] : cur + 1;
+    groups.push(chunk.slice(cur, end));
+    cur = end;
+  }
+  return groups;
+}
+
 export function buildSubtitlesFromWords(
   words: SubtitleWord[],
   format: VideoFormat,
@@ -810,52 +1202,59 @@ export function buildSubtitlesFromWords(
   idGenerator: () => string,
 ): SubtitleSegment[] {
   if (words.length === 0) return [];
-  const maxChars = format === 'shorts' ? 12 : 24;
-  const maxDurationSec = format === 'shorts' ? 2.4 : 4.0;
-  const maxGapSec = 0.55;
 
-  const segments: SubtitleSegment[] = [];
-  let bucket: SubtitleWord[] = [];
-  let bucketLen = 0;
-
-  const flush = () => {
-    if (bucket.length === 0) return;
-    segments.push({
-      id: idGenerator(),
-      startSec: Number(bucket[0].startSec.toFixed(3)),
-      endSec: Number(Math.max(bucket[bucket.length - 1].endSec, bucket[0].startSec + 0.2).toFixed(3)),
-      text: bucket.map((w) => w.word).join(' '),
-      words: bucket,
-      presetId,
-    });
-    bucket = [];
-    bucketLen = 0;
-  };
-
+  const normalized: SubtitleWord[] = [];
   for (const rawWord of words) {
-    const word = {
-      word: rawWord.word.trim(),
-      startSec: Math.max(0, rawWord.startSec),
-      endSec: Math.max(rawWord.startSec + 0.08, rawWord.endSec),
-    };
-    if (!word.word) continue;
+    const w = rawWord.word.trim();
+    if (!w) continue;
+    const startSec = Math.max(0, rawWord.startSec);
+    const endSec = Math.max(startSec + 0.08, rawWord.endSec);
+    normalized.push({ word: w, startSec, endSec });
+  }
+  if (normalized.length === 0) return [];
 
-    if (bucket.length > 0) {
-      const prev = bucket[bucket.length - 1];
+  const hardGapSec = 0.55;
+  const opts =
+    format === 'shorts'
+      ? { targetChars: 11, softMaxChars: 13, hardMaxChars: 15, maxDurationSec: 2.6 }
+      : { targetChars: 19, softMaxChars: 23, hardMaxChars: 26, maxDurationSec: 4.2 };
+
+  // Phase 1: split on hard sentence punctuation or long silence gaps
+  const chunks: SubtitleWord[][] = [];
+  let currentChunk: SubtitleWord[] = [];
+  for (const word of normalized) {
+    if (currentChunk.length > 0) {
+      const prev = currentChunk[currentChunk.length - 1];
       const gap = word.startSec - prev.endSec;
-      const candidateLen = bucketLen + 1 + word.word.length;
-      const candidateDur = word.endSec - bucket[0].startSec;
-      const endsWithPunct = /[.!?…]$/.test(prev.word);
-
-      if (gap > maxGapSec || candidateLen > maxChars || candidateDur > maxDurationSec || endsWithPunct) {
-        flush();
+      const endsSentence = /[.!?…]["')”’]?$/.test(prev.word);
+      if (endsSentence || gap > hardGapSec) {
+        chunks.push(currentChunk);
+        currentChunk = [];
       }
     }
-
-    bucket.push(word);
-    bucketLen = bucketLen === 0 ? word.word.length : bucketLen + 1 + word.word.length;
+    currentChunk.push(word);
   }
-  flush();
+  if (currentChunk.length > 0) {
+    chunks.push(currentChunk);
+  }
+
+  // Phase 2: phrase-aware DP segmentation per chunk
+  const segments: SubtitleSegment[] = [];
+  for (const chunk of chunks) {
+    const groups = segmentChunkWithDp(chunk, opts);
+    for (const bucket of groups) {
+      segments.push({
+        id: idGenerator(),
+        startSec: Number(bucket[0].startSec.toFixed(3)),
+        endSec: Number(
+          Math.max(bucket[bucket.length - 1].endSec, bucket[0].startSec + 0.2).toFixed(3),
+        ),
+        text: bucket.map((w) => w.word).join(' '),
+        words: bucket,
+        presetId,
+      });
+    }
+  }
 
   return segments;
 }
@@ -1136,6 +1535,40 @@ export function alignWordsToSpeechIntervals(
       ? safeClipDur / monoEnd
       : 1;
 
+  // Safe silence-boundary anchoring when remapToSpeechEnvelope is false:
+  // If words fall inside detected leading/trailing silence, shift/clamp them into active speech bounds.
+  let anchorShift = 0;
+  let anchorClampSrcStart: number | null = null;
+  let anchorClampSrcEnd: number | null = null;
+  let anchorClampDstStart = 0;
+  let anchorClampDstEnd = 0;
+
+  if (!shouldRemapToEnvelope && hasSpeech) {
+    const firstSpeech = speechIntervals[0].startSec;
+    const lastSpeech = speechIntervals[speechIntervals.length - 1].endSec;
+    const baseStart = monoStart * overflowScale;
+    const baseEnd = monoEnd * overflowScale;
+
+    if (baseStart < firstSpeech - 0.12 && baseEnd < lastSpeech - 0.12) {
+      anchorShift = Math.min(firstSpeech - baseStart, lastSpeech - baseEnd);
+    } else if (baseEnd > lastSpeech + 0.18 && baseStart > firstSpeech + 0.18) {
+      anchorShift = -Math.min(baseEnd - lastSpeech, baseStart - firstSpeech);
+    }
+
+    const shiftedStart = baseStart + anchorShift;
+    const shiftedEnd = baseEnd + anchorShift;
+    if (shiftedStart < firstSpeech - 0.12 || shiftedEnd > lastSpeech + 0.18) {
+      const clampedDstStart = Math.max(shiftedStart, firstSpeech);
+      const clampedDstEnd = Math.min(shiftedEnd, lastSpeech);
+      if (clampedDstEnd - clampedDstStart >= 0.2 && shiftedEnd - shiftedStart > 0.05) {
+        anchorClampSrcStart = shiftedStart;
+        anchorClampSrcEnd = shiftedEnd;
+        anchorClampDstStart = clampedDstStart;
+        anchorClampDstEnd = clampedDstEnd;
+      }
+    }
+  }
+
   const mapped = monotonic.map((w) => {
     let s = w.startSec;
     let e = w.endSec;
@@ -1144,9 +1577,23 @@ export function alignWordsToSpeechIntervals(
       const relE = Math.max(relS, Math.min(1, (e - monoStart) / monoSpan));
       s = targetStart + relS * targetSpan;
       e = targetStart + relE * targetSpan;
-    } else if (overflowScale < 1) {
-      s = s * overflowScale;
-      e = e * overflowScale;
+    } else {
+      if (overflowScale < 1) {
+        s = s * overflowScale;
+        e = e * overflowScale;
+      }
+      if (anchorShift !== 0) {
+        s += anchorShift;
+        e += anchorShift;
+      }
+      if (anchorClampSrcStart !== null && anchorClampSrcEnd !== null) {
+        const srcSpan = anchorClampSrcEnd - anchorClampSrcStart;
+        const dstSpan = anchorClampDstEnd - anchorClampDstStart;
+        const relS = Math.max(0, Math.min(1, (s - anchorClampSrcStart) / srcSpan));
+        const relE = Math.max(relS, Math.min(1, (e - anchorClampSrcStart) / srcSpan));
+        s = anchorClampDstStart + relS * dstSpan;
+        e = anchorClampDstStart + relE * dstSpan;
+      }
     }
     s = Math.max(0, Math.min(safeClipDur - 0.05, s));
     e = Math.max(s + 0.05, Math.min(safeClipDur, e));

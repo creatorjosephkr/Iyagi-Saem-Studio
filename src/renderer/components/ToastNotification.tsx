@@ -3,7 +3,7 @@ import { BellRing, X } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { playToastChime } from '../utils/notificationSound';
 
-const WARNING_PATTERN = /실패|오류|거부|중단|필요|없습니다/;
+const WARNING_PATTERN = /실패|오류|거부|중단|필요|없습니다|부족/;
 
 export const ToastNotification: React.FC = () => {
   const { toastMessage, toastId, setToast } = useAppStore();

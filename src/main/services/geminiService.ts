@@ -718,6 +718,80 @@ export async function transcribeAudioWithGemini(
   return { words, segments };
 }
 
+/**
+ * Returns true if an error from Gemini API indicates Google account credit,
+ * billing, or quota/rate-limit exhaustion (e.g. 429 RESOURCE_EXHAUSTED, 402,
+ * billing/credit shortage) rather than invalid key/input/network issues.
+ */
+export function isGeminiQuotaOrCreditError(err: unknown): boolean {
+  if (err == null) return false;
+
+  const anyErr = err as {
+    status?: unknown;
+    code?: unknown;
+    statusText?: unknown;
+    error?: { code?: unknown; status?: unknown; message?: unknown } | unknown;
+    response?: { status?: unknown };
+    details?: unknown;
+  };
+
+  const numericCandidates = [
+    anyErr?.status,
+    anyErr?.code,
+    (anyErr?.error as { code?: unknown } | undefined)?.code,
+    anyErr?.response?.status,
+  ];
+  for (const cand of numericCandidates) {
+    if (cand === 429 || cand === 402 || cand === '429' || cand === '402') {
+      return true;
+    }
+  }
+
+  const parts: string[] = [];
+  if (err instanceof Error) {
+    parts.push(err.message);
+  } else if (typeof err === 'string') {
+    parts.push(err);
+  } else {
+    try {
+      parts.push(JSON.stringify(err));
+    } catch {
+      parts.push(String(err));
+    }
+  }
+  if (typeof anyErr?.statusText === 'string') {
+    parts.push(anyErr.statusText);
+  }
+  if (anyErr?.error !== undefined) {
+    try {
+      parts.push(typeof anyErr.error === 'string' ? anyErr.error : JSON.stringify(anyErr.error));
+    } catch {
+      // ignore unserializable error payload
+    }
+  }
+  if (anyErr?.details !== undefined) {
+    try {
+      parts.push(typeof anyErr.details === 'string' ? anyErr.details : JSON.stringify(anyErr.details));
+    } catch {
+      // ignore unserializable details payload
+    }
+  }
+
+  const combined = parts.join(' ').toLowerCase();
+  if (!combined) return false;
+
+  return (
+    /resource[_\s-]?exhausted/i.test(combined) ||
+    /quota|free[_\s-]?tier|rate[_\s-]?limit/i.test(combined) ||
+    /\b429\b/.test(combined) ||
+    /billing|payment\s+required|spending\s+(cap|limit)|budget\s+exceeded/i.test(combined) ||
+    /insufficient[_\s-]?credit|out\s+of\s+credits?|no\s+credits?|credit\s+(balance|limit|exhausted|shortage)/i.test(
+      combined,
+    ) ||
+    /크레딧|할당량/.test(combined)
+  );
+}
+
 async function callGeminiImageGeneration(
   apiKey: string,
   prompt: string,

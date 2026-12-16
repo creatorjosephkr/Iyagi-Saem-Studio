@@ -150,6 +150,59 @@ describe('timelineUtils', () => {
     expect(longSubs.length).toBeLessThanOrEqual(shortsSubs.length);
   });
 
+  it('breaks Korean subtitles at natural clause boundaries instead of stranding modifiers or determiners', () => {
+    let i = 0;
+    const makeWords = (tokens: string[], gapAfterIdx?: number) =>
+      tokens.map((word, idx) => {
+        const extra = gapAfterIdx !== undefined && idx > gapAfterIdx ? 0.3 : 0;
+        return {
+          word,
+          startSec: idx * 0.25 + extra,
+          endSec: idx * 0.25 + 0.22 + extra,
+        };
+      });
+
+    // Should break after connective ending "중요한데", not strand "그" at the end of segment 1
+    const detSubs = buildSubtitlesFromWords(
+      makeWords(['이건', '진짜', '중요한데', '그', '이유는', '시간이', '없거든요']),
+      'shorts',
+      'shorts-karaoke',
+      () => `d_${++i}`,
+    );
+    expect(detSubs[0].text.endsWith('그')).toBe(false);
+    expect(detSubs[0].text).toBe('이건 진짜 중요한데');
+
+    // Should not leave trailing adverb "정말" or "같이" orphaned at end of segment
+    const advSubs = buildSubtitlesFromWords(
+      makeWords(['오늘', '날씨가', '정말', '좋으니까', '우리', '같이', '공원에', '갈까요?']),
+      'shorts',
+      'shorts-karaoke',
+      () => `a_${++i}`,
+    );
+    for (const seg of advSubs) {
+      expect(seg.text.endsWith('정말')).toBe(false);
+      expect(seg.text.endsWith('같이')).toBe(false);
+    }
+
+    // Should keep bound noun / auxiliary "수 있어요" with its preceding verb
+    const auxSubs = buildSubtitlesFromWords(
+      makeWords(['우리가', '여기서', '바로', '시작할', '수', '있어요']),
+      'shorts',
+      'shorts-karaoke',
+      () => `x_${++i}`,
+    );
+    expect(auxSubs.some((s) => s.text.startsWith('수 있어요'))).toBe(false);
+
+    // Noticeable 0.3s pause should be preferred as a split boundary
+    const pauseSubs = buildSubtitlesFromWords(
+      makeWords(['첫번째', '이야기', '두번째', '이야기입니다'], 1),
+      'shorts',
+      'shorts-karaoke',
+      () => `p_${++i}`,
+    );
+    expect(pauseSubs.map((s) => s.text)).toEqual(['첫번째 이야기', '두번째 이야기입니다']);
+  });
+
   it('builds karaoke subtitles directly from scene narrations without API keys', () => {
     const project = createEmptyProject('Senior Story', 'shorts', 'proj_senior');
     project.plan.scenes = [
@@ -1712,6 +1765,36 @@ describe('STT speech alignment and single-clip gap bridging', () => {
     expect(aligned).toHaveLength(3);
     expect(aligned[0].startSec).toBeCloseTo(2.5, 2);
     expect(aligned[2].endSec).toBeCloseTo(5.5, 2);
+  });
+
+  it('anchors words out of leading/trailing silence even when remapToSpeechEnvelope is false', () => {
+    // Words shifted early into leading silence (0.1..2.1 while speech is 1.2..3.2)
+    const earlyWords = [
+      { word: '하나', startSec: 0.1, endSec: 1.0 },
+      { word: '둘', startSec: 1.1, endSec: 2.1 },
+    ];
+    const shifted = alignWordsToSpeechIntervals(
+      earlyWords,
+      5.0,
+      [{ startSec: 1.2, endSec: 3.2 }],
+      { remapToSpeechEnvelope: false },
+    );
+    expect(shifted[0].startSec).toBeCloseTo(1.2, 2);
+    expect(shifted[1].endSec).toBeCloseTo(3.2, 2);
+
+    // Words spanning leading/trailing silence (0.0..6.0 while speech is 1.0..4.0)
+    const wideWords = [
+      { word: '앞', startSec: 0.0, endSec: 2.0 },
+      { word: '뒤', startSec: 2.0, endSec: 6.0 },
+    ];
+    const clamped = alignWordsToSpeechIntervals(
+      wideWords,
+      6.0,
+      [{ startSec: 1.0, endSec: 4.0 }],
+      { remapToSpeechEnvelope: false },
+    );
+    expect(clamped[0].startSec).toBeCloseTo(1.0, 2);
+    expect(clamped[1].endSec).toBeCloseTo(4.0, 2);
   });
 });
 

@@ -1214,7 +1214,7 @@ export async function extractAudioClipsForStt(
         ac.durationSec && ac.durationSec > 0 ? ac.durationSec : trimEnd - trimStart,
       );
       const wavPath = path.join(outputDir, `stt_tts_${stamp}_${idx}.wav`);
-      const filter = `atrim=start=${trimStart.toFixed(3)}:end=${trimEnd.toFixed(3)},asetpts=PTS-STARTPTS,aresample=16000,aformat=channel_layouts=mono`;
+      const filter = `atrim=start=${trimStart.toFixed(3)}:end=${trimEnd.toFixed(3)},asetpts=PTS-STARTPTS,highpass=f=80,aresample=16000,aformat=channel_layouts=mono`;
       await execFileAsync(
         ffmpegPath,
         [
@@ -1271,7 +1271,7 @@ export async function extractAudioClipsForStt(
     const start = Math.max(0, c.trimStartSec).toFixed(3);
     const end = Math.max(c.trimStartSec + 0.1, c.trimEndSec).toFixed(3);
     const wavPath = path.join(outputDir, `stt_clip_${stamp}_${idx}.wav`);
-    const filter = `atrim=start=${start}:end=${end},asetpts=PTS-STARTPTS,${buildAtempoChain(speed)},aresample=16000,aformat=channel_layouts=mono`;
+    const filter = `atrim=start=${start}:end=${end},asetpts=PTS-${start}/TB,aresample=async=1:first_pts=0,${buildAtempoChain(speed)},highpass=f=80,aresample=16000,aformat=channel_layouts=mono`;
     await execFileAsync(
       ffmpegPath,
       [
@@ -1316,7 +1316,7 @@ export async function extractAudioClipsForStt(
     const end = Math.max(ac.trimStartSec + 0.1, ac.trimEndSec).toFixed(3);
     const effDur = Math.max(0.1, (ac.trimEndSec - ac.trimStartSec) / speed);
     const wavPath = path.join(outputDir, `stt_va_${stamp}_${idx}.wav`);
-    const filter = `atrim=start=${start}:end=${end},asetpts=PTS-STARTPTS,${buildAtempoChain(speed)},aresample=16000,aformat=channel_layouts=mono`;
+    const filter = `atrim=start=${start}:end=${end},asetpts=PTS-${start}/TB,aresample=async=1:first_pts=0,${buildAtempoChain(speed)},highpass=f=80,aresample=16000,aformat=channel_layouts=mono`;
     await execFileAsync(
       ffmpegPath,
       [

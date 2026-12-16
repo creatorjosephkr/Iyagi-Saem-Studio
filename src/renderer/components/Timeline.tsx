@@ -767,7 +767,11 @@ export const Timeline: React.FC<{ onOpenShortcuts?: () => void }> = ({
           setToast('음성이 인식되지 않았습니다. 오디오 소스를 확인하세요.');
         } else {
           setSubtitles(res.segments);
-          setToast(`음성 인식으로 자막 ${res.segments.length}개를 생성했습니다.`);
+          setToast(
+            res.fallbackFromGemini
+              ? `Google 크레딧 부족으로 로컬 Whisper로 자동 전환하여 자막 ${res.segments.length}개를 생성했습니다.`
+              : `음성 인식으로 자막 ${res.segments.length}개를 생성했습니다.`,
+          );
         }
       } catch (err) {
         setToast(`자동 자막 생성 실패: ${err instanceof Error ? err.message : String(err)}`);
