@@ -32,8 +32,12 @@ exports.default = async function afterPack(context) {
     );
   }
 
-  // 인증서가 없으면 electron-builder 서명이 생략되므로, 리소스 변경 후 번들 전체를 ad-hoc 재서명한다.
-  if (!process.env.CSC_LINK && !process.env.CSC_NAME) {
+  // identity: null 등으로 서명이 생략된 로컬 빌드에서만 리소스 변경 후 번들 전체를 ad-hoc 재서명한다.
+  if (
+    context.packager.platformSpecificBuildOptions.identity === null &&
+    !process.env.CSC_LINK &&
+    !process.env.CSC_NAME
+  ) {
     execFileSync('codesign', ['--force', '--deep', '--sign', '-', appPath], { stdio: 'inherit' });
   }
 };

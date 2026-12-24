@@ -2,6 +2,7 @@ appId: com.iyagisaem.studio
 productName: Iyagi Saem Studio
 executableName: IyagiSaemStudio
 afterPack: scripts/afterPack.cjs
+afterAllArtifactBuild: scripts/afterAllArtifactBuild.cjs
 directories:
   output: release
   buildResources: build
@@ -11,8 +12,11 @@ files:
 mac:
   icon: build/icon.icns
   category: public.app-category.video
-  identity: null
-  hardenedRuntime: false
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  notarize: true
   artifactName: iyagi-saem-studio-${version}-macOS-${arch}.${ext}
   extendInfo:
     CFBundleDisplayName: IyagiSaemStudio
